@@ -1,0 +1,102 @@
+package bridgecontrol
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestLeaseSealRejectsDelayedStartAfterRestart(t *testing.T) {
+	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	var starts, stops atomic.Int32
+	cfg := Config{Credential: "test-credential", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { starts.Add(1); return nil }, StopFunc: func(context.Context, StopRequest) error { stops.Add(1); return nil }}
+	c := New(cfg)
+	c.organizationID, c.installationID = org, inst
+	expires := time.Now().Add(20 * time.Second)
+	seal := LeaseSealRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: sid, Lease: binding, ExpiresAt: expires}
+	if r := c.executeLeaseSeal(context.Background(), seal); r.Status != "pending" || r.Code != "termination_unverified" {
+		t.Fatalf("seal: %+v", r)
+	}
+	// Losing the response and restarting must not redispatch the stop.
+	c = New(cfg)
+	c.organizationID, c.installationID = org, inst
+	if r := c.executeLeaseSeal(context.Background(), seal); r.Status != "pending" || stops.Load() != 1 {
+		t.Fatalf("duplicate seal: %+v stops=%d", r, stops.Load())
+	}
+	start := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: seal.UserID, SessionID: sid, Directory: "/workspace", Provider: "test", ProjectID: "project", ExpiresAt: expires, Lease: &binding}
+	if r := c.executeStart(context.Background(), start); r.Code != "lease_sealed" || starts.Load() != 0 {
+		t.Fatalf("delayed start: %+v starts=%d", r, starts.Load())
+	}
+	changed := binding
+	changed.WorkspaceID = uuid.NewString()
+	start.Lease = &changed
+	if r := c.executeStart(context.Background(), start); r.Code != "lease_binding_conflict" {
+		t.Fatalf("changed workspace: %+v", r)
+	}
+	changed = binding
+	changed.Generation++
+	start.Lease = &changed
+	start.ID = uuid.NewString()
+	start.SessionID = uuid.NewString()
+	if r := c.executeStart(context.Background(), start); r.Code != "workspace_quarantined" {
+		t.Fatalf("unproven workspace reuse: %+v", r)
+	}
+	changed.WorkspaceID = uuid.NewString()
+	if r := c.executeStart(context.Background(), start); r.Status != "accepted" || starts.Load() != 1 {
+		t.Fatalf("next generation: %+v", r)
+	}
+	wrong := seal
+	wrong.OrganizationID = uuid.NewString()
+	wrong.ID = uuid.NewString()
+	if r := c.executeLeaseSeal(context.Background(), wrong); r.Code != "wrong_installation" {
+		t.Fatalf("wrong tenant: %+v", r)
+	}
+}
+
+func TestLeaseSealWaitsForInFlightStartAndNeverClaimsProof(t *testing.T) {
+	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	entered, release := make(chan struct{}), make(chan struct{})
+	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { close(entered); <-release; return errors.New("unknown") }, StopFunc: func(context.Context, StopRequest) error { return errors.New("unknown") }})
+	c.organizationID, c.installationID = org, inst
+	expiry := time.Now().Add(20 * time.Second)
+	uid := uuid.NewString()
+	start := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Directory: "/workspace", Provider: "test", ProjectID: "project", ExpiresAt: expiry, Lease: &binding}
+	seal := LeaseSealRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Lease: binding, ExpiresAt: expiry}
+	startDone := make(chan CommandResult, 1)
+	go func() { startDone <- c.executeStart(context.Background(), start) }()
+	<-entered
+	sealDone := make(chan CommandResult, 1)
+	go func() { sealDone <- c.executeLeaseSeal(context.Background(), seal) }()
+	select {
+	case result := <-sealDone:
+		t.Fatalf("sealed while start in flight: %+v", result)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case result := <-startDone:
+		if result.Status != "unknown" {
+			t.Fatalf("start: %+v", result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("start deadlock")
+	}
+	select {
+	case result := <-sealDone:
+		if result.Status != "pending" || result.Code != "termination_unverified" {
+			t.Fatalf("seal: %+v", result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("seal deadlock")
+	}
+	start.ID = uuid.NewString()
+	if r := c.executeStart(context.Background(), start); r.Code != "lease_sealed" {
+		t.Fatalf("later start: %+v", r)
+	}
+}

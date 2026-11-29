@@ -1,0 +1,191 @@
+package bridgecontrol
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// LeaseBinding is an opaque, tenant-scoped identity supplied by the authorized
+// controller. It does not by itself prove ownership of a host workspace.
+type LeaseBinding struct {
+	LeaseID     string `json:"lease_id"`
+	Generation  int64  `json:"generation"`
+	WorkspaceID string `json:"workspace_id"`
+}
+
+type LeaseSealRequest struct {
+	ID             string       `json:"command_id"`
+	OrganizationID string       `json:"organization_id"`
+	InstallationID string       `json:"installation_id"`
+	UserID         string       `json:"user_id"`
+	SessionID      string       `json:"session_id"`
+	Lease          LeaseBinding `json:"lease"`
+	ExpiresAt      time.Time    `json:"expires_at"`
+}
+
+func validLeaseBinding(b LeaseBinding) bool {
+	for _, value := range []string{b.LeaseID, b.WorkspaceID} {
+		id, err := uuid.Parse(value)
+		if err != nil || id.String() != value {
+			return false
+		}
+	}
+	return b.Generation > 0 && b.Generation <= 9007199254740991
+}
+
+// leaseFence is called with leaseMu held. Its durable tombstone prevents a
+// previously delayed start from passing after sealing, including on restart.
+func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal bool) string {
+	if c.cfg.CommandPath == "" || !validLeaseBinding(b) {
+		return "invalid_request"
+	}
+	for _, value := range []string{org, inst, sid} {
+		id, err := uuid.Parse(value)
+		if err != nil || id.String() != value {
+			return "invalid_request"
+		}
+	}
+	if err := os.MkdirAll(c.cfg.CommandPath, 0700); err != nil {
+		return "ledger_unavailable"
+	}
+	// A synced entry inside a newly created directory is not sufficient if
+	// the parent directory entry itself is lost after a crash.
+	parent, err := os.Open(filepath.Dir(c.cfg.CommandPath))
+	if err != nil {
+		return "ledger_unavailable"
+	}
+	if err = parent.Sync(); err != nil {
+		_ = parent.Close()
+		return "ledger_unavailable"
+	}
+	if err = parent.Close(); err != nil {
+		return "ledger_unavailable"
+	}
+	// Until a trustworthy termination proof exists, a workspace remains bound
+	// to its original run across generations and daemon restarts.
+	workspaceScope, _ := json.Marshal([]any{org, inst, b.WorkspaceID})
+	workspaceHash := sha256.Sum256(workspaceScope)
+	workspacePath := filepath.Join(c.cfg.CommandPath, fmt.Sprintf("workspace-%x.json", workspaceHash))
+	workspaceBinding, _ := json.Marshal([]any{org, inst, b.WorkspaceID, b.LeaseID, b.Generation, sid})
+	workspaceMAC := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = workspaceMAC.Write(workspaceBinding)
+	workspaceFingerprint := hex.EncodeToString(workspaceMAC.Sum(nil))
+	workspaceRaw, workspaceErr := os.ReadFile(workspacePath)
+	if workspaceErr == nil {
+		var old commandRecord
+		if json.Unmarshal(workspaceRaw, &old) != nil || old.Result.Status != "reserved" {
+			return "ledger_unavailable"
+		}
+		if old.Fingerprint != workspaceFingerprint {
+			return "workspace_quarantined"
+		}
+	} else if errors.Is(workspaceErr, os.ErrNotExist) {
+		entries, err := os.ReadDir(c.cfg.CommandPath)
+		if err != nil {
+			return "ledger_unavailable"
+		}
+		if len(entries) >= 9999 {
+			return "ledger_full"
+		}
+		if writeCommandRecord(workspacePath, commandRecord{Fingerprint: workspaceFingerprint, Result: CommandResult{Status: "reserved"}}, true) != nil {
+			return "ledger_unavailable"
+		}
+	} else {
+		return "ledger_unavailable"
+	}
+	scope, _ := json.Marshal([]any{org, inst, b.LeaseID, b.Generation})
+	nameHash := sha256.Sum256(scope)
+	path := filepath.Join(c.cfg.CommandPath, fmt.Sprintf("lease-%x.json", nameHash))
+	binding, _ := json.Marshal([]any{org, inst, b.LeaseID, b.Generation, b.WorkspaceID, sid})
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = mac.Write(binding)
+	fingerprint := hex.EncodeToString(mac.Sum(nil))
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var old commandRecord
+		if json.Unmarshal(raw, &old) != nil || (old.Result.Status != "open" && old.Result.Status != "sealed") {
+			return "ledger_unavailable"
+		}
+		if old.Fingerprint != fingerprint {
+			return "lease_binding_conflict"
+		}
+		if old.Result.Status == "sealed" {
+			if seal {
+				return ""
+			}
+			return "lease_sealed"
+		}
+		if !seal {
+			return ""
+		}
+		if writeCommandRecord(path, commandRecord{Fingerprint: fingerprint, Result: CommandResult{Status: "sealed"}}, false) != nil {
+			return "ledger_unavailable"
+		}
+		return ""
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "ledger_unavailable"
+	}
+	entries, err := os.ReadDir(c.cfg.CommandPath)
+	if err != nil {
+		return "ledger_unavailable"
+	}
+	if len(entries) >= 10000 {
+		return "ledger_full"
+	}
+	state := "open"
+	if seal {
+		state = "sealed"
+	}
+	if writeCommandRecord(path, commandRecord{Fingerprint: fingerprint, Result: CommandResult{Status: state}}, true) != nil {
+		return "ledger_unavailable"
+	}
+	return ""
+}
+
+// executeLeaseSeal only acknowledges a durable seal and an attempted stop.
+// It never asserts process-tree termination; proof remains pending.
+func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) CommandResult {
+	result := CommandResult{ID: p.ID, Status: "rejected", Code: "invalid_request"}
+	for _, value := range []string{p.ID, p.OrganizationID, p.InstallationID, p.UserID, p.SessionID} {
+		id, err := uuid.Parse(value)
+		if err != nil || id.String() != value {
+			return result
+		}
+	}
+	if !validLeaseBinding(p.Lease) || time.Now().After(p.ExpiresAt) || p.ExpiresAt.After(time.Now().Add(30*time.Second)) {
+		return result
+	}
+	c.identityMu.Lock()
+	org, inst := c.organizationID, c.installationID
+	c.identityMu.Unlock()
+	if p.OrganizationID != org || p.InstallationID != inst {
+		result.Code = "wrong_installation"
+		return result
+	}
+	c.leaseMu.Lock()
+	if ctx.Err() != nil || time.Now().After(p.ExpiresAt) {
+		c.leaseMu.Unlock()
+		return CommandResult{ID: p.ID, Status: "unknown", Code: "seal_unconfirmed"}
+	}
+	code := c.leaseFence(org, inst, p.SessionID, p.Lease, true)
+	c.leaseMu.Unlock()
+	if code != "" {
+		result.Code = code
+		return result
+	}
+	// The standard stop ledger records duplicate and uncertain delivery. A
+	// missing or already-finished session is not treated as termination proof.
+	_ = c.executeStop(ctx, StopRequest{ID: p.ID, OrganizationID: org, InstallationID: inst, UserID: p.UserID, SessionID: p.SessionID, ExpiresAt: p.ExpiresAt})
+	return CommandResult{ID: p.ID, Status: "pending", Code: "termination_unverified"}
+}

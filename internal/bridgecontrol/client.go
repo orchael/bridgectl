@@ -107,6 +107,7 @@ type queuedNotification struct {
 type Client struct {
 	commandMu      sync.Mutex
 	startMu        sync.Mutex
+	leaseMu        sync.Mutex
 	workerMu       sync.Mutex
 	workerWG       sync.WaitGroup
 	workerStopping bool
@@ -522,6 +523,16 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 				// do not claim a definitive rejection while its outcome is unknown.
 				_ = c.writeEnvelope(ctx, conn, "start_session_result", CommandResult{ID: request.ID, Status: "unknown", Code: "delivery_unknown"})
 			}
+		case "lease_seal":
+			var request LeaseSealRequest
+			if json.Unmarshal(env.Payload, &request) != nil {
+				continue
+			}
+			if !c.launchStartWorker(func(workerCtx context.Context) {
+				_ = c.writeEnvelope(workerCtx, conn, "lease_seal_result", c.executeLeaseSeal(workerCtx, request))
+			}) {
+				_ = c.writeEnvelope(ctx, conn, "lease_seal_result", CommandResult{ID: request.ID, Status: "unknown", Code: "seal_unconfirmed"})
+			}
 		case "stop_session":
 			var request StopRequest
 			if json.Unmarshal(env.Payload, &request) != nil {
@@ -720,7 +731,7 @@ func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
 	if len(version) > maxBridgectlVersion {
 		version = version[:maxBridgectlVersion]
 	}
-	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.cfg.StopFunc != nil && c.cfg.CommandPath != ""})
+	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.cfg.StopFunc != nil && c.cfg.CommandPath != "", "lease_seal": c.cfg.StartFunc != nil && c.cfg.StopFunc != nil && c.cfg.CommandPath != ""})
 	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{BridgectlVersion: version, Capabilities: caps})
 }
 
