@@ -147,7 +147,7 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 	}
 
 	s.logger.Info("starting session", "session_id", req.SessionId, "project_id", req.ProjectId, "provider", req.Provider, "repo_path", req.RepoPath)
-	info, err := s.supervisor.Start(ctx, bridge.SessionConfig{
+	sessionCfg := bridge.SessionConfig{
 		SessionID:   req.SessionId,
 		ProjectID:   req.ProjectId,
 		RepoPath:    req.RepoPath,
@@ -155,7 +155,14 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		Fallbacks:   s.providerFallbacks[req.Provider],
 		InitialCols: req.InitialCols,
 		InitialRows: req.InitialRows,
-	})
+	}
+	var info *bridge.SessionInfo
+	var reused bool
+	if req.ReuseExisting {
+		info, reused, err = s.supervisor.StartOrReuse(ctx, sessionCfg)
+	} else {
+		info, err = s.supervisor.Start(ctx, sessionCfg)
+	}
 	if err != nil {
 		s.logger.Warn("start session failed", "session_id", req.SessionId, "error", err)
 		return nil, mapBridgeError(err, "start session")
@@ -165,6 +172,7 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		SessionId: info.SessionID,
 		Status:    mapState(info.State),
 		CreatedAt: timestamppb.New(info.CreatedAt),
+		Reused:    reused,
 	}, nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -68,6 +69,22 @@ func (f setupRunnerFunc) Prepare(ctx context.Context, repoPath string, baseEnv [
 	return f(ctx, repoPath, baseEnv)
 }
 
+type fingerprintRunner struct{ value string }
+
+func (r *fingerprintRunner) Prepare(_ context.Context, _ string, env []string) ([]string, error) {
+	return env, nil
+}
+func (r *fingerprintRunner) Fingerprint(string) (string, error) { return r.value, nil }
+
+type failingSecretRunner struct{}
+
+func (failingSecretRunner) Prepare(_ context.Context, _ string, env []string) ([]string, error) {
+	return env, nil
+}
+func (failingSecretRunner) SecretWrapper(string) ([]string, error) {
+	return []string{"nonexistent-env-secrets-for-test", "--"}, nil
+}
+
 type envHealthProvider struct {
 	testProvider
 	requiredKey string
@@ -88,6 +105,84 @@ func (p *envHealthProvider) HealthWithEnv(_ context.Context, env []string) error
 
 type nilEnvProvider struct {
 	testProvider
+}
+
+func TestStartOrReuseConcurrentMatchingLaunches(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
+	defer sup.Close()
+	repo := t.TempDir()
+	var wg sync.WaitGroup
+	ids := make([]string, 2)
+	reused := make([]bool, 2)
+	errs := make([]error, 2)
+	for i := range ids {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			info, wasReused, err := sup.StartOrReuse(context.Background(), SessionConfig{
+				ProjectID: "project-a", SessionID: fmt.Sprintf("session-%d", i),
+				RepoPath: repo, Options: map[string]string{"provider": "fake"},
+			})
+			errs[i] = err
+			if info != nil {
+				ids[i] = info.SessionID
+			}
+			reused[i] = wasReused
+		}(i)
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil || ids[0] == "" || ids[0] != ids[1] {
+		t.Fatalf("matching starts: ids=%v errors=%v", ids, errs)
+	}
+	if !reused[0] && !reused[1] {
+		t.Fatalf("neither concurrent caller observed reuse: %v", reused)
+	}
+	info, wasReused, err := sup.StartOrReuse(context.Background(), SessionConfig{
+		ProjectID: "project-a", SessionID: "session-other-provider",
+		RepoPath: repo, Options: map[string]string{"provider": "missing"},
+	})
+	if err == nil || info != nil || wasReused {
+		t.Fatalf("different provider reused session: info=%+v reused=%v err=%v", info, wasReused, err)
+	}
+}
+
+func TestStartOrReuseRejectsChangedSetup(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fingerprintRunner{value: "first"}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(runner))
+	defer sup.Close()
+	cfg := SessionConfig{ProjectID: "p", SessionID: "session-one", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}}
+	if _, _, err := sup.StartOrReuse(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	runner.value = "changed"
+	cfg.SessionID = "session-two"
+	if info, reused, err := sup.StartOrReuse(context.Background(), cfg); !errors.Is(err, ErrRepoSetupFailed) || info != nil || reused {
+		t.Fatalf("changed setup: info=%+v reused=%v err=%v", info, reused, err)
+	}
+}
+
+func TestSecretPreflightFailureDoesNotStartProvider(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(failingSecretRunner{}))
+	defer sup.Close()
+	info, err := sup.Start(context.Background(), SessionConfig{
+		ProjectID: "p", SessionID: "secret-test", RepoPath: t.TempDir(),
+		Options: map[string]string{"provider": "fake"},
+	})
+	if info != nil || !errors.Is(err, ErrRepoSetupFailed) || len(sup.List("")) != 0 {
+		t.Fatalf("secret failure started a session: info=%+v err=%v sessions=%v", info, err, sup.List(""))
+	}
 }
 
 func (p *nilEnvProvider) Health(context.Context) error {

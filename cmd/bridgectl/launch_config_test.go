@@ -1,31 +1,210 @@
 package main
 
 import (
-  "os"
-  "path/filepath"
-  "testing"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
 )
 
+func TestInitCreatesOptionalConfigWithoutOverwrite(t *testing.T) {
+	repo := t.TempDir()
+	cmd := newInitCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"--provider", "codex", repo})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, ".bridgectl.yaml"))
+	if err != nil || !strings.Contains(string(data), "provider: codex") || strings.Contains(string(data), "secret") {
+		t.Fatalf("init config = %q, %v", data, err)
+	}
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("init overwrote existing config")
+	}
+}
+
+func TestLaunchMatchesNormalizedGitRemote(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "empty-gitconfig"))
+	templateDir := filepath.Join(home, "empty-template")
+	if err := os.MkdirAll(templateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_TEMPLATE_DIR", templateDir)
+	repo := filepath.Join(home, "checkout")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	init := exec.Command("git", "-C", repo, "init", "-q")
+	init.Env = isolatedGitEnv()
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	remote := exec.Command("git", "-C", repo, "config", "remote.origin.url", "git@github.com:orchael/crew.git")
+	remote.Env = isolatedGitEnv()
+	if out, err := remote.CombinedOutput(); err != nil {
+		t.Fatalf("git remote: %v %s", err, out)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "projects:\n  crew:\n    remote: https://github.com/orchael/crew\n    provider: codex\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveLaunch(repo, "local", "claude", true, false, false, false)
+	if err != nil || got.Project != "crew" || got.Provider != "codex" {
+		t.Fatalf("remote match = %+v, %v", got, err)
+	}
+}
+
+func TestConfiguredMachineNameUsesUserConfigAndExplicitOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte("machine:\n  name: mark-workstation\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := configuredMachineName(""); err != nil || got != "mark-workstation" {
+		t.Fatalf("configured name = %q, %v", got, err)
+	}
+	if got, err := configuredMachineName("explicit"); err != nil || got != "explicit" {
+		t.Fatalf("explicit name = %q, %v", got, err)
+	}
+	launch, err := resolveLaunch(home, "local", "claude", true, false, false, false)
+	if err != nil || launch.MachineName != "mark-workstation" {
+		t.Fatalf("launch machine name = %+v, %v", launch, err)
+	}
+}
+
 func TestLaunchConfigAncestorDiscovery(t *testing.T) {
-  root := t.TempDir()
-  nested := filepath.Join(root, "src", "nested")
-  if err := os.MkdirAll(nested, 0700); err != nil { t.Fatal(err) }
-  if err := os.WriteFile(filepath.Join(root, ".bridgectl.yaml"), []byte("project:\n  id: orchael/test\nagent:\n  provider: codex\n"), 0600); err != nil { t.Fatal(err) }
-  cfg, err := loadLaunchConfig(nested)
-  if err != nil { t.Fatal(err) }
-  if cfg == nil || cfg.Project.ID != "orchael/test" || cfg.Agent.Provider != "codex" { t.Fatalf("unexpected config: %+v", cfg) }
+	root := t.TempDir()
+	nested := filepath.Join(root, "src", "nested")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".bridgectl.yaml"), []byte("project:\n  id: orchael/test\nagent:\n  provider: codex\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadLaunchConfig(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg == nil || cfg.Project.ID != "orchael/test" || cfg.Agent.Provider != "codex" {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestLaunchConfigDoesNotReadParentOutsideGitRepository(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "plain-directory")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".bridgectl.yaml"), []byte("agent:\n  provider: codex\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadLaunchConfig(child)
+	if err != nil || cfg != nil {
+		t.Fatalf("non-repo parent config was used: %+v %v", cfg, err)
+	}
+}
+
+func TestBridgeChoiceAndNoninteractiveFailure(t *testing.T) {
+	t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
+	cmd := &cobra.Command{}
+	cmd.SetIn(strings.NewReader("s\n"))
+	if choice, err := chooseBridgeAction(cmd, false); err != nil || choice != "local" {
+		t.Fatalf("standalone choice = %q, %v", choice, err)
+	}
+	cmd.SetIn(strings.NewReader("s\n"))
+	if _, err := chooseBridgeAction(cmd, true); err == nil {
+		t.Fatal("required Bridge accepted standalone choice")
+	}
+	if err := preflightBridge(cmd, resolvedLaunch{BridgeRequired: true}, true); err == nil || !strings.Contains(err.Error(), "agent not started") {
+		t.Fatalf("noninteractive missing enrollment = %v", err)
+	}
 }
 
 func TestProjectRegistryResolution(t *testing.T) {
-  home := t.TempDir()
-  t.Setenv("HOME", home)
-  configDir := filepath.Join(home, ".config", "bridgectl")
-  if err := os.MkdirAll(configDir, 0700); err != nil { t.Fatal(err) }
-  if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte("projects:\n  crew:\n    path: ~/code/orchael/crew\n"), 0600); err != nil { t.Fatal(err) }
-  got, err := resolveLaunchDirectory("crew", ".")
-  if err != nil { t.Fatal(err) }
-  want := filepath.Join(home, "code", "orchael", "crew")
-  if got != want { t.Fatalf("got %q want %q", got, want) }
-  got, err = resolveLaunchDirectory("legacy-id", ".")
-  if err != nil || got != "." { t.Fatalf("legacy project behavior changed: %q %v", got, err) }
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte("projects:\n  crew:\n    path: ~/code/orchael/crew\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, "code", "orchael", "crew")
+	if err := os.MkdirAll(want, 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveLaunch(".", "crew", "claude", false, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Directory != want || got.Project != "crew" {
+		t.Fatalf("got %+v want directory %q, project crew", got, want)
+	}
+	got, err = resolveLaunch(home, "legacy-id", "claude", true, true, false, false)
+	if err != nil || got.Project != "legacy-id" || got.Directory != home {
+		t.Fatalf("legacy project behavior changed: %+v %v", got, err)
+	}
+}
+
+func TestLaunchConfigPrecedenceAndOptionalRepoFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "src", "project")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	user := "defaults:\n  project:\n    id: global\n  agent:\n    provider: codex\ndirectories:\n  " + repo + ":\n    project:\n      id: directory\n    agent:\n      provider: opencode\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveLaunch(repo, "local", "claude", true, false, false, false)
+	if err != nil || got.Project != "directory" || got.Provider != "opencode" {
+		t.Fatalf("user-only config: %+v %v", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nproject:\n  id: repo\nagent:\n  provider: gemini\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = resolveLaunch(repo, "local", "claude", true, false, false, false)
+	if err != nil || got.Project != "repo" || got.Provider != "gemini" {
+		t.Fatalf("repo override: %+v %v", got, err)
+	}
+	got, err = resolveLaunch(repo, "local", "claude", true, true, true, false)
+	if err != nil || got.Project != "local" || got.Provider != "claude" {
+		t.Fatalf("explicit default-valued flags: %+v %v", got, err)
+	}
+	got, err = resolveLaunch(repo, "local", "codex", true, false, false, true)
+	if err != nil || got.Provider != "codex" {
+		t.Fatalf("provider shortcut: %+v %v", got, err)
+	}
 }

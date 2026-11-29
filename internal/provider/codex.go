@@ -63,8 +63,10 @@ func (p *CodexProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConf
 	if err != nil {
 		return nil, err
 	}
-	if err := applyCodexHomeAuth(cmd); err != nil {
-		return nil, err
+	if !cfg.SecretWrapped {
+		if err := applyCodexHomeAuth(cmd); err != nil {
+			return nil, err
+		}
 	}
 	// Bridgectl starts Codex inside a PTY even when the long-lived server was
 	// launched without an interactive terminal. Inheriting TERM=dumb makes

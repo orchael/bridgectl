@@ -101,12 +101,16 @@ message StartSessionRequest {
   map<string, string> agent_opts = 5;
   uint32 initial_cols = 6;
   uint32 initial_rows = 7;
+  // Reuse a live session with the same project, provider and directory.
+  // The daemon serializes concurrent matching starts on this machine.
+  bool reuse_existing = 8;
 }
 
 message StartSessionResponse {
   string session_id = 1;
   SessionStatus status = 2;
   google.protobuf.Timestamp created_at = 3;
+  bool reused = 4;
 }
 
 message StopSessionRequest {

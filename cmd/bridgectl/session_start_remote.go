@@ -24,7 +24,7 @@ import (
 // an interactive terminal. It uses mTLS + JWT credentials (auto-discovered or
 // explicitly provided) to connect, creates a session via the StartSession RPC,
 // and then attaches with AttachSession + WriteInput.
-func runRemoteSession(dir, providerName, project string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string) error {
+func runRemoteSession(dir, providerName, project string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse bool) error {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return fmt.Errorf("stdin is not a terminal")
@@ -49,15 +49,21 @@ func runRemoteSession(dir, providerName, project string, timeout time.Duration, 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if _, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:   project,
-		SessionId:   sessionID,
-		RepoPath:    dir,
-		Provider:    providerName,
-		InitialCols: cols,
-		InitialRows: rows,
-	}); err != nil {
+	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+		ProjectId:     project,
+		SessionId:     sessionID,
+		RepoPath:      dir,
+		Provider:      providerName,
+		InitialCols:   cols,
+		InitialRows:   rows,
+		ReuseExisting: reuse,
+	})
+	if err != nil {
 		return formatStartSessionError(err)
+	}
+	sessionID = started.SessionId
+	if started.Reused {
+		fmt.Fprintf(os.Stderr, "Resuming session %s\n", sessionID)
 	}
 
 	// Put terminal in raw mode.
@@ -174,7 +180,7 @@ func runRemoteSession(dir, providerName, project string, timeout time.Duration, 
 
 // runRemoteSessionNoTTY runs a session on a remote bridge server without a
 // terminal, forwarding raw stdin to the provider and writing output to stdout.
-func runRemoteSessionNoTTY(dir, providerName, project string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string) error {
+func runRemoteSessionNoTTY(dir, providerName, project string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse bool) error {
 	client, err := connectRemoteClient(remote, timeout, certOverride, keyOverride, jwtKeyOverride, serverNameOverride)
 	if err != nil {
 		return err
@@ -187,16 +193,19 @@ func runRemoteSessionNoTTY(dir, providerName, project string, timeout time.Durat
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if _, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:   project,
-		SessionId:   sessionID,
-		RepoPath:    dir,
-		Provider:    providerName,
-		InitialCols: 80,
-		InitialRows: 24,
-	}); err != nil {
+	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+		ProjectId:     project,
+		SessionId:     sessionID,
+		RepoPath:      dir,
+		Provider:      providerName,
+		InitialCols:   80,
+		InitialRows:   24,
+		ReuseExisting: reuse,
+	})
+	if err != nil {
 		return formatStartSessionError(err)
 	}
+	sessionID = started.SessionId
 
 	stream, err := client.AttachSession(ctx, &bridgev1.AttachSessionRequest{
 		SessionId: sessionID,

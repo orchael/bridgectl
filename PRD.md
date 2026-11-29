@@ -1,5 +1,22 @@
 # AI Agent Bridge - Product Requirements Document
 
+## Local agent launch
+
+The `bridgectl` entry point resolves agent provider and project from optional
+user-level defaults and directory mappings, then optional repository
+`.bridgectl.yaml` overrides, then explicit CLI flags. Users can launch an
+agent in an arbitrary directory without adding a file to that repository.
+Prelaunch scripts run on the agent execution host, with repository scripts
+allowed to override user scripts. Missing Bridge enrollment is presented as
+an interactive login or standalone choice when standalone use is allowed;
+noninteractive startup never prompts. A configured required Bridge connection
+fails closed. Matching live sessions are reused without rerunning setup, and
+changed setup configuration is reported rather than silently applying to an
+existing process. The user's launch configuration can assign a stable Bridge
+machine name so login does not depend on the OS hostname. Secret values from an external secret source are injected
+into the agent child process, not into persistent daemon configuration or
+session metadata.
+
 ## 1. Overview
 
 The AI Agent Bridge is a standalone server and Go SDK that provides a secure, zero-trust communication layer between control-plane systems and AI agent processes running on local or remote machines.

@@ -2,6 +2,100 @@
 title: Configuration Reference
 ---
 
+## Agent launch configuration
+
+`bridgectl [directory]` reads user launch settings from
+`~/.config/bridgectl/projects.yaml` (or
+`$XDG_CONFIG_HOME/bridgectl/projects.yaml`). This file is optional. It is
+separate from the daemon's `bridge.yaml`. A repository does not need a
+`.bridgectl.yaml` file to use these settings.
+
+```yaml
+machine:
+  name: marka-workstation
+defaults:
+  agent:
+    provider: codex
+  project:
+    id: personal
+  bridge:
+    required: false
+  setup:
+    - export PATH="$PWD/node_modules/.bin:$PATH"
+directories:
+  "/home/me/work/crew":
+    agent:
+      provider: claude
+    project:
+      id: crew
+    setup:
+      - mise activate bash
+projects:
+  crew:
+    path: ~/work/crew
+    id: crew
+    provider: claude
+```
+
+`defaults` apply everywhere. A `projects` entry can match its directory
+or a normalized Git `remote`, and `directories` apply to that path and
+its children. The nearest `.bridgectl.yaml` from the requested directory
+through its Git root can override user settings. Explicit CLI flags win last,
+including `--provider claude` and `--project local`. Directory-specific
+`setup` replaces the global setup list; `env` maps merge by key.
+
+`machine.name` is the user-chosen identifier shown for this installation in
+Bridge. Both `bridgectl login` and login during agent launch use it; an
+explicit `bridgectl login --name` wins. If absent, login falls back to the
+daemon config's `name` and then the OS hostname. Keep the machine name stable
+across projects.
+
+`bridgectl --project crew` uses the named path when no directory argument is
+given. An explicit directory always wins over that path. Legacy project IDs
+remain accepted. `bridgectl init [directory]` creates an optional nonsecret
+repository file and refuses to overwrite one.
+
+Setup runs on the **agent execution host** before the provider starts. A
+local daemon reads that user's `projects.yaml`; a remote daemon reads its
+own user's file and repository file. Scripts run in order with a two-minute
+default timeout (15-minute maximum), and a failed script stops the launch.
+Script output is not included in the error because it may contain secrets.
+Use `shell: sh` or `shell: bash`, `timeout: 30s`, and `env:` to adjust
+setup. A repository may override `setup` with its own list, including
+`setup: []` to skip inherited scripts.
+
+For AWS secrets needed only by the agent, configure a child-process wrapper
+instead of exporting secret values from setup:
+
+```yaml
+defaults:
+  secrets:
+    aws:
+      names: [my/agent/secret]
+      region: us-west-2
+```
+
+The daemon runs `env-secrets aws --no-shell` on the execution host. It checks
+the secret source before creating the session and fetches again for the agent
+child. Install `env-secrets` and configure the execution host's AWS identity
+first. The secret values are not put in CLI arguments, persisted session
+metadata, or telemetry. A repository may override the secret source with its
+own `secrets` block.
+
+`bridge.required: true` makes an unavailable Bridge connection stop the
+launch. Without enrollment, an interactive launch asks whether to log in,
+continue locally when allowed, or cancel, and points to
+`https://bridge.orchael.com` for account creation. A noninteractive launch
+never opens a browser or prompts; it reports the login command and exits
+before starting an agent when enrollment is missing.
+
+For bare `bridgectl`, `bridgectl [directory]`, provider shortcuts, and
+`session start`, an existing live session with the same project, provider,
+and directory on that daemon is reused. Concurrent matching starts are
+serialized. If setup or secret configuration changed since that session
+started, the launch fails and asks you to stop the old session first. The
+deprecated `bridgectl run` command continues to create a new session.
+
 `bridgectl server start` can load YAML from:
 
 1. `--config <path>`

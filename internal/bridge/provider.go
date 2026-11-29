@@ -32,13 +32,26 @@ type RepoSetupRunner interface {
 	Prepare(ctx context.Context, repoPath string, baseEnv []string) ([]string, error)
 }
 
+// RepoSetupFingerprinter detects changed launch setup without rerunning scripts
+// when a caller resumes an existing session.
+type RepoSetupFingerprinter interface {
+	Fingerprint(repoPath string) (string, error)
+}
+
+type RepoSecretWrapper interface {
+	SecretWrapper(repoPath string) ([]string, error)
+}
+
 // SessionConfig holds configuration for starting a new provider session.
 type SessionConfig struct {
-	ProjectID string
-	SessionID string
-	RepoPath  string
-	Options   map[string]string
-	Env       []string
+	ProjectID        string
+	SessionID        string
+	RepoPath         string
+	Options          map[string]string
+	Env              []string
+	SetupFingerprint string
+	SecretWrapped    bool
+	SecretWrapper    []string // transient execution-host arguments; never secret values
 	// Fallbacks is an ordered list of provider IDs to try if the primary
 	// provider (Options["provider"]) is unavailable. At most 2 entries are
 	// meaningful; extras are silently ignored.

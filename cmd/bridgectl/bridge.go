@@ -416,6 +416,10 @@ func newBridgeLoginCmd() *cobra.Command {
 			"BRIDGECTL_OIDC_ISSUER and BRIDGECTL_OIDC_PROJECT_ID. The organization is set by the credential.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			configuredName, err := configuredMachineName(name)
+			if err != nil {
+				return err
+			}
 			origin := bridge
 			if len(args) == 1 {
 				if cmd.Flags().Changed("bridge") {
@@ -427,9 +431,9 @@ func newBridgeLoginCmd() *cobra.Command {
 				if cmd.Flags().Changed("organization") {
 					return errors.New("--non-interactive cannot select an organization: it is set by the machine credential")
 				}
-				return runBridgeMachineLogin(cmd, origin, name, force)
+				return runBridgeMachineLogin(cmd, origin, configuredName, force)
 			}
-			return runBridgeLogin(cmd, origin, organization, name, force, noBrowser)
+			return runBridgeLogin(cmd, origin, organization, configuredName, force, noBrowser)
 		},
 	}
 	cmd.Flags().StringVar(&bridge, "bridge", "", "Bridge HTTPS origin")
@@ -439,6 +443,17 @@ func newBridgeLoginCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "replace an existing enrollment")
 	cmd.Flags().BoolVar(&nonInteractive, "non-interactive", false, "enroll with a machine credential from the environment; never open a browser or prompt")
 	return cmd
+}
+
+func configuredMachineName(explicit string) (string, error) {
+	if name := strings.TrimSpace(explicit); name != "" {
+		return name, nil
+	}
+	userCfg, err := loadUserLaunchConfig()
+	if err != nil {
+		return "", fmt.Errorf("load machine name: %w", err)
+	}
+	return strings.TrimSpace(userCfg.Machine.Name), nil
 }
 func defaultOrganization(flag string) string {
 	if raw := strings.TrimSpace(flag); raw != "" {

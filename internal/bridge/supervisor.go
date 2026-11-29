@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/orchael/bridgectl/internal/telemetry"
+	"golang.org/x/sync/singleflight"
 )
 
 // ansiEscape matches ANSI/VT100 escape sequences (CSI sequences and 2-char
@@ -107,6 +109,7 @@ type Supervisor struct {
 	closeOnce          sync.Once
 	telemetryCloseOnce sync.Once
 	shuttingDown       bool
+	reuseGroup         singleflight.Group
 
 	store     SessionStore
 	repoSetup RepoSetupRunner
@@ -170,6 +173,75 @@ func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTim
 	}
 	go s.cleanupLoop()
 	return s
+}
+
+// StartOrReuse serializes matching launches on this daemon. A reused session
+// keeps its original environment; callers never rerun setup on resume.
+type reuseResult struct {
+	info        *SessionInfo
+	reused      bool
+	fingerprint string
+}
+
+func (s *Supervisor) StartOrReuse(ctx context.Context, cfg SessionConfig) (*SessionInfo, bool, error) {
+	dir, err := filepath.EvalSymlinks(cfg.RepoPath)
+	if err == nil {
+		cfg.RepoPath = dir
+	} else {
+		cfg.RepoPath = filepath.Clean(cfg.RepoPath)
+	}
+	key := cfg.ProjectID + "\x00" + cfg.Options["provider"] + "\x00" + cfg.RepoPath
+	if fingerprint, ok := s.repoSetup.(RepoSetupFingerprinter); ok {
+		cfg.SetupFingerprint, err = fingerprint.Fingerprint(cfg.RepoPath)
+		if err != nil {
+			return nil, false, fmt.Errorf("%w: %v", ErrRepoSetupFailed, err)
+		}
+	}
+	value, err, _ := s.reuseGroup.Do(key, func() (any, error) {
+		existing, findErr := s.findReusable(cfg)
+		if findErr != nil {
+			return nil, findErr
+		}
+		if existing != nil {
+			return reuseResult{existing, true, cfg.SetupFingerprint}, nil
+		}
+		info, startErr := s.Start(ctx, cfg)
+		return reuseResult{info, false, cfg.SetupFingerprint}, startErr
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	result := value.(reuseResult)
+	if result.fingerprint != cfg.SetupFingerprint {
+		return nil, false, fmt.Errorf("%w: setup configuration changed during concurrent launch; retry; agent not started", ErrRepoSetupFailed)
+	}
+	return result.info, result.reused || cfg.SessionID != result.info.SessionID, nil
+}
+
+func (s *Supervisor) findReusable(cfg SessionConfig) (*SessionInfo, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var newest *SessionInfo
+	var selected *managedSession
+	for _, ms := range s.sessions {
+		info := ms.snapshotInfo()
+		if info.ProjectID != cfg.ProjectID || ms.startConfig.Options["provider"] != cfg.Options["provider"] || info.RepoPath != cfg.RepoPath {
+			continue
+		}
+		if info.State == SessionStateStarting || info.State == SessionStateRunning || info.State == SessionStateAttached {
+			if newest == nil || info.CreatedAt.After(newest.CreatedAt) || info.CreatedAt.Equal(newest.CreatedAt) && info.SessionID > newest.SessionID {
+				candidate := info
+				newest, selected = &candidate, ms
+			}
+		}
+	}
+	if newest == nil {
+		return nil, nil
+	}
+	if selected.startConfig.SetupFingerprint != cfg.SetupFingerprint {
+		return nil, fmt.Errorf("%w: setup configuration changed since this session started; stop it before starting with the new environment; agent not started", ErrRepoSetupFailed)
+	}
+	return newest, nil
 }
 
 // LoadHistory reads all persisted sessions from the store and places them in
@@ -497,7 +569,30 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		cfg.Env = env
 	}
 
-	provider, err := s.resolveProvider(ctx, cfg.Options["provider"], cfg.Fallbacks, cfg.Env)
+	var secretWrapper []string
+	var err error
+	if source, ok := s.repoSetup.(RepoSecretWrapper); ok {
+		secretWrapper, err = source.SecretWrapper(cfg.RepoPath)
+		if err != nil {
+			return nil, fmt.Errorf("%w: secret configuration: %v; agent not started", ErrRepoSetupFailed, err)
+		}
+	}
+	if len(secretWrapper) > 0 {
+		if err := verifySecretWrapper(ctx, secretWrapper, cfg.RepoPath, cfg.Env); err != nil {
+			return nil, fmt.Errorf("%w: secret preflight failed: %v; agent not started", ErrRepoSetupFailed, err)
+		}
+		cfg.SecretWrapped = true
+		cfg.SecretWrapper = secretWrapper
+	}
+
+	var provider Provider
+	if cfg.SecretWrapped {
+		// Credential health checks cannot see values that env-secrets will
+		// inject into the child. Do not select a fallback provider here.
+		provider, err = s.registry.Get(cfg.Options["provider"])
+	} else {
+		provider, err = s.resolveProvider(ctx, cfg.Options["provider"], cfg.Fallbacks, cfg.Env)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -518,6 +613,13 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		cancel()
 		return nil, err
 	}
+	if len(secretWrapper) > 0 {
+		args := append(append([]string(nil), secretWrapper[1:]...), cmd.Path)
+		args = append(args, cmd.Args[1:]...)
+		wrapped := exec.CommandContext(sessionCtx, secretWrapper[0], args...)
+		wrapped.Dir, wrapped.Env = cmd.Dir, cmd.Env
+		cmd = wrapped
+	}
 
 	// Detect whether the provider requests stream-JSON mode (no PTY).
 	useStreamJSON := false
@@ -537,6 +639,9 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if !useStreamJSON {
 		screen = newLiveScreen()
 	}
+	storedCfg := cfg
+	storedCfg.Env = nil // environment belongs only to the provider child process
+	storedCfg.SecretWrapper = nil
 	ms := &managedSession{
 		screen: screen,
 		info: SessionInfo{
@@ -556,7 +661,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 			},
 			InteractionCapabilities: interactionCaps,
 		},
-		startConfig:  cfg,
+		startConfig:  storedCfg,
 		provider:     provider,
 		cmd:          cmd,
 		streamJSON:   useStreamJSON,
@@ -596,6 +701,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 			_ = stdoutW.Close()
 			return nil, fmt.Errorf("start stream-json session: %w", err)
 		}
+		cmd.Env = nil // the child has its copy; do not retain secrets in session state
 		// Close the write end in the parent; only the child holds it now.
 		_ = stdoutW.Close()
 		stdoutPipe := stdoutR
@@ -630,6 +736,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 			cancel()
 			return nil, fmt.Errorf("start pty session: %w", err)
 		}
+		cmd.Env = nil // the child has its copy; do not retain secrets in session state
 		ms.ptmx = ptmx
 		ms.info.ProcessID = cmd.Process.Pid
 		s.mu.Lock()
@@ -652,11 +759,31 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		go s.readLoop(ms)
 		go s.waitLoop(ms)
 	}
-	s.startInteractionWatcher(sessionCtx, provider, ms)
+	s.startInteractionWatcher(sessionCtx, provider, ms, cfg)
 
 	info := ms.snapshotInfo()
 	s.persistSession(info)
 	return &info, nil
+}
+
+func verifySecretWrapper(parent context.Context, wrapper []string, dir string, env []string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	args := append(append([]string(nil), wrapper[1:]...), self, "--version")
+	cmd := exec.CommandContext(ctx, wrapper[0], args...)
+	cmd.Dir, cmd.Env = dir, env
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("env-secrets exited with %v", err)
+	}
+	return nil
 }
 
 func (s *Supervisor) readLoop(ms *managedSession) {
@@ -806,12 +933,12 @@ func (s *Supervisor) observeStreamJSONInteraction(ms *managedSession, eventType 
 // A watcher that fails to start (e.g. its companion connection never comes
 // up) only logs — it never fails or delays session startup, matching every
 // other optional-observer path in this file (control, telemetry).
-func (s *Supervisor) startInteractionWatcher(ctx context.Context, provider Provider, ms *managedSession) {
+func (s *Supervisor) startInteractionWatcher(ctx context.Context, provider Provider, ms *managedSession, cfg SessionConfig) {
 	watcher, ok := provider.(InteractionWatcher)
 	if !ok {
 		return
 	}
-	sessionID, cfg := ms.info.SessionID, ms.startConfig
+	sessionID := ms.info.SessionID
 	go func() {
 		ch, err := watcher.WatchInteraction(ctx, sessionID, cfg)
 		if err != nil {

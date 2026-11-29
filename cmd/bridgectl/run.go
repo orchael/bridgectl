@@ -73,9 +73,9 @@ stdout. Useful for scripting, piping input, and automated tests.`,
 				return fmt.Errorf("%q is not a directory", absDir)
 			}
 			if noTTY {
-				return runSessionNoTTY(absDir, providerName, project, timeout)
+				return runSessionNoTTY(absDir, providerName, project, timeout, false)
 			}
-			return runSession(absDir, providerName, project, timeout)
+			return runSession(absDir, providerName, project, timeout, false)
 		},
 	}
 
@@ -87,7 +87,7 @@ stdout. Useful for scripting, piping input, and automated tests.`,
 	return cmd
 }
 
-func runSession(dir, providerName, project string, timeout time.Duration) error {
+func runSession(dir, providerName, project string, timeout time.Duration, reuse bool) error {
 	// Validate terminal before starting a session to avoid orphaning a
 	// provider process when stdin is not interactive.
 	fd := int(os.Stdin.Fd())
@@ -115,15 +115,21 @@ func runSession(dir, providerName, project string, timeout time.Duration) error 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if _, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:   project,
-		SessionId:   sessionID,
-		RepoPath:    dir,
-		Provider:    providerName,
-		InitialCols: cols,
-		InitialRows: rows,
-	}); err != nil {
+	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+		ProjectId:     project,
+		SessionId:     sessionID,
+		RepoPath:      dir,
+		Provider:      providerName,
+		InitialCols:   cols,
+		InitialRows:   rows,
+		ReuseExisting: reuse,
+	})
+	if err != nil {
 		return formatStartSessionError(err)
+	}
+	sessionID = started.SessionId
+	if started.Reused {
+		fmt.Fprintf(os.Stderr, "Resuming session %s\n", sessionID)
 	}
 
 	// Put terminal in raw mode.
@@ -316,7 +322,7 @@ func secureServerDiscoveryError() error {
 // runSessionNoTTY runs a session without a terminal, forwarding raw stdin to
 // the provider and writing output to stdout. Used for scripting, piping, and
 // automated tests (e.g. the echo provider in CI).
-func runSessionNoTTY(dir, providerName, project string, timeout time.Duration) error {
+func runSessionNoTTY(dir, providerName, project string, timeout time.Duration, reuse bool) error {
 	if err := ensureServer(); err != nil {
 		return err
 	}
@@ -335,16 +341,19 @@ func runSessionNoTTY(dir, providerName, project string, timeout time.Duration) e
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if _, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:   project,
-		SessionId:   sessionID,
-		RepoPath:    dir,
-		Provider:    providerName,
-		InitialCols: 80,
-		InitialRows: 24,
-	}); err != nil {
+	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+		ProjectId:     project,
+		SessionId:     sessionID,
+		RepoPath:      dir,
+		Provider:      providerName,
+		InitialCols:   80,
+		InitialRows:   24,
+		ReuseExisting: reuse,
+	})
+	if err != nil {
 		return formatStartSessionError(err)
 	}
+	sessionID = started.SessionId
 
 	stream, err := client.AttachSession(ctx, &bridgev1.AttachSessionRequest{
 		SessionId: sessionID,

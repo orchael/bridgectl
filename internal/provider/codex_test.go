@@ -40,6 +40,21 @@ func TestCodexValidateStartup_NoAuth(t *testing.T) {
 	}
 }
 
+func TestCodexBuildCommandDefersAuthToSecretWrapper(t *testing.T) {
+	clearCodexEnv(t)
+	p := newTestCodexProvider()
+	cmd, err := p.BuildCommand(context.Background(), bridge.SessionConfig{
+		RepoPath: t.TempDir(), SecretWrapped: true,
+		Env: []string{"PATH=" + os.Getenv("PATH"), "TERM=dumb"},
+	})
+	if err != nil {
+		t.Fatalf("BuildCommand with external child secret wrapper: %v", err)
+	}
+	if got := envValue(cmd.Env, "TERM"); got != "xterm-256color" {
+		t.Fatalf("TERM=%q, want xterm-256color", got)
+	}
+}
+
 func TestCodexValidateStartup_OpenAIKey(t *testing.T) {
 	clearCodexEnv(t)
 	t.Setenv("OPENAI_API_KEY", "sk-test")

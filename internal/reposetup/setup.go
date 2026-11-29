@@ -3,6 +3,8 @@ package reposetup
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +20,8 @@ import (
 )
 
 const envMarker = "__BRIDGECTL_ENV__"
+const stepMarker = "__BRIDGECTL_SETUP_STEP__"
+const maxSetupOutput = 4 << 20
 
 var ErrSetupFailed = errors.New("repo setup failed")
 
@@ -42,6 +46,40 @@ type fileConfig struct {
 	Setup   []string          `yaml:"setup"`
 	Env     map[string]string `yaml:"env"`
 	Timeout string            `yaml:"timeout"`
+	Secrets *secretConfig     `yaml:"secrets"`
+}
+
+type secretConfig struct {
+	AWS *awsSecretConfig `yaml:"aws"`
+}
+
+type awsSecretConfig struct {
+	Names   []string `yaml:"names"`
+	Region  string   `yaml:"region"`
+	Profile string   `yaml:"profile"`
+}
+
+func (cfg *fileConfig) apply(override fileConfig) {
+	if override.Shell != "" {
+		cfg.Shell = override.Shell
+	}
+	if override.Setup != nil {
+		cfg.Setup = override.Setup
+	}
+	if override.Timeout != "" {
+		cfg.Timeout = override.Timeout
+	}
+	if override.Secrets != nil {
+		cfg.Secrets = override.Secrets
+	}
+	if override.Env != nil {
+		if cfg.Env == nil {
+			cfg.Env = make(map[string]string)
+		}
+		for key, value := range override.Env {
+			cfg.Env[key] = value
+		}
+	}
 }
 
 func NewCoordinator(opts Options) *Coordinator {
@@ -87,13 +125,6 @@ func (c *Coordinator) Prepare(ctx context.Context, repoPath string, baseEnv []st
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(configPath); err != nil {
-		if os.IsNotExist(err) {
-			return append([]string(nil), baseEnv...), nil
-		}
-		return nil, fmt.Errorf("%w: stat %s: %v", ErrSetupFailed, configPath, err)
-	}
-
 	key := cleanRepo
 	env, err, _ := c.group.Do(key, func() (any, error) {
 		return c.prepareOnce(ctx, cleanRepo, configPath, baseEnv)
@@ -105,9 +136,12 @@ func (c *Coordinator) Prepare(ctx context.Context, repoPath string, baseEnv []st
 }
 
 func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath string, baseEnv []string) ([]string, error) {
-	cfg, err := loadConfig(configPath)
+	cfg, err := effectiveConfig(repoPath, configPath)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSetupFailed, err)
+	}
+	if len(cfg.Setup) == 0 && len(cfg.Env) == 0 {
+		return append([]string(nil), baseEnv...), nil
 	}
 	timeout, err := effectiveTimeout(cfg.Timeout, c.opts.DefaultTimeout, c.opts.MaxTimeout)
 	if err != nil {
@@ -124,21 +158,29 @@ func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath stri
 	cmd.Env = env
 	setProcessGroup(cmd)
 
-	out, runErr := cmd.CombinedOutput()
+	output := &boundedOutput{limit: maxSetupOutput}
+	cmd.Stdout, cmd.Stderr = output, output
+	runErr := cmd.Run()
+	out := output.Bytes()
 	if setupCtx.Err() == context.DeadlineExceeded {
 		killProcessGroup(cmd)
-		msg := fmt.Sprintf("setup timed out after %s", timeout)
+		msg := fmt.Sprintf("setup timed out after %s%s; agent not started", timeout, failedStep(out))
 		c.opts.Logger.Warn("repo setup failed", "repo_path", repoPath, "error", msg)
 		return nil, fmt.Errorf("%w: %s", ErrSetupFailed, msg)
 	}
+	if setupCtx.Err() != nil {
+		killProcessGroup(cmd)
+		return nil, fmt.Errorf("%w: setup cancelled%s; agent not started", ErrSetupFailed, failedStep(out))
+	}
 	if runErr != nil {
 		killProcessGroup(cmd)
-		msg := strings.TrimSpace(c.opts.Redact(string(out)))
-		if msg == "" {
-			msg = runErr.Error()
-		}
-		c.opts.Logger.Warn("repo setup failed", "repo_path", repoPath, "error", runErr, "output", msg)
-		return nil, fmt.Errorf("%w: command failed: %v; output: %s", ErrSetupFailed, runErr, msg)
+		// Script output may contain credentials. Never put it in logs or RPC
+		// errors, even after best-effort redaction.
+		c.opts.Logger.Warn("repo setup failed", "repo_path", repoPath, "error", runErr)
+		return nil, fmt.Errorf("%w: command failed%s: %v; agent not started", ErrSetupFailed, failedStep(out), runErr)
+	}
+	if output.truncated {
+		return nil, fmt.Errorf("%w: setup output exceeded %d bytes; agent not started", ErrSetupFailed, maxSetupOutput)
 	}
 
 	captured, err := parseCapturedEnv(out)
@@ -147,6 +189,79 @@ func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath stri
 	}
 	c.opts.Logger.Info("repo setup succeeded", "repo_path", repoPath)
 	return captured, nil
+}
+
+func effectiveConfig(repoPath, configPath string) (*fileConfig, error) {
+	cfg, err := loadUserSetupConfig(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	repoCfg, err := loadConfig(configPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if repoCfg != nil {
+		if repoCfg.Version != 1 {
+			return nil, fmt.Errorf("version must be 1")
+		}
+		cfg.apply(*repoCfg)
+	}
+	if err := validateFileConfig(cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// Fingerprint only hashes configuration; it does not run setup commands or
+// expose their output. This lets resume reject stale secret configuration.
+func (c *Coordinator) Fingerprint(repoPath string) (string, error) {
+	if c == nil || !c.opts.Enabled {
+		return "disabled", nil
+	}
+	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
+	if err != nil {
+		return "", err
+	}
+	cfg, err := effectiveConfig(cleanRepo, configPath)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+// SecretWrapper returns only nonsecret command arguments. env-secrets fetches
+// values on the agent execution host and injects them into its child process.
+func (c *Coordinator) SecretWrapper(repoPath string) ([]string, error) {
+	if c == nil || !c.opts.Enabled {
+		return nil, nil
+	}
+	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := effectiveConfig(cleanRepo, configPath)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Secrets == nil || cfg.Secrets.AWS == nil {
+		return nil, nil
+	}
+	aws := cfg.Secrets.AWS
+	args := []string{"env-secrets", "aws"}
+	for _, name := range aws.Names {
+		args = append(args, "--secret", name)
+	}
+	if aws.Region != "" {
+		args = append(args, "--region", aws.Region)
+	}
+	if aws.Profile != "" {
+		args = append(args, "--profile", aws.Profile)
+	}
+	return append(args, "--no-shell", "--"), nil
 }
 
 func loadConfig(path string) (*fileConfig, error) {
@@ -158,8 +273,12 @@ func loadConfig(path string) (*fileConfig, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	return cfg, nil
+}
+
+func validateFileConfig(cfg *fileConfig) error {
 	if cfg.Version != 1 {
-		return nil, fmt.Errorf("version must be 1")
+		return fmt.Errorf("version must be 1")
 	}
 	if cfg.Shell == "" {
 		cfg.Shell = "bash"
@@ -167,19 +286,29 @@ func loadConfig(path string) (*fileConfig, error) {
 	switch cfg.Shell {
 	case "bash", "sh":
 	default:
-		return nil, fmt.Errorf("unsupported shell %q", cfg.Shell)
+		return fmt.Errorf("unsupported shell %q", cfg.Shell)
 	}
 	for i, line := range cfg.Setup {
 		if strings.TrimSpace(line) == "" {
-			return nil, fmt.Errorf("setup[%d] must not be empty", i)
+			return fmt.Errorf("setup[%d] must not be empty", i)
 		}
 	}
 	for key := range cfg.Env {
 		if !validEnvKey(key) {
-			return nil, fmt.Errorf("env key %q is invalid", key)
+			return fmt.Errorf("env key %q is invalid", key)
 		}
 	}
-	return cfg, nil
+	if cfg.Secrets != nil && cfg.Secrets.AWS != nil {
+		if len(cfg.Secrets.AWS.Names) == 0 {
+			return fmt.Errorf("secrets.aws.names must contain at least one secret name")
+		}
+		for _, name := range cfg.Secrets.AWS.Names {
+			if strings.TrimSpace(name) == "" {
+				return fmt.Errorf("secrets.aws.names must not contain empty names")
+			}
+		}
+	}
+	return nil
 }
 
 func resolveConfigPath(repoPath, configPath string) (string, string, error) {
@@ -199,6 +328,27 @@ func resolveConfigPath(repoPath, configPath string) (string, string, error) {
 	rel, err := filepath.Rel(repoReal, cleanCandidate)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", "", fmt.Errorf("%w: config path escapes repo root", ErrSetupFailed)
+	}
+	root := repoReal
+	for current := repoReal; ; current = filepath.Dir(current) {
+		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
+			root = current
+			break
+		}
+		if filepath.Dir(current) == current {
+			break
+		}
+	}
+	for current := repoReal; ; current = filepath.Dir(current) {
+		path := filepath.Join(current, configPath)
+		if _, err := os.Stat(path); err == nil {
+			return repoReal, path, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return repoReal, path, nil
+		}
+		if current == root {
+			break
+		}
 	}
 	return repoReal, cleanCandidate, nil
 }
@@ -223,7 +373,8 @@ func effectiveTimeout(raw string, def, max time.Duration) (time.Duration, error)
 func setupScript(lines []string) string {
 	var b strings.Builder
 	b.WriteString("set -e\n")
-	for _, line := range lines {
+	for i, line := range lines {
+		fmt.Fprintf(&b, "printf '%s%d\\n' >&2\n", stepMarker, i)
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
@@ -232,6 +383,44 @@ func setupScript(lines []string) string {
 	b.WriteString("\\n'\n")
 	b.WriteString("env -0\n")
 	return b.String()
+}
+
+type boundedOutput struct {
+	bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	n := len(p)
+	remaining := b.limit - b.Len()
+	if n > remaining {
+		b.truncated = true
+	}
+	if remaining > 0 {
+		if n < remaining {
+			remaining = n
+		}
+		_, _ = b.Buffer.Write(p[:remaining])
+	}
+	return n, nil
+}
+
+func failedStep(out []byte) string {
+	idx := bytes.LastIndex(out, []byte(stepMarker))
+	if idx < 0 {
+		return ""
+	}
+	raw := out[idx+len(stepMarker):]
+	end := bytes.IndexByte(raw, '\n')
+	if end < 0 {
+		return ""
+	}
+	step, err := strconv.Atoi(string(raw[:end]))
+	if err != nil || step < 0 {
+		return ""
+	}
+	return fmt.Sprintf(" at setup[%d]", step)
 }
 
 func parseCapturedEnv(out []byte) ([]string, error) {

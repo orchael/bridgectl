@@ -23,6 +23,101 @@ func TestPrepareNoConfigReturnsBaseEnv(t *testing.T) {
 	}
 }
 
+func TestPrepareUserConfigWithoutRepoFileAndRepoOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "src", "project")
+	nested := filepath.Join(repo, "nested")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "defaults:\n  env:\n    SOURCE: global\n  setup:\n    - export FROM_SCRIPT=user\ndirectories:\n  " + repo + ":\n    env:\n      SOURCE: directory\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	env, err := c.Prepare(context.Background(), nested, []string{"PATH=" + os.Getenv("PATH")})
+	if err != nil || envValue(env, "SOURCE") != "directory" || envValue(env, "FROM_SCRIPT") != "user" {
+		t.Fatalf("user-only setup: SOURCE=%q FROM_SCRIPT=%q err=%v", envValue(env, "SOURCE"), envValue(env, "FROM_SCRIPT"), err)
+	}
+	writeSetup(t, repo, "version: 1\nenv:\n  SOURCE: repo\nsetup:\n  - export FROM_SCRIPT=repo\n")
+	env, err = c.Prepare(context.Background(), nested, []string{"PATH=" + os.Getenv("PATH")})
+	if err != nil || envValue(env, "SOURCE") != "repo" || envValue(env, "FROM_SCRIPT") != "repo" {
+		t.Fatalf("repo override: SOURCE=%q FROM_SCRIPT=%q err=%v", envValue(env, "SOURCE"), envValue(env, "FROM_SCRIPT"), err)
+	}
+}
+
+func TestFingerprintChangesWithoutExecutingSetup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "project")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "projects.yaml")
+	marker := filepath.Join(home, "executed")
+	first := "defaults:\n  setup:\n    - touch " + marker + "\n"
+	if err := os.WriteFile(configPath, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	before, err := c.Fingerprint(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("fingerprint executed setup: %v", err)
+	}
+	if err := os.WriteFile(configPath, []byte(first+"  timeout: 3s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := c.Fingerprint(repo)
+	if err != nil || before == after {
+		t.Fatalf("fingerprint did not change: before=%q after=%q err=%v", before, after, err)
+	}
+}
+
+func TestSecretWrapperUsesEffectiveConfigWithoutFetchingSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "project")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "defaults:\n  secrets:\n    aws:\n      names: [user/agent]\n      region: us-west-2\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	args, err := c.SecretWrapper(repo)
+	if err != nil || strings.Join(args, " ") != "env-secrets aws --secret user/agent --region us-west-2 --no-shell --" {
+		t.Fatalf("user secret wrapper = %v, %v", args, err)
+	}
+	writeSetup(t, repo, "version: 1\nsecrets:\n  aws:\n    names: [repo/agent]\n")
+	args, err = c.SecretWrapper(repo)
+	if err != nil || strings.Join(args, " ") != "env-secrets aws --secret repo/agent --no-shell --" {
+		t.Fatalf("repo secret wrapper = %v, %v", args, err)
+	}
+}
+
 func TestRepoSetupAcceptsUpdateSettings(t *testing.T) {
 	repo := t.TempDir()
 	writeSetup(t, repo, "version: 1\nsetup:\n  - export FROM_SETUP=ready\nupdate:\n  login: true\n  doctor: true\n  bridge: https://bridge.orchael.com\n")
@@ -191,7 +286,7 @@ func TestDefaultRedact(t *testing.T) {
 	}
 }
 
-func TestPrepareFailsOnCommandErrorWithRedactedOutput(t *testing.T) {
+func TestPrepareFailsOnCommandErrorWithoutExposingOutput(t *testing.T) {
 	repo := t.TempDir()
 	writeSetup(t, repo, `
 version: 1
@@ -212,8 +307,8 @@ setup:
 	if !errors.Is(err, ErrSetupFailed) {
 		t.Fatalf("Prepare error=%v want setup failure", err)
 	}
-	if strings.Contains(err.Error(), "secret-value") || !strings.Contains(err.Error(), "[REDACTED]") {
-		t.Fatalf("error was not redacted: %v", err)
+	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "API_KEY") || !strings.Contains(err.Error(), "agent not started") {
+		t.Fatalf("error exposed script output or omitted launch status: %v", err)
 	}
 }
 

@@ -74,12 +74,21 @@ func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 	if err != nil {
 		return nil, err
 	}
+	if len(cfg.SecretWrapper) > 0 {
+		args := append(append([]string(nil), cfg.SecretWrapper[1:]...), appServerCmd.Path)
+		args = append(args, appServerCmd.Args[1:]...)
+		wrapped := exec.CommandContext(ctx, cfg.SecretWrapper[0], args...)
+		wrapped.Dir, wrapped.Env = appServerCmd.Dir, appServerCmd.Env
+		appServerCmd = wrapped
+	}
 	var logPath string
-	if logFile, logErr := os.CreateTemp("", "bridgectl-codex-appserver-*.log"); logErr == nil {
-		logPath = logFile.Name()
-		appServerCmd.Stdout = logFile
-		appServerCmd.Stderr = logFile
-		go func() { <-ctx.Done(); _ = logFile.Close() }()
+	if !cfg.SecretWrapped {
+		if logFile, logErr := os.CreateTemp("", "bridgectl-codex-appserver-*.log"); logErr == nil {
+			logPath = logFile.Name()
+			appServerCmd.Stdout = logFile
+			appServerCmd.Stderr = logFile
+			go func() { <-ctx.Done(); _ = logFile.Close() }()
+		}
 	}
 	if err := appServerCmd.Start(); err != nil {
 		return nil, fmt.Errorf("codex-app-server: start companion app-server: %w", err)
