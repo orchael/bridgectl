@@ -55,6 +55,20 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		result.Code = "wrong_installation"
 		return result
 	}
+	// A seal waits for in-flight input, and no later input can cross it.
+	c.leaseMu.Lock()
+	defer c.leaseMu.Unlock()
+	if c.cfg.CommandPath != "" {
+		sealed, err := c.sessionInputSealed(organizationID, installationID, cmd.SessionID)
+		if err != nil {
+			result.Code = "ledger_unavailable"
+			return result
+		}
+		if sealed {
+			result.Code = "lease_sealed"
+			return result
+		}
+	}
 	dispatch := c.cfg.RespondFunc
 	value := cmd.Text
 	if cmd.Action == "instruct" {

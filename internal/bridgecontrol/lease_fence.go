@@ -179,6 +179,9 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 		return CommandResult{ID: p.ID, Status: "unknown", Code: "seal_unconfirmed"}
 	}
 	code := c.leaseFence(org, inst, p.SessionID, p.Lease, true)
+	if code == "" {
+		code = c.sealSessionInput(org, inst, p.SessionID, p.Lease)
+	}
 	c.leaseMu.Unlock()
 	if code != "" {
 		result.Code = code
@@ -188,4 +191,53 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 	// missing or already-finished session is not treated as termination proof.
 	_ = c.executeStop(ctx, StopRequest{ID: p.ID, OrganizationID: org, InstallationID: inst, UserID: p.UserID, SessionID: p.SessionID, ExpiresAt: p.ExpiresAt})
 	return CommandResult{ID: p.ID, Status: "pending", Code: "termination_unverified"}
+}
+
+// sessionInputPath is installation scoped, so a different session or tenant is
+// unaffected by a prior seal. Callers hold leaseMu around reads and writes.
+func (c *Client) sessionInputPath(org, inst, sid string) string {
+	scope, _ := json.Marshal([]string{org, inst, sid})
+	digest := sha256.Sum256(scope)
+	return filepath.Join(c.cfg.CommandPath, fmt.Sprintf("session-seal-%x.json", digest))
+}
+
+func (c *Client) sealSessionInput(org, inst, sid string, b LeaseBinding) string {
+	binding, _ := json.Marshal([]any{org, inst, sid, b.LeaseID, b.Generation, b.WorkspaceID})
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = mac.Write(binding)
+	fingerprint := hex.EncodeToString(mac.Sum(nil))
+	path := c.sessionInputPath(org, inst, sid)
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var old commandRecord
+		if json.Unmarshal(raw, &old) != nil || old.Result.Status != "sealed" {
+			return "ledger_unavailable"
+		}
+		if old.Fingerprint != fingerprint {
+			return "lease_binding_conflict"
+		}
+		return ""
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "ledger_unavailable"
+	}
+	if writeCommandRecord(path, commandRecord{Fingerprint: fingerprint, Result: CommandResult{Status: "sealed"}}, true) != nil {
+		return "ledger_unavailable"
+	}
+	return ""
+}
+
+func (c *Client) sessionInputSealed(org, inst, sid string) (bool, error) {
+	raw, err := os.ReadFile(c.sessionInputPath(org, inst, sid))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var record commandRecord
+	if json.Unmarshal(raw, &record) != nil || record.Result.Status != "sealed" || record.Fingerprint == "" {
+		return false, errors.New("invalid session seal")
+	}
+	return true, nil
 }

@@ -100,3 +100,65 @@ func TestLeaseSealWaitsForInFlightStartAndNeverClaimsProof(t *testing.T) {
 		t.Fatalf("later start: %+v", r)
 	}
 }
+
+func TestLeaseSealFencesInputAcrossRestart(t *testing.T) {
+	org, inst, sid, uid := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	var inputs atomic.Int32
+	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { return nil }, StopFunc: func(context.Context, StopRequest) error { return nil }, InstructionFunc: func(context.Context, string, string, string) error { inputs.Add(1); return nil }}
+	c := New(cfg)
+	c.organizationID, c.installationID = org, inst
+	expires := time.Now().Add(20 * time.Second)
+	seal := LeaseSealRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Lease: binding, ExpiresAt: expires}
+	if r := c.executeLeaseSeal(context.Background(), seal); r.Status != "pending" {
+		t.Fatal(r)
+	}
+	c = New(cfg)
+	c.organizationID, c.installationID = org, inst
+	cmd := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Action: "instruct", Text: "hello", ExpiresAt: expires}
+	if r := c.executeCommand(context.Background(), cmd); r.Code != "lease_sealed" {
+		t.Fatalf("delayed input: %+v", r)
+	}
+	cmd.OrganizationID = uuid.NewString()
+	if r := c.executeCommand(context.Background(), cmd); r.Code != "wrong_installation" {
+		t.Fatalf("wrong tenant: %+v", r)
+	}
+	cmd.OrganizationID = org
+	cmd.SessionID = uuid.NewString()
+	if r := c.executeCommand(context.Background(), cmd); r.Status != "accepted" || inputs.Load() != 1 {
+		t.Fatalf("other session: %+v", r)
+	}
+}
+
+func TestLeaseSealWaitsForInflightInput(t *testing.T) {
+	org, inst, sid, uid := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { return nil }, StopFunc: func(context.Context, StopRequest) error { return nil }, InstructionFunc: func(context.Context, string, string, string) error { close(entered); <-release; return nil }})
+	c.organizationID, c.installationID = org, inst
+	expires := time.Now().Add(20 * time.Second)
+	cmd := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Action: "instruct", Text: "hello", ExpiresAt: expires}
+	done := make(chan CommandResult, 1)
+	go func() { done <- c.executeCommand(context.Background(), cmd) }()
+	<-entered
+	sealed := make(chan CommandResult, 1)
+	go func() {
+		sealed <- c.executeLeaseSeal(context.Background(), LeaseSealRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Lease: binding, ExpiresAt: expires})
+	}()
+	select {
+	case r := <-sealed:
+		t.Fatalf("seal passed active input: %+v", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if r := <-done; r.Status != "accepted" {
+		t.Fatal(r)
+	}
+	if r := <-sealed; r.Status != "pending" {
+		t.Fatal(r)
+	}
+	cmd.ID = uuid.NewString()
+	if r := c.executeCommand(context.Background(), cmd); r.Code != "lease_sealed" {
+		t.Fatalf("late input: %+v", r)
+	}
+}
