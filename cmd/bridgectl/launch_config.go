@@ -257,6 +257,11 @@ func loadUserLaunchConfig() (*userLaunchConfig, error) {
 	if err := decoder.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	for name, project := range cfg.Projects {
+		if project.Project.ID != "" {
+			return nil, fmt.Errorf("project %q uses nested project.id; set its top-level id instead", name)
+		}
+	}
 	return &cfg, nil
 }
 

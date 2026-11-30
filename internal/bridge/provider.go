@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// ResolveSecretWrapper finds the wrapper using the environment produced by
-// setup, since exec.Command resolves its executable before cmd.Env is applied.
+// ResolveSecretWrapper finds the wrapper on the execution host's PATH before
+// repository setup. Credential-bearing wrappers may not run from the repo.
 func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, error) {
 	if len(wrapper) == 0 {
 		return nil, nil
@@ -29,16 +29,13 @@ func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, erro
 	if !filepath.IsAbs(name) && !strings.ContainsRune(name, os.PathSeparator) {
 		paths = nil
 		for _, root := range filepath.SplitList(pathValue) {
-			if root == "" {
-				root = workDir
-			}
 			if !filepath.IsAbs(root) {
-				root = filepath.Join(workDir, root)
+				continue
 			}
 			paths = append(paths, filepath.Join(root, name))
 		}
 	} else if !filepath.IsAbs(name) {
-		paths[0] = filepath.Join(workDir, name)
+		return nil, fmt.Errorf("%w: secret wrapper path must be absolute or on the host PATH", exec.ErrNotFound)
 	}
 	for _, path := range paths {
 		candidates := []string{path}
@@ -47,23 +44,40 @@ func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, erro
 		}
 		for _, candidate := range candidates {
 			info, err := os.Stat(candidate)
-			if err != nil || info.IsDir() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+			if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
 				continue
 			}
-			resolved, err := filepath.Abs(candidate)
+			resolved, err := filepath.EvalSymlinks(candidate)
 			if err != nil {
-				return nil, err
+				continue
+			}
+			if workDir != "" {
+				rel, err := filepath.Rel(wrapperRepoRoot(workDir), resolved)
+				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+					continue
+				}
 			}
 			return append([]string{resolved}, wrapper[1:]...), nil
 		}
 	}
-	return nil, fmt.Errorf("%w: %s is not executable on the prepared PATH", exec.ErrNotFound, name)
+	return nil, fmt.Errorf("%w: %s is not a trusted executable on the host PATH", exec.ErrNotFound, name)
+}
+
+func wrapperRepoRoot(workDir string) string {
+	for dir := workDir; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		if filepath.Dir(dir) == dir {
+			return workDir
+		}
+	}
 }
 
 // SecretProcessEnv gives env-secrets the execution host's AWS identity when
 // that identity is provided through environment variables. The fetched secret
 // values are still injected only into this session's child process.
-func SecretProcessEnv(childEnv, hostEnv []string) []string {
+func SecretProcessEnv(childEnv, hostEnv []string, workDir ...string) []string {
 	allowed := map[string]bool{
 		"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true,
 		"AWS_SESSION_TOKEN": true, "AWS_SECURITY_TOKEN": true,
@@ -75,11 +89,21 @@ func SecretProcessEnv(childEnv, hostEnv []string) []string {
 		"AWS_CONTAINER_CREDENTIALS_FULL_URI":     true,
 		"AWS_EC2_METADATA_DISABLED":              true,
 	}
-	result := append([]string(nil), childEnv...)
+	result := make([]string, 0, len(childEnv)+len(hostEnv))
+	for _, entry := range childEnv {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || key == "PATH" || key == "HOME" || strings.HasPrefix(key, "AWS_") || unsafeWrapperEnvKey(key) {
+			continue
+		}
+		result = append(result, entry)
+	}
 	for _, entry := range hostEnv {
 		key, _, ok := strings.Cut(entry, "=")
-		if !ok || !allowed[key] {
+		if !ok || !allowed[key] && key != "PATH" && key != "HOME" {
 			continue
+		}
+		if key == "PATH" && len(workDir) > 0 {
+			entry = "PATH=" + trustedWrapperPath(strings.TrimPrefix(entry, "PATH="), workDir[0])
 		}
 		prefix := key + "="
 		found := false
@@ -95,6 +119,37 @@ func SecretProcessEnv(childEnv, hostEnv []string) []string {
 		}
 	}
 	return result
+}
+
+func trustedWrapperPath(pathValue, workDir string) string {
+	root := wrapperRepoRoot(workDir)
+	var trusted []string
+	for _, dir := range filepath.SplitList(pathValue) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+		trusted = append(trusted, resolved)
+	}
+	return strings.Join(trusted, string(os.PathListSeparator))
+}
+
+func unsafeWrapperEnvKey(key string) bool {
+	if strings.HasPrefix(key, "LD_") || strings.HasPrefix(key, "DYLD_") {
+		return true
+	}
+	switch key {
+	case "BASH_ENV", "ENV", "GODEBUG", "GOTOOLCHAIN", "NODE_OPTIONS", "PYTHONPATH", "RUBYOPT":
+		return true
+	}
+	return false
 }
 
 // Provider describes an interactive PTY-backed CLI provider.

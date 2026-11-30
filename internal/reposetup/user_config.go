@@ -16,9 +16,12 @@ import (
 )
 
 type userSetupProject struct {
-	Path       string `yaml:"path"`
-	Remote     string `yaml:"remote"`
-	ID         string `yaml:"id"`
+	Path    string `yaml:"path"`
+	Remote  string `yaml:"remote"`
+	ID      string `yaml:"id"`
+	Project struct {
+		ID string `yaml:"id"`
+	} `yaml:"project"`
 	fileConfig `yaml:",inline"`
 }
 
@@ -141,6 +144,11 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 	var user userSetupConfig
 	if err := yaml.Unmarshal(data, &user); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	for name, project := range user.Projects {
+		if project.Project.ID != "" {
+			return nil, fmt.Errorf("project %q uses nested project.id; set its top-level id instead", name)
+		}
 	}
 	cfg.apply(user.Defaults)
 	// A named project is also a directory mapping. The most specific

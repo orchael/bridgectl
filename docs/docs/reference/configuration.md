@@ -77,10 +77,14 @@ defaults:
       region: us-west-2
 ```
 
-The daemon runs `env-secrets aws --no-shell` on the execution host. It checks
+The daemon runs `env-secrets aws --no-shell` on the execution host. Install
+`env-secrets` on the daemon's host PATH before launching a project; a PATH
+added by repository setup cannot select the credential-bearing wrapper.
+For wrapped sessions, the wrapper and agent use the host PATH and HOME rather
+than PATH and HOME supplied by repository setup. The daemon checks
 the secret source before creating the session and fetches again for the agent
-child. Install `env-secrets` and configure the execution host's AWS identity
-first. The secret values are not put in CLI arguments, persisted session
+child. Configure the execution host's AWS identity first. The secret values
+are not put in CLI arguments, persisted session
 metadata, or telemetry. A repository may override the secret source with its
 own `secrets` block.
 For Codex, use an existing native login, an execution-host `CODEX_AUTH`, or

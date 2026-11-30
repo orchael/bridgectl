@@ -20,7 +20,6 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/orchael/bridgectl/internal/telemetry"
-	"golang.org/x/sync/singleflight"
 )
 
 // ansiEscape matches ANSI/VT100 escape sequences (CSI sequences and 2-char
@@ -110,7 +109,8 @@ type Supervisor struct {
 	closeOnce          sync.Once
 	telemetryCloseOnce sync.Once
 	shuttingDown       bool
-	reuseGroup         singleflight.Group
+	reuseMu            sync.Mutex
+	reuseLocks         map[string]*reuseLock
 
 	store     SessionStore
 	repoSetup RepoSetupRunner
@@ -120,6 +120,42 @@ type Supervisor struct {
 
 	controlCloseOnce sync.Once
 	control          ControlObserver
+}
+
+type reuseLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+func (s *Supervisor) acquireReuse(ctx context.Context, key string) (func(), error) {
+	s.reuseMu.Lock()
+	lock := s.reuseLocks[key]
+	if lock == nil {
+		lock = &reuseLock{sem: make(chan struct{}, 1)}
+		s.reuseLocks[key] = lock
+	}
+	lock.refs++
+	s.reuseMu.Unlock()
+	releaseRef := func() {
+		s.reuseMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(s.reuseLocks, key)
+		}
+		s.reuseMu.Unlock()
+	}
+	select {
+	case lock.sem <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-lock.sem
+			releaseRef()
+			return nil, err
+		}
+		return func() { <-lock.sem; releaseRef() }, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
 }
 
 type managedSession struct {
@@ -168,6 +204,7 @@ func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTim
 		starting:        make(map[string]string),
 		done:            make(chan struct{}),
 		history:         make(map[string]SessionInfo),
+		reuseLocks:      make(map[string]*reuseLock),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -178,11 +215,6 @@ func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTim
 
 // StartOrReuse serializes matching launches on this daemon. A reused session
 // keeps its original environment; callers never rerun setup on resume.
-type reuseResult struct {
-	info        *SessionInfo
-	reused      bool
-	fingerprint string
-}
 
 func (s *Supervisor) StartOrReuse(ctx context.Context, cfg SessionConfig) (*SessionInfo, bool, error) {
 	cfg.RepoPath = canonicalSessionDirectory(cfg.RepoPath)
@@ -198,25 +230,20 @@ func (s *Supervisor) StartOrReuse(ctx context.Context, cfg SessionConfig) (*Sess
 			return nil, false, fmt.Errorf("%w: %v", ErrRepoSetupFailed, err)
 		}
 	}
-	value, err, _ := s.reuseGroup.Do(key, func() (any, error) {
-		existing, findErr := s.findReusable(cfg)
-		if findErr != nil {
-			return nil, findErr
-		}
-		if existing != nil {
-			return reuseResult{existing, true, cfg.SetupFingerprint + "\x00" + cfg.launchFingerprint}, nil
-		}
-		info, startErr := s.Start(ctx, cfg)
-		return reuseResult{info, false, cfg.SetupFingerprint + "\x00" + cfg.launchFingerprint}, startErr
-	})
+	release, err := s.acquireReuse(ctx, key)
 	if err != nil {
 		return nil, false, err
 	}
-	result := value.(reuseResult)
-	if result.fingerprint != cfg.SetupFingerprint+"\x00"+cfg.launchFingerprint {
-		return nil, false, fmt.Errorf("%w: launch configuration changed during concurrent launch; retry; agent not started", ErrRepoSetupFailed)
+	defer release()
+	existing, err := s.findReusable(cfg)
+	if err != nil {
+		return nil, false, err
 	}
-	return result.info, result.reused || cfg.SessionID != result.info.SessionID, nil
+	if existing != nil {
+		return existing, true, nil
+	}
+	info, err := s.Start(ctx, cfg)
+	return info, false, err
 }
 
 func (s *Supervisor) findReusable(cfg SessionConfig) (*SessionInfo, error) {
@@ -226,7 +253,7 @@ func (s *Supervisor) findReusable(cfg SessionConfig) (*SessionInfo, error) {
 	var selected *managedSession
 	for _, ms := range s.sessions {
 		info := ms.snapshotInfo()
-		if ms.recovered || info.Recovered || info.RepoPath == "" {
+		if ms.recovered || info.Recovered || info.ExitRecorded || info.RepoPath == "" {
 			continue
 		}
 		if info.ProjectID != cfg.ProjectID || ms.startConfig.ProjectAlias != cfg.ProjectAlias || info.Provider != cfg.Options["provider"] || canonicalSessionDirectory(info.RepoPath) != cfg.RepoPath {
@@ -597,6 +624,25 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.starting, cfg.SessionID); s.mu.Unlock() }()
 
+	var secretWrapper []string
+	var err error
+	if cfg.SetupSnapshot != nil {
+		secretWrapper = cfg.SetupSnapshot.SecretWrapper()
+	} else if source, ok := s.repoSetup.(RepoProjectSetup); ok {
+		secretWrapper, err = source.SecretWrapperProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
+	} else if source, ok := s.repoSetup.(RepoSecretWrapper); ok {
+		secretWrapper, err = source.SecretWrapper(cfg.RepoPath)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: secret configuration: %v; agent not started", ErrRepoSetupFailed, err)
+	}
+	if len(secretWrapper) > 0 {
+		secretWrapper, err = ResolveSecretWrapper(secretWrapper, os.Environ(), cfg.RepoPath)
+		if err != nil {
+			return nil, fmt.Errorf("%w: secret wrapper lookup: %v; agent not started", ErrRepoSetupFailed, err)
+		}
+	}
+
 	if s.repoSetup != nil {
 		var env []string
 		var err error
@@ -613,24 +659,8 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		cfg.Env = env
 	}
 
-	var secretWrapper []string
-	var err error
-	if cfg.SetupSnapshot != nil {
-		secretWrapper = cfg.SetupSnapshot.SecretWrapper()
-	} else if source, ok := s.repoSetup.(RepoProjectSetup); ok {
-		secretWrapper, err = source.SecretWrapperProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
-	} else if source, ok := s.repoSetup.(RepoSecretWrapper); ok {
-		secretWrapper, err = source.SecretWrapper(cfg.RepoPath)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: secret configuration: %v; agent not started", ErrRepoSetupFailed, err)
-	}
 	if len(secretWrapper) > 0 {
-		secretWrapper, err = ResolveSecretWrapper(secretWrapper, cfg.Env, cfg.RepoPath)
-		if err != nil {
-			return nil, fmt.Errorf("%w: secret wrapper lookup: %v; agent not started", ErrRepoSetupFailed, err)
-		}
-		if err := verifySecretWrapper(ctx, secretWrapper, cfg.RepoPath, SecretProcessEnv(cfg.Env, os.Environ())); err != nil {
+		if err := verifySecretWrapper(ctx, secretWrapper, cfg.RepoPath, SecretProcessEnv(cfg.Env, os.Environ(), cfg.RepoPath)); err != nil {
 			return nil, fmt.Errorf("%w: secret preflight failed: %v; agent not started", ErrRepoSetupFailed, err)
 		}
 		cfg.SecretWrapped = true
@@ -673,7 +703,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		args := append(append([]string(nil), secretWrapper[1:]...), cmd.Path)
 		args = append(args, cmd.Args[1:]...)
 		wrapped := exec.CommandContext(sessionCtx, secretWrapper[0], args...)
-		wrapped.Dir, wrapped.Env = cmd.Dir, SecretProcessEnv(cmd.Env, os.Environ())
+		wrapped.Dir, wrapped.Env = cmd.Dir, SecretProcessEnv(cmd.Env, os.Environ(), cfg.RepoPath)
 		cmd = wrapped
 	}
 
@@ -1512,7 +1542,7 @@ func (s *Supervisor) Attach(sessionID, clientID string, afterSeq uint64, role At
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 
-	if ms.recovered {
+	if ms.recovered || ms.info.ExitRecorded {
 		oldest := ms.buf.OldestSeq()
 		last := ms.buf.LastSeq()
 		closed := make(chan OutputChunk)

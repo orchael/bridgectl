@@ -21,6 +21,19 @@ import (
 
 type setupSessionProvider struct{}
 
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "bridgectl-reposetup-test-config-")
+	if err != nil {
+		os.Exit(1)
+	}
+	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func (setupSessionProvider) ID() string                    { return "setup-test" }
 func (setupSessionProvider) Binary() string                { return "cat" }
 func (setupSessionProvider) PromptPattern() *regexp.Regexp { return nil }
@@ -91,6 +104,9 @@ func TestSupervisorStartSerializesSiblingDirectories(t *testing.T) {
 		if err != nil {
 			t.Fatalf("sibling %d: %v", i, err)
 		}
+	}
+	if len(c.repoLocks) != 0 {
+		t.Fatalf("repository locks retained after setup: %d", len(c.repoLocks))
 	}
 }
 

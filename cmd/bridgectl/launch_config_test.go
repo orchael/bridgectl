@@ -54,6 +54,31 @@ func TestProjectIdentityOverridesKeepProviderAndSecretsAligned(t *testing.T) {
 	}
 }
 
+func TestNestedProjectIdentityRejectedOnClientAndExecutionHost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "projects:\n  crew:\n    path: " + repo + "\n    project:\n      id: production\n    env: {PROJECT_SECRET: hidden}\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveLaunch(repo, "", "", true, false, false, false); err == nil || !strings.Contains(err.Error(), "top-level id") {
+		t.Fatalf("client accepted nested identity: %v", err)
+	}
+	coordinator := reposetup.NewCoordinator(reposetup.Options{Enabled: true})
+	if _, err := coordinator.SnapshotProject(repo, "production", "crew"); err == nil || !strings.Contains(err.Error(), "top-level id") {
+		t.Fatalf("execution host accepted nested identity: %v", err)
+	}
+}
+
 func TestProjectSelectionPrefersDeeperPathAfterParentTie(t *testing.T) {
 	parent := t.TempDir()
 	child := filepath.Join(parent, "repo")

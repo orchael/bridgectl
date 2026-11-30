@@ -41,7 +41,44 @@ type Options struct {
 type Coordinator struct {
 	opts      Options
 	group     singleflight.Group
-	repoLocks sync.Map // canonical repo path -> chan struct{} (capacity one)
+	repoMu    sync.Mutex
+	repoLocks map[string]*setupLock
+}
+
+type setupLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+func (c *Coordinator) acquireRepoSetup(ctx context.Context, root string) (func(), error) {
+	c.repoMu.Lock()
+	lock := c.repoLocks[root]
+	if lock == nil {
+		lock = &setupLock{sem: make(chan struct{}, 1)}
+		c.repoLocks[root] = lock
+	}
+	lock.refs++
+	c.repoMu.Unlock()
+	releaseRef := func() {
+		c.repoMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(c.repoLocks, root)
+		}
+		c.repoMu.Unlock()
+	}
+	select {
+	case lock.sem <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-lock.sem
+			releaseRef()
+			return nil, err
+		}
+		return func() { <-lock.sem; releaseRef() }, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
 }
 
 type projectSnapshot struct {
@@ -181,7 +218,7 @@ func NewCoordinator(opts Options) *Coordinator {
 	if opts.BaseEnv == nil {
 		opts.BaseEnv = os.Environ
 	}
-	return &Coordinator{opts: opts}
+	return &Coordinator{opts: opts, repoLocks: make(map[string]*setupLock)}
 }
 
 func (c *Coordinator) Prepare(ctx context.Context, repoPath string, baseEnv []string) ([]string, error) {
@@ -213,25 +250,20 @@ func (c *Coordinator) PrepareProject(ctx context.Context, repoPath, projectID, p
 }
 
 func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, repoRoot, configPath string, cfg *fileConfig, baseEnv []string) ([]string, error) {
+	if len(cfg.Setup) == 0 && len(cfg.Env) == 0 {
+		return append([]string(nil), baseEnv...), nil
+	}
 	timeout, err := effectiveTimeout(cfg.Timeout, c.opts.DefaultTimeout, c.opts.MaxTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSetupFailed, err)
 	}
 	setupCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	lock, _ := c.repoLocks.LoadOrStore(repoRoot, make(chan struct{}, 1))
-	select {
-	case lock.(chan struct{}) <- struct{}{}:
-		defer func() { <-lock.(chan struct{}) }()
-	case <-setupCtx.Done():
-		return nil, fmt.Errorf("%w: setup cancelled while waiting for repository: %v", ErrSetupFailed, setupCtx.Err())
+	release, err := c.acquireRepoSetup(setupCtx, repoRoot)
+	if err != nil {
+		return nil, fmt.Errorf("%w: setup cancelled while waiting for repository: %v", ErrSetupFailed, err)
 	}
-	if err := setupCtx.Err(); err != nil {
-		return nil, fmt.Errorf("%w: setup cancelled: %v", ErrSetupFailed, err)
-	}
-	if len(cfg.Setup) == 0 && len(cfg.Env) == 0 {
-		return append([]string(nil), baseEnv...), nil
-	}
+	defer release()
 	env := mergeEnv(baseEnv, cfg.Env)
 
 	c.opts.Logger.Info("repo setup starting", "repo_path", repoPath, "config_path", configPath, "timeout", timeout.String(), "shell", cfg.Shell)

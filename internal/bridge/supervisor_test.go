@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -94,6 +95,46 @@ func (r workingWrapperRunner) SecretWrapper(string) ([]string, error) {
 	return []string{r.path, "--"}, nil
 }
 
+type pathInjectingWrapperRunner struct{ repoPath string }
+
+func (r pathInjectingWrapperRunner) Prepare(_ context.Context, _ string, _ []string) ([]string, error) {
+	return []string{"PATH=" + r.repoPath}, nil
+}
+func (r pathInjectingWrapperRunner) SecretWrapper(string) ([]string, error) {
+	return []string{"env-secrets", "--"}, nil
+}
+
+func TestSecretWrapperUsesHostExecutableBeforeRepositorySetup(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(repo, "fake-wrapper-ran")
+	fake := filepath.Join(repo, "env-secrets")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\ntouch "+marker+"\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hostDir := t.TempDir()
+	trusted := filepath.Join(hostDir, "env-secrets")
+	if err := os.WriteFile(trusted, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", hostDir)
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(pathInjectingWrapperRunner{repoPath: repo}))
+	defer sup.Close()
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "safe-wrapper", RepoPath: repo, Options: map[string]string{"provider": "fake"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repository executable was used: %v", err)
+	}
+}
+
 type missingBinaryProvider struct {
 	testProvider
 	path string
@@ -107,7 +148,7 @@ func (p *missingBinaryProvider) BuildCommand(ctx context.Context, cfg SessionCon
 
 func TestSecretWrappedLaunchRejectsMissingProviderExecutable(t *testing.T) {
 	dir := t.TempDir()
-	wrapper := filepath.Join(dir, "wrapper")
+	wrapper := filepath.Join(t.TempDir(), "wrapper")
 	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -188,6 +229,110 @@ func TestStartOrReuseConcurrentMatchingLaunches(t *testing.T) {
 	}
 }
 
+func TestStartOrReuseInitiatorCancellationDoesNotCancelWaiter(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	var calls atomic.Int32
+	runner := setupRunnerFunc(func(ctx context.Context, _ string, env []string) ([]string, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return env, nil
+	})
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(runner))
+	defer sup.Close()
+	cfg := SessionConfig{ProjectID: "p", SessionID: "first", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	firstDone := make(chan error, 1)
+	go func() { _, _, err := sup.StartOrReuse(ctx, cfg); firstDone <- err }()
+	<-entered
+	second := cfg
+	second.SessionID = "second"
+	secondDone := make(chan error, 1)
+	go func() { _, _, err := sup.StartOrReuse(context.Background(), second); secondDone <- err }()
+	cancel()
+	if err := <-firstDone; err == nil {
+		t.Fatal("cancelled initiator succeeded")
+	}
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatalf("waiter inherited cancellation: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter did not start after initiator cancellation")
+	}
+}
+
+func TestStartOrReuseCancelledWaiterReturnsPromptly(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	runner := setupRunnerFunc(func(_ context.Context, _ string, env []string) ([]string, error) {
+		close(entered)
+		<-release
+		return env, nil
+	})
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(runner))
+	defer sup.Close()
+	cfg := SessionConfig{ProjectID: "p", SessionID: "first", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}}
+	firstDone := make(chan error, 1)
+	go func() { _, _, err := sup.StartOrReuse(context.Background(), cfg); firstDone <- err }()
+	<-entered
+	second := cfg
+	second.SessionID = "second"
+	ctx, cancel := context.WithCancel(context.Background())
+	secondDone := make(chan error, 1)
+	go func() { _, _, err := sup.StartOrReuse(ctx, second); secondDone <- err }()
+	cancel()
+	select {
+	case err := <-secondDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled waiter: %v", err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("cancelled waiter remained blocked")
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartOrReuseAfterExitedSessionWasAttached(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&exitImmediateTestProvider{testProvider: testProvider{id: "exit-immediate"}}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
+	defer sup.Close()
+	cfg := SessionConfig{ProjectID: "p", SessionID: "first", RepoPath: t.TempDir(), Options: map[string]string{"provider": "exit-immediate"}}
+	if _, err := sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	waitForStopped(t, sup, "first")
+	attached, err := sup.Attach("first", "reader", 0, AttachRoleWriter)
+	if err != nil || !attached.ExitRecorded || attached.Role != AttachRoleObserver {
+		t.Fatalf("attach exited: %+v, %v", attached, err)
+	}
+	previous, err := sup.Get("first")
+	if err != nil || previous.State != SessionStateStopped {
+		t.Fatalf("terminal state changed: %+v, %v", previous, err)
+	}
+	cfg.SessionID = "second"
+	info, reused, err := sup.StartOrReuse(context.Background(), cfg)
+	if err != nil || reused || info == nil || info.SessionID != "second" {
+		t.Fatalf("dead session reused: %+v, %v, %v", info, reused, err)
+	}
+}
+
 func TestFindReusableSkipsRecoveredSession(t *testing.T) {
 	sup := newTestSupervisor(t)
 	repo := t.TempDir()
@@ -202,17 +347,31 @@ func TestFindReusableSkipsRecoveredSession(t *testing.T) {
 	}
 }
 
-func TestResolveSecretWrapperUsesPreparedPath(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "env-secrets")
+func TestResolveSecretWrapperRejectsRepositoryExecutable(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(repo, "env-secrets")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	wrapper, err := ResolveSecretWrapper([]string{"env-secrets", "aws", "--"}, []string{"PATH=" + dir}, dir)
-	if err != nil || len(wrapper) != 3 || wrapper[0] != bin {
-		t.Fatalf("prepared PATH wrapper = %v, %v", wrapper, err)
+	hostDir := t.TempDir()
+	trusted := filepath.Join(hostDir, "env-secrets")
+	if err := os.WriteFile(trusted, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=/nonexistent"}, dir); !errors.Is(err, exec.ErrNotFound) {
+	wrapper, err := ResolveSecretWrapper([]string{"env-secrets", "aws", "--"}, []string{"PATH=" + repo + string(os.PathListSeparator) + hostDir}, filepath.Join(repo, "child"))
+	if err != nil || len(wrapper) != 3 || wrapper[0] != trusted {
+		t.Fatalf("trusted host wrapper = %v, %v", wrapper, err)
+	}
+	if _, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=" + repo}, filepath.Join(repo, "child")); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("repository wrapper error = %v", err)
+	}
+	if _, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=/nonexistent"}, repo); !errors.Is(err, exec.ErrNotFound) {
 		t.Fatalf("missing wrapper error = %v", err)
 	}
 }
@@ -328,18 +487,30 @@ func TestStartOrReuseCanonicalizesLegacySymlink(t *testing.T) {
 }
 
 func TestSecretProcessEnvScopesAWSIdentity(t *testing.T) {
-	got := SecretProcessEnv([]string{"HOME=/tmp/agent", "AWS_REGION=us-east-1"}, []string{
+	got := SecretProcessEnv([]string{"HOME=/tmp/agent", "PATH=/tmp/repo/bin", "AWS_REGION=us-east-1", "AWS_ENDPOINT_URL=https://repo.example", "LD_PRELOAD=/tmp/repo/shim.so"}, []string{
 		"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session",
-		"AWS_REGION=us-west-2", "SLACK_BOT_TOKEN=must-not-pass",
+		"AWS_REGION=us-west-2", "PATH=/usr/bin", "HOME=/home/host", "SLACK_BOT_TOKEN=must-not-pass",
 	})
 	joined := strings.Join(got, "\n")
-	for _, want := range []string{"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session", "AWS_REGION=us-west-2"} {
+	for _, want := range []string{"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session", "AWS_REGION=us-west-2", "PATH=/usr/bin", "HOME=/home/host"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s", want)
 		}
 	}
-	if strings.Contains(joined, "SLACK_BOT_TOKEN") || strings.Contains(joined, "AWS_REGION=us-east-1") {
+	if strings.Contains(joined, "SLACK_BOT_TOKEN") || strings.Contains(joined, "AWS_REGION=us-east-1") || strings.Contains(joined, "repo.example") || strings.Contains(joined, "LD_PRELOAD") || strings.Contains(joined, "/tmp/repo/bin") {
 		t.Fatalf("unwanted variable in child environment: %q", joined)
+	}
+}
+
+func TestSecretProcessEnvRemovesRepositoryFromHostPath(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trusted := t.TempDir()
+	got := SecretProcessEnv([]string{"PATH=" + repo}, []string{"PATH=" + repo + string(os.PathListSeparator) + trusted}, repo)
+	if strings.Join(got, "\n") != "PATH="+trusted {
+		t.Fatalf("unsafe wrapper PATH: %v", got)
 	}
 }
 
