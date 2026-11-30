@@ -28,6 +28,20 @@ func TestInitCreatesOptionalConfigWithoutOverwrite(t *testing.T) {
 	}
 }
 
+func TestDirectorySettingsRejectsDuplicateCanonicalPaths(t *testing.T) {
+	repo := t.TempDir()
+	link := filepath.Join(t.TempDir(), "repo-link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	cfg := &userLaunchConfig{Directories: map[string]launchSettings{
+		repo: {}, link: {},
+	}}
+	if _, err := directorySettings(cfg, repo); err == nil || !strings.Contains(err.Error(), "resolve to the same path") {
+		t.Fatalf("duplicate directory error = %v", err)
+	}
+}
+
 func TestLaunchMatchesNormalizedGitRemote(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

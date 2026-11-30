@@ -221,9 +221,11 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 
 	// Receive session output → stdout.
 	display := newAttachDisplay(os.Stdout, os.Stderr, term.IsTerminal(int(os.Stdout.Fd())))
+	attached := false
 	err = stream.RecvAll(ctx, func(ev *bridgev1.AttachSessionEvent) error {
 		switch ev.Type {
 		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_ATTACHED:
+			attached = true
 			if started.Reused {
 				_, _ = client.ResizeSession(ctx, &bridgev1.ResizeSessionRequest{SessionId: sessionID, ClientId: stream.ClientID(), Cols: cols, Rows: rows})
 			}
@@ -247,6 +249,9 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 	})
 	restore()
 	display.printDeferredNotices()
+	if !attached && !detached.Load() {
+		return attachStreamError(err, sessionID, "")
+	}
 
 	if detached.Load() {
 		fmt.Fprintf(os.Stderr, "\r\nDetached from session %s\r\n", sessionID)

@@ -248,6 +248,7 @@ func (s *launchSettings) apply(override launchSettings) {
 func directorySettings(cfg *userLaunchConfig, dir string) (launchSettings, error) {
 	var chosen launchSettings
 	best := -1
+	seen := make(map[string]string, len(cfg.Directories))
 	for key, settings := range cfg.Directories {
 		path, err := expandProjectPath(key)
 		if err != nil {
@@ -257,6 +258,10 @@ func directorySettings(cfg *userLaunchConfig, dir string) (launchSettings, error
 			return chosen, fmt.Errorf("directory key %q must be absolute or start with ~/", key)
 		}
 		path = canonicalLaunchPath(path)
+		if previous, ok := seen[path]; ok {
+			return chosen, fmt.Errorf("directory keys %q and %q resolve to the same path", previous, key)
+		}
+		seen[path] = key
 		rel, err := filepath.Rel(path, dir)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			continue

@@ -194,6 +194,7 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 	}
 	bestDir := -1
 	var selected fileConfig
+	seenDirs := make(map[string]string, len(user.Directories))
 	for key, entry := range user.Directories {
 		root, err := expandUserPath(key)
 		if err != nil {
@@ -203,6 +204,10 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 			return nil, fmt.Errorf("directory key %q must be absolute or start with ~/", key)
 		}
 		root = canonicalSetupPath(root)
+		if previous, ok := seenDirs[root]; ok {
+			return nil, fmt.Errorf("directory keys %q and %q resolve to the same path", previous, key)
+		}
+		seenDirs[root] = key
 		if pathApplies(root, repoPath) && len(root) > bestDir {
 			selected, bestDir = entry, len(root)
 		}

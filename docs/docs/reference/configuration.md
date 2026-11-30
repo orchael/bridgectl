@@ -29,7 +29,7 @@ directories:
     project:
       id: crew
     setup:
-      - mise activate bash
+      - eval "$(mise env -s bash)"
 projects:
   crew:
     path: ~/work/crew

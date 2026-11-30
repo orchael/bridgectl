@@ -48,6 +48,9 @@ func (e writerConflict) Error() string { return string(e) }
 // attachStreamError maps the error that ended an attach stream before the
 // server acknowledged it.
 func attachStreamError(err error, sessionID, remote string) error {
+	if err == nil {
+		return errors.New("attach ended before the server acknowledged it")
+	}
 	if isWriterConflict(err) {
 		slog.Debug("attach rejected: writer conflict", "session_id", sessionID, "error", err)
 		return writerConflictError(sessionID, remote)

@@ -28,6 +28,32 @@ func TestPrepareNoConfigReturnsBaseEnv(t *testing.T) {
 	}
 }
 
+func TestUserSetupRejectsDuplicateCanonicalDirectories(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "repo-link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "directories:\n  " + repo + ": {}\n  " + link + ": {}\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadUserSetupConfigFor(repo, "", "")
+	if err == nil || !strings.Contains(err.Error(), "resolve to the same path") {
+		t.Fatalf("duplicate directory error = %v", err)
+	}
+}
+
 func TestPrepareUserConfigWithoutRepoFileAndRepoOverride(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
