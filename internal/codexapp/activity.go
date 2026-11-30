@@ -6,11 +6,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/orchael/bridgectl/internal/telemetry"
-
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/telemetry"
 )
 
 type codexResultItem struct {
@@ -19,9 +18,9 @@ type codexResultItem struct {
 	Text  string `json:"text"`
 }
 
-// observeActivityLocked deliberately reads no free-form provider content.
-// An allowlist of lifecycle labels excludes reasoning, command arguments,
-// tool output, environment, credentials and filesystem contents by construction.
+// observeActivityLocked emits allowlisted lifecycle labels and a bounded,
+// redacted final answer only after the provider reports a completed turn.
+// It never forwards reasoning, command arguments, or tool output.
 func (c *ResponseClient) observeActivityLocked(env envelope) {
 	var p struct {
 		ThreadID string `json:"threadId"`
