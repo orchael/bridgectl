@@ -2,9 +2,11 @@ package scopedseal
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io"
 	"strconv"
 	"sync"
 	"testing"
@@ -71,7 +73,7 @@ func fixture(t *testing.T) (Protocol, *fakeStore, *fakeBoundary, Binding, ed2551
 	}
 	s := &fakeStore{records: map[string]Record{}}
 	f := &fakeBoundary{}
-	return Protocol{Store: s, Boundary: f, KeyID: "key-1", PrivateKey: priv}, s, f, Binding{"org", "installation", "lease", 1, "workspace", "session"}, pub
+	return Protocol{Store: s, Boundary: f, KeyID: "key-1", Signer: priv, PublicKey: pub}, s, f, Binding{"org", "installation", "lease", 1, "workspace", "session"}, pub
 }
 func TestSealNeverStartedReplayAndReceiptIntegrity(t *testing.T) {
 	p, s, _, b, pub := fixture(t)
@@ -171,5 +173,55 @@ func TestSealWaitsForLaunching(t *testing.T) {
 	}
 	if err := <-sealed; !errors.Is(err, ErrPending) {
 		t.Fatal(err)
+	}
+}
+
+// externalSigner models a protected signer: the protocol receives only a public
+// key and a signing operation, never the key material held by the service.
+type externalSigner struct {
+	public ed25519.PublicKey
+	sign   func([]byte) ([]byte, error)
+}
+
+func (s externalSigner) Public() crypto.PublicKey { return s.public }
+func (s externalSigner) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts.HashFunc() != crypto.Hash(0) {
+		return nil, errors.New("unexpected hash")
+	}
+	return s.sign(message)
+}
+func TestProtectedSignerIdentityAndFailure(t *testing.T) {
+	p, _, _, b, pub := fixture(t)
+	priv := p.Signer.(ed25519.PrivateKey)
+	signer := externalSigner{public: pub, sign: func(message []byte) ([]byte, error) { return ed25519.Sign(priv, message), nil }}
+	p.Signer = signer
+	ctx := context.Background()
+	if err := p.Prepare(ctx, b, "boundary"); err != nil {
+		t.Fatal(err)
+	}
+	p.PublicKey = make(ed25519.PublicKey, ed25519.PublicKeySize)
+	if r, err := p.Seal(ctx, b); r != nil || !errors.Is(err, ErrPending) {
+		t.Fatalf("wrong key: %+v %v", r, err)
+	}
+	p.PublicKey = pub
+	signer.sign = func([]byte) ([]byte, error) { return nil, errors.New("offline") }
+	p.Signer = signer
+	if r, err := p.Seal(ctx, b); r != nil || !errors.Is(err, ErrPending) {
+		t.Fatalf("offline: %+v %v", r, err)
+	}
+	signer.sign = func([]byte) ([]byte, error) { return make([]byte, ed25519.SignatureSize), nil }
+	p.Signer = signer
+	if r, err := p.Seal(ctx, b); r != nil || !errors.Is(err, ErrPending) {
+		t.Fatalf("bad signature: %+v %v", r, err)
+	}
+	signer.sign = func(message []byte) ([]byte, error) { return ed25519.Sign(priv, message), nil }
+	p.Signer = signer
+	receipt, err := p.Seal(ctx, b)
+	if err != nil || !Verify(*receipt, b, pub) {
+		t.Fatalf("recovery: %+v %v", receipt, err)
+	}
+	receipt.KeyID = "another-key"
+	if Verify(*receipt, b, pub) {
+		t.Fatal("accepted changed key ID")
 	}
 }

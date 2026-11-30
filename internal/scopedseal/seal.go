@@ -4,8 +4,11 @@
 package scopedseal
 
 import (
+	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,10 +66,13 @@ type Boundary interface {
 }
 
 type Protocol struct {
-	Store      Store
-	Boundary   Boundary
-	KeyID      string
-	PrivateKey ed25519.PrivateKey
+	Store    Store
+	Boundary Boundary
+	KeyID    string
+	// Signer can be backed by a protected key service; private key material is not required here.
+	Signer crypto.Signer
+	// PublicKey is the independently provisioned public key for KeyID.
+	PublicKey ed25519.PublicKey
 }
 
 type Receipt struct {
@@ -181,7 +187,11 @@ func (p Protocol) Seal(ctx context.Context, b Binding) (*Receipt, error) {
 			}
 			outcome = "terminated"
 		}
-		if p.KeyID == "" || len(p.PrivateKey) != ed25519.PrivateKeySize {
+		if p.KeyID == "" || p.Signer == nil || len(p.PublicKey) != ed25519.PublicKeySize {
+			return ErrPending
+		}
+		publicKey, ok := p.Signer.Public().(ed25519.PublicKey)
+		if !ok || !bytes.Equal(publicKey, p.PublicKey) {
 			return ErrPending
 		}
 		receipt = &Receipt{Version: 1, KeyID: p.KeyID, Binding: b, Outcome: outcome, BoundaryID: r.BoundaryID}
@@ -189,8 +199,16 @@ func (p Protocol) Seal(ctx context.Context, b Binding) (*Receipt, error) {
 		if err != nil {
 			return fmt.Errorf("encode receipt: %w", err)
 		}
-		receipt.Signature = ed25519.Sign(p.PrivateKey, data)
+		signature, err := p.Signer.Sign(rand.Reader, data, crypto.Hash(0))
+		if err != nil || !ed25519.Verify(p.PublicKey, data, signature) {
+			receipt = nil
+			return ErrPending
+		}
+		receipt.Signature = signature
 		return nil
 	})
-	return receipt, err
+	if err != nil {
+		return nil, err
+	}
+	return receipt, nil
 }
