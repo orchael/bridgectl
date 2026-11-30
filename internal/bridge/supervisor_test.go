@@ -198,6 +198,30 @@ func TestStartOrReuseRejectsChangedSetup(t *testing.T) {
 	}
 }
 
+func TestStartOrReuseRejectsChangedOptionsAndEnvironment(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
+	defer sup.Close()
+	cfg := SessionConfig{ProjectID: "p", SessionID: "first", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake", "model": "one"}, Env: []string{"TOKEN=one"}}
+	if _, err := sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	changed := cfg
+	changed.SessionID = "second"
+	changed.Options = map[string]string{"provider": "fake", "model": "two"}
+	if _, _, err := sup.StartOrReuse(context.Background(), changed); !errors.Is(err, ErrRepoSetupFailed) {
+		t.Fatalf("changed options: %v", err)
+	}
+	changed.Options = cfg.Options
+	changed.Env = []string{"TOKEN=two"}
+	if _, _, err := sup.StartOrReuse(context.Background(), changed); !errors.Is(err, ErrRepoSetupFailed) {
+		t.Fatalf("changed environment: %v", err)
+	}
+}
+
 func TestStartOrReuseFindsSessionCreatedWithoutReuse(t *testing.T) {
 	registry := NewRegistry()
 	if err := registry.Register(&testProvider{id: "fake"}); err != nil {

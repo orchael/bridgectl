@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,6 +186,7 @@ type reuseResult struct {
 
 func (s *Supervisor) StartOrReuse(ctx context.Context, cfg SessionConfig) (*SessionInfo, bool, error) {
 	cfg.RepoPath = canonicalSessionDirectory(cfg.RepoPath)
+	cfg.launchFingerprint = launchFingerprint(cfg)
 	if err := s.SnapshotSetup(&cfg); err != nil {
 		return nil, false, fmt.Errorf("%w: %v", ErrRepoSetupFailed, err)
 	}
@@ -202,17 +204,17 @@ func (s *Supervisor) StartOrReuse(ctx context.Context, cfg SessionConfig) (*Sess
 			return nil, findErr
 		}
 		if existing != nil {
-			return reuseResult{existing, true, cfg.SetupFingerprint}, nil
+			return reuseResult{existing, true, cfg.SetupFingerprint + "\x00" + cfg.launchFingerprint}, nil
 		}
 		info, startErr := s.Start(ctx, cfg)
-		return reuseResult{info, false, cfg.SetupFingerprint}, startErr
+		return reuseResult{info, false, cfg.SetupFingerprint + "\x00" + cfg.launchFingerprint}, startErr
 	})
 	if err != nil {
 		return nil, false, err
 	}
 	result := value.(reuseResult)
-	if result.fingerprint != cfg.SetupFingerprint {
-		return nil, false, fmt.Errorf("%w: setup configuration changed during concurrent launch; retry; agent not started", ErrRepoSetupFailed)
+	if result.fingerprint != cfg.SetupFingerprint+"\x00"+cfg.launchFingerprint {
+		return nil, false, fmt.Errorf("%w: launch configuration changed during concurrent launch; retry; agent not started", ErrRepoSetupFailed)
 	}
 	return result.info, result.reused || cfg.SessionID != result.info.SessionID, nil
 }
@@ -243,7 +245,24 @@ func (s *Supervisor) findReusable(cfg SessionConfig) (*SessionInfo, error) {
 	if selected.startConfig.SetupFingerprint != cfg.SetupFingerprint {
 		return nil, fmt.Errorf("%w: setup configuration changed since this session started; stop it before starting with the new environment; agent not started", ErrRepoSetupFailed)
 	}
+	if selected.startConfig.launchFingerprint != cfg.launchFingerprint {
+		return nil, fmt.Errorf("%w: launch options or caller environment changed since this session started; stop it before starting with the new environment; agent not started", ErrRepoSetupFailed)
+	}
 	return newest, nil
+}
+
+func launchFingerprint(cfg SessionConfig) string {
+	options := make(map[string]string, len(cfg.Options))
+	for key, value := range cfg.Options {
+		if key != "provider" {
+			options[key] = value
+		}
+	}
+	data, _ := json.Marshal(struct {
+		Options map[string]string
+		Env     []string
+	}{options, cfg.Env})
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 // LoadHistory reads all persisted sessions from the store and places them in
@@ -520,6 +539,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		return nil, fmt.Errorf("%w: repo_path is required", ErrInvalidArgument)
 	}
 	cfg.RepoPath = canonicalSessionDirectory(cfg.RepoPath)
+	cfg.launchFingerprint = launchFingerprint(cfg)
 	if err := s.SnapshotSetup(&cfg); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRepoSetupFailed, err)
 	}

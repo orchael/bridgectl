@@ -45,17 +45,22 @@ type Coordinator struct {
 }
 
 type projectSnapshot struct {
-	coordinator                       *Coordinator
-	config                            *fileConfig
-	repoPath, configPath, fingerprint string
+	coordinator                                 *Coordinator
+	config                                      *fileConfig
+	repoPath, repoRoot, configPath, fingerprint string
 }
 
 func (s *projectSnapshot) Fingerprint() string { return s.fingerprint }
 func (s *projectSnapshot) BridgeRequired() bool {
 	return s.config.Bridge.Required != nil && *s.config.Bridge.Required
 }
-func (s *projectSnapshot) BridgeURL() string       { return s.config.Bridge.URL }
-func (s *projectSnapshot) SecretWrapper() []string { return secretWrapperForConfig(s.config) }
+func (s *projectSnapshot) BridgeURL() string { return s.config.Bridge.URL }
+func (s *projectSnapshot) SecretWrapper() []string {
+	if !s.coordinator.opts.Enabled {
+		return nil
+	}
+	return secretWrapperForConfig(s.config)
+}
 func (s *projectSnapshot) Prepare(ctx context.Context, baseEnv []string) ([]string, error) {
 	if baseEnv == nil {
 		if s.coordinator.opts.BaseEnv != nil {
@@ -64,10 +69,13 @@ func (s *projectSnapshot) Prepare(ctx context.Context, baseEnv []string) ([]stri
 			baseEnv = os.Environ()
 		}
 	}
+	if !s.coordinator.opts.Enabled {
+		return append([]string(nil), baseEnv...), nil
+	}
 	envHash := sha256.Sum256([]byte(strings.Join(baseEnv, "\x00")))
 	key := s.repoPath + "\x00" + s.fingerprint + "\x00" + fmt.Sprintf("%x", envHash)
 	value, err, _ := s.coordinator.group.Do(key, func() (any, error) {
-		return s.coordinator.prepareConfigured(ctx, s.repoPath, s.configPath, s.config, baseEnv)
+		return s.coordinator.prepareConfigured(ctx, s.repoPath, s.repoRoot, s.configPath, s.config, baseEnv)
 	})
 	if err != nil {
 		return nil, err
@@ -76,7 +84,7 @@ func (s *projectSnapshot) Prepare(ctx context.Context, baseEnv []string) ([]stri
 }
 
 func (c *Coordinator) SnapshotProject(repoPath, projectID, projectAlias string) (bridge.RepoSetupSnapshot, error) {
-	if c == nil || !c.opts.Enabled {
+	if c == nil {
 		return nil, nil
 	}
 	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
@@ -91,7 +99,7 @@ func (c *Coordinator) SnapshotProject(repoPath, projectID, projectAlias string) 
 	if err != nil {
 		return nil, err
 	}
-	return &projectSnapshot{coordinator: c, config: cfg, repoPath: cleanRepo, configPath: configPath, fingerprint: fmt.Sprintf("%x", sha256.Sum256(data))}, nil
+	return &projectSnapshot{coordinator: c, config: cfg, repoPath: cleanRepo, repoRoot: repositoryRoot(cleanRepo), configPath: configPath, fingerprint: fmt.Sprintf("%x", sha256.Sum256(data))}, nil
 }
 
 type fileConfig struct {
@@ -196,8 +204,8 @@ func (c *Coordinator) PrepareProject(ctx context.Context, repoPath, projectID, p
 	return snapshot.Prepare(ctx, baseEnv)
 }
 
-func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, configPath string, cfg *fileConfig, baseEnv []string) ([]string, error) {
-	lock, _ := c.repoLocks.LoadOrStore(repoPath, &sync.Mutex{})
+func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, repoRoot, configPath string, cfg *fileConfig, baseEnv []string) ([]string, error) {
+	lock, _ := c.repoLocks.LoadOrStore(repoRoot, &sync.Mutex{})
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
 	if len(cfg.Setup) == 0 && len(cfg.Env) == 0 {
@@ -337,7 +345,7 @@ func secretWrapperForConfig(cfg *fileConfig) []string {
 }
 
 func (c *Coordinator) BridgeRequiredProject(repoPath, projectID, projectAlias string) (bool, error) {
-	if c == nil || !c.opts.Enabled {
+	if c == nil {
 		return false, nil
 	}
 	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
@@ -352,7 +360,7 @@ func (c *Coordinator) BridgeRequiredProject(repoPath, projectID, projectAlias st
 }
 
 func (c *Coordinator) BridgeURLProject(repoPath, projectID, projectAlias string) (string, error) {
-	if c == nil || !c.opts.Enabled {
+	if c == nil {
 		return "", nil
 	}
 	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
@@ -431,16 +439,7 @@ func resolveConfigPath(repoPath, configPath string) (string, string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", "", fmt.Errorf("%w: config path escapes repo root", ErrSetupFailed)
 	}
-	root := repoReal
-	for current := repoReal; ; current = filepath.Dir(current) {
-		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
-			root = current
-			break
-		}
-		if filepath.Dir(current) == current {
-			break
-		}
-	}
+	root := repositoryRoot(repoReal)
 	for current := repoReal; ; current = filepath.Dir(current) {
 		path := filepath.Join(current, configPath)
 		if _, err := os.Stat(path); err == nil {
@@ -453,6 +452,17 @@ func resolveConfigPath(repoPath, configPath string) (string, string, error) {
 		}
 	}
 	return repoReal, cleanCandidate, nil
+}
+
+func repositoryRoot(path string) string {
+	for current := path; ; current = filepath.Dir(current) {
+		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
+			return current
+		}
+		if filepath.Dir(current) == current {
+			return path
+		}
+	}
 }
 
 func effectiveTimeout(raw string, def, max time.Duration) (time.Duration, error) {

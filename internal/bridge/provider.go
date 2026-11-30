@@ -156,16 +156,17 @@ type RepoProjectSnapshotter interface {
 
 // SessionConfig holds configuration for starting a new provider session.
 type SessionConfig struct {
-	ProjectID        string
-	ProjectAlias     string
-	SessionID        string
-	RepoPath         string
-	Options          map[string]string
-	Env              []string
-	SetupFingerprint string
-	SetupSnapshot    RepoSetupSnapshot // transient; never stored with session metadata
-	SecretWrapped    bool
-	SecretWrapper    []string // transient execution-host arguments; never secret values
+	ProjectID         string
+	ProjectAlias      string
+	SessionID         string
+	RepoPath          string
+	Options           map[string]string
+	Env               []string
+	SetupFingerprint  string
+	launchFingerprint string            // digest of caller options and environment before setup
+	SetupSnapshot     RepoSetupSnapshot // transient; never stored with session metadata
+	SecretWrapped     bool
+	SecretWrapper     []string // transient execution-host arguments; never secret values
 	// Fallbacks is an ordered list of provider IDs to try if the primary
 	// provider (Options["provider"]) is unavailable. At most 2 entries are
 	// meaningful; extras are silently ignored.

@@ -65,6 +65,55 @@ func TestSupervisorStartSerializesDistinctSnapshotEnvironments(t *testing.T) {
 	}
 }
 
+func TestSupervisorStartSerializesSiblingDirectories(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if err := os.Mkdir(filepath.Join(repo, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSetup(t, repo, "version: 1\nsetup:\n  - mkdir ../.setup-running\n  - sleep 0.1\n  - rmdir ../.setup-running\n")
+	c := NewCoordinator(Options{Enabled: true})
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, name := range []string{"a", "b"} {
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			_, errs[i] = c.Prepare(context.Background(), filepath.Join(repo, name), []string{"PATH=" + os.Getenv("PATH")})
+		}(i, name)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("sibling %d: %v", i, err)
+		}
+	}
+}
+
+func TestDisabledSetupKeepsBridgePolicy(t *testing.T) {
+	repo := t.TempDir()
+	writeSetup(t, repo, "version: 1\nsetup: [exit 1]\nenv: {FROM_SETUP: yes}\nbridge: {required: true, url: 'https://bridge.example'}\n")
+	c := NewCoordinator(Options{Enabled: false})
+	snapshot, err := c.SnapshotProject(repo, "project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.BridgeRequired() || snapshot.BridgeURL() != "https://bridge.example" {
+		t.Fatalf("policy lost: %v %q", snapshot.BridgeRequired(), snapshot.BridgeURL())
+	}
+	env, err := snapshot.Prepare(context.Background(), []string{"KEEP=1"})
+	if err != nil || len(env) != 1 || env[0] != "KEEP=1" {
+		t.Fatalf("disabled setup: %v %v", env, err)
+	}
+	if len(snapshot.SecretWrapper()) != 0 {
+		t.Fatal("disabled setup retained secret wrapper")
+	}
+}
+
 func TestPrepareNoConfigReturnsBaseEnv(t *testing.T) {
 	c := NewCoordinator(Options{Enabled: true})
 	env, err := c.Prepare(context.Background(), t.TempDir(), []string{"PATH=/bin", "KEEP=1"})

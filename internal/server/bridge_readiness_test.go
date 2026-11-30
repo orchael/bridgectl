@@ -12,6 +12,7 @@ import (
 	"github.com/orchael/bridgectl/internal/auth"
 	"github.com/orchael/bridgectl/internal/bridge"
 	"github.com/orchael/bridgectl/internal/bridgecontrol"
+	"github.com/orchael/bridgectl/internal/reposetup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -33,6 +34,27 @@ func TestStartSessionRejectsOptionalMismatchedBridgeOrigin(t *testing.T) {
 	_, err := s.StartSession(ctx, &bridgev1.StartSessionRequest{ProjectId: "project", SessionId: uuid.NewString(), RepoPath: t.TempDir(), Provider: "cat", ExpectedBridgeUrl: "https://two.example"})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("optional origin mismatch = %v", err)
+	}
+}
+
+func TestStartSessionEnforcesHostBridgePolicyWithSetupDisabled(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nbridge:\n  required: true\n  url: https://bridge.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := bridge.NewRegistry()
+	if err := registry.Register(&serverTestProvider{id: "cat", version: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	setup := reposetup.NewCoordinator(reposetup.Options{Enabled: false})
+	supervisor := bridge.NewSupervisor(registry, bridge.DefaultPolicy(), 1024, time.Minute, bridge.WithRepoSetupRunner(setup))
+	defer supervisor.Close()
+	s := New(supervisor, registry, nil, RateLimitConfig{}, "test", nil, nil, "", "")
+	s.SetDiagnoseStateDir(t.TempDir())
+	ctx := auth.ContextWithClaims(context.Background(), &auth.BridgeClaims{ProjectID: "project"})
+	_, err := s.StartSession(ctx, &bridgev1.StartSessionRequest{ProjectId: "project", SessionId: uuid.NewString(), RepoPath: repo, Provider: "cat"})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("disabled setup bypassed required Bridge: %v", err)
 	}
 }
 
