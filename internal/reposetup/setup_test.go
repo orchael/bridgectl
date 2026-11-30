@@ -161,6 +161,39 @@ func TestDisabledSetupKeepsBridgePolicy(t *testing.T) {
 	}
 }
 
+func TestDisabledSetupIgnoresInvalidAndChangedExecutionSettings(t *testing.T) {
+	repo := t.TempDir()
+	writeSetup(t, repo, "version: 1\nshell: unsupported-shell\nsetup: [exit 1]\nbridge: {required: false, url: 'https://bridge.example'}\n")
+	c := NewCoordinator(Options{Enabled: false})
+	first, err := c.SnapshotProject(repo, "project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := bridge.NewRegistry()
+	if err := registry.Register(setupSessionProvider{}); err != nil {
+		t.Fatal(err)
+	}
+	sup := bridge.NewSupervisor(registry, bridge.DefaultPolicy(), 1024, time.Minute, bridge.WithRepoSetupRunner(c))
+	defer sup.Close()
+	cfg := bridge.SessionConfig{ProjectID: "project", SessionID: "first", RepoPath: repo, Options: map[string]string{"provider": "setup-test"}}
+	if _, _, err := sup.StartOrReuse(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeSetup(t, repo, "version: 1\nshell: another-unsupported-shell\nsetup: [exit 2]\nbridge: {required: false, url: 'https://bridge.example'}\n")
+	second, err := c.SnapshotProject(repo, "project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Fingerprint() != second.Fingerprint() {
+		t.Fatal("ignored setup fields changed reuse identity")
+	}
+	cfg.SessionID = "second"
+	info, reused, err := sup.StartOrReuse(context.Background(), cfg)
+	if err != nil || !reused || info.SessionID != "first" {
+		t.Fatalf("disabled setup reuse: %+v, %v, %v", info, reused, err)
+	}
+}
+
 func TestPrepareNoConfigReturnsBaseEnv(t *testing.T) {
 	c := NewCoordinator(Options{Enabled: true})
 	env, err := c.Prepare(context.Background(), t.TempDir(), []string{"PATH=/bin", "KEEP=1"})

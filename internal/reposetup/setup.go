@@ -99,7 +99,7 @@ func (c *Coordinator) SnapshotProject(repoPath, projectID, projectAlias string) 
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias, c.opts.Enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +273,7 @@ func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, repoRoot,
 	return captured, nil
 }
 
-func effectiveConfigFor(repoPath, configPath, projectID, projectAlias string) (*fileConfig, error) {
+func effectiveConfigFor(repoPath, configPath, projectID, projectAlias string, setupEnabled bool) (*fileConfig, error) {
 	cfg, err := loadUserSetupConfigFor(repoPath, projectID, projectAlias)
 	if err != nil {
 		return nil, err
@@ -287,6 +287,15 @@ func effectiveConfigFor(repoPath, configPath, projectID, projectAlias string) (*
 			return nil, fmt.Errorf("version must be 1")
 		}
 		cfg.apply(*repoCfg)
+	}
+	if !setupEnabled {
+		// Bridge policy and project identity still apply when script execution
+		// is disabled. Ignored setup fields must not block launch or reuse.
+		cfg.Shell = ""
+		cfg.Setup = nil
+		cfg.Env = nil
+		cfg.Timeout = ""
+		cfg.Secrets = nil
 	}
 	if err := validateFileConfig(cfg); err != nil {
 		return nil, err
@@ -308,7 +317,7 @@ func (c *Coordinator) FingerprintProject(repoPath, projectID, projectAlias strin
 	if err != nil {
 		return "", err
 	}
-	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias, c.opts.Enabled)
 	if err != nil {
 		return "", err
 	}
@@ -333,7 +342,7 @@ func (c *Coordinator) SecretWrapperProject(repoPath, projectID, projectAlias str
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias, c.opts.Enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +375,7 @@ func (c *Coordinator) BridgeRequiredProject(repoPath, projectID, projectAlias st
 	if err != nil {
 		return false, err
 	}
-	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias, c.opts.Enabled)
 	if err != nil {
 		return false, err
 	}
@@ -381,7 +390,7 @@ func (c *Coordinator) BridgeURLProject(repoPath, projectID, projectAlias string)
 	if err != nil {
 		return "", err
 	}
-	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias, c.opts.Enabled)
 	if err != nil {
 		return "", err
 	}
