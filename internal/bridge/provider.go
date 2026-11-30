@@ -4,8 +4,46 @@ import (
 	"context"
 	"os/exec"
 	"regexp"
+	"strings"
 	"time"
 )
+
+// SecretProcessEnv gives env-secrets the execution host's AWS identity when
+// that identity is provided through environment variables. The fetched secret
+// values are still injected only into this session's child process.
+func SecretProcessEnv(childEnv, hostEnv []string) []string {
+	allowed := map[string]bool{
+		"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true,
+		"AWS_SESSION_TOKEN": true, "AWS_SECURITY_TOKEN": true,
+		"AWS_PROFILE": true, "AWS_REGION": true, "AWS_DEFAULT_REGION": true,
+		"AWS_SHARED_CREDENTIALS_FILE": true, "AWS_CONFIG_FILE": true,
+		"AWS_WEB_IDENTITY_TOKEN_FILE": true, "AWS_ROLE_ARN": true,
+		"AWS_ROLE_SESSION_NAME":                  true,
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": true,
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI":     true,
+		"AWS_EC2_METADATA_DISABLED":              true,
+	}
+	result := append([]string(nil), childEnv...)
+	for _, entry := range hostEnv {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || !allowed[key] {
+			continue
+		}
+		prefix := key + "="
+		found := false
+		for i, current := range result {
+			if strings.HasPrefix(current, prefix) {
+				result[i] = entry
+				found = true
+				break
+			}
+		}
+		if !found {
+			result = append(result, entry)
+		}
+	}
+	return result
+}
 
 // Provider describes an interactive PTY-backed CLI provider.
 type Provider interface {

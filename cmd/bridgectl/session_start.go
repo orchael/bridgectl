@@ -27,16 +27,16 @@ func newSessionStartCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "start [directory]",
-		Short: "Start and attach to a new AI agent session",
-		Long: `Start a new AI agent session and attach your terminal.
+		Short: "Start or resume an AI agent session",
+		Long: `Start or resume a matching AI agent session and attach your terminal.
 
 Without --remote, this auto-starts a local bridge server (if not already
-running), creates a session, and attaches — the same behavior as the
-deprecated 'bridgectl run' command.
+running), finds or creates a session, and attaches. The deprecated
+'bridgectl run' command always creates a fresh session.
 
 With --remote, this connects to a remote bridge server using mTLS + JWT
-credentials auto-discovered from ~/.config/bridgectl/certs/, creates a
-session via StartSession RPC, and attaches your terminal.
+credentials auto-discovered from ~/.config/bridgectl/certs/, finds or
+creates a session via StartSession RPC, and attaches your terminal.
 
 Press ctrl-] to detach from the session without stopping it.
 Use 'bridgectl session attach <id>' to reattach later.
@@ -128,6 +128,13 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 
 func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) error {
 	enrollment, _, err := readEnrollment()
+	if launch.BridgeURL != "" {
+		origin, urlErr := bridgeURL(launch.BridgeURL)
+		if urlErr != nil {
+			return fmt.Errorf("bridge preflight failed: %w; agent not started", urlErr)
+		}
+		launch.BridgeURL = origin
+	}
 	if err == nil && launch.BridgeURL != "" && enrollment.BridgeURL != launch.BridgeURL {
 		return fmt.Errorf("bridge preflight failed: enrolled with %s, but launch requires %s; run bridgectl login %s --force; agent not started", enrollment.BridgeURL, launch.BridgeURL, launch.BridgeURL)
 	}
@@ -151,8 +158,21 @@ func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) erro
 	} else if !launch.BridgeRequired {
 		return nil
 	}
+	oldOut := cmd.OutOrStdout()
+	cmd.SetOut(cmd.ErrOrStderr())
+	defer cmd.SetOut(oldOut)
 	if err := runBridgeLogin(cmd, launch.BridgeURL, "", launch.MachineName, false, false); err != nil {
 		return fmt.Errorf("bridge preflight failed: %w; agent not started", err)
+	}
+	if launch.BridgeRequired {
+		current, _, err := readEnrollment()
+		if err != nil {
+			return fmt.Errorf("bridge preflight failed: %w; agent not started", err)
+		}
+		credential, err := readControlCredential()
+		if err != nil || !controlProvisioned(current, credential) {
+			return errors.New("bridge control is not provisioned; run bridgectl login --force to re-enroll; agent not started")
+		}
 	}
 	return nil
 }

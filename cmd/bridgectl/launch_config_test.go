@@ -172,6 +172,40 @@ func TestProjectRegistryResolution(t *testing.T) {
 	}
 }
 
+func TestProjectAliasKeepsIdentityWithExplicitDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte("projects:\n  crew:\n    path: ~/crew\n    id: crew-production\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "crew"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dir   string
+		given bool
+	}{{".", false}, {home, true}} {
+		got, err := resolveLaunch(tc.dir, "crew", "claude", tc.given, true, false, false)
+		if err != nil || got.Project != "crew-production" {
+			t.Fatalf("alias with directory=%v: %+v, %v", tc.given, got, err)
+		}
+	}
+}
+
+func TestRemoteNormalizationPreservesPortAndPathCase(t *testing.T) {
+	if normalizedRemote("ssh://git@example.com:2222/Org/Repo.git") != "example.com:2222/Org/Repo" {
+		t.Fatal("remote lost port or repository case")
+	}
+	if normalizedRemote("git@EXAMPLE.COM:Org/Repo.git") != "example.com/Org/Repo" {
+		t.Fatal("scp remote normalization changed")
+	}
+}
+
 func TestLaunchConfigPrecedenceAndOptionalRepoFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

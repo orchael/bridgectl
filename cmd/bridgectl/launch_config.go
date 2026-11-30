@@ -59,13 +59,19 @@ func normalizedRemote(raw string) string {
 		if err != nil || u.Hostname() == "" {
 			return ""
 		}
-		raw = u.Hostname() + "/" + strings.TrimPrefix(u.Path, "/")
+		host := strings.ToLower(u.Hostname())
+		if u.Port() != "" {
+			host += ":" + u.Port()
+		}
+		raw = host + "/" + strings.TrimPrefix(u.Path, "/")
 	} else if at := strings.IndexByte(raw, ':'); at > 0 && !strings.Contains(raw[:at], "/") {
 		host := strings.TrimPrefix(raw[:at], "git@")
-		raw = host + "/" + raw[at+1:]
+		raw = strings.ToLower(host) + "/" + raw[at+1:]
+	} else if host, path, ok := strings.Cut(raw, "/"); ok {
+		raw = strings.ToLower(host) + "/" + path
 	}
 	raw = strings.TrimSuffix(strings.TrimRight(raw, "/"), ".git")
-	return strings.ToLower(raw)
+	return raw
 }
 
 func gitOrigin(dir string) string {
@@ -121,7 +127,7 @@ func projectForDirectory(cfg *userLaunchConfig, dir string) (string, projectEntr
 		if !filepath.IsAbs(path) {
 			return "", selected, false, fmt.Errorf("project path %q must be absolute or start with ~/", entry.Path)
 		}
-		path = filepath.Clean(path)
+		path = canonicalLaunchPath(path)
 		rel, err := filepath.Rel(path, dir)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			continue
@@ -195,6 +201,13 @@ func expandProjectPath(path string) (string, error) {
 	return path, nil
 }
 
+func canonicalLaunchPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(path)
+}
+
 func loadUserLaunchConfig() (*userLaunchConfig, error) {
 	path, err := userLaunchConfigPath()
 	if err != nil {
@@ -242,7 +255,7 @@ func directorySettings(cfg *userLaunchConfig, dir string) (launchSettings, error
 		if !filepath.IsAbs(path) {
 			return chosen, fmt.Errorf("directory key %q must be absolute or start with ~/", key)
 		}
-		path = filepath.Clean(path)
+		path = canonicalLaunchPath(path)
 		rel, err := filepath.Rel(path, dir)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			continue
@@ -300,9 +313,9 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 	dir := dirArg
 	var alias projectEntry
 	aliasFound := false
-	if !directoryGiven && projectGiven {
+	if projectGiven {
 		alias, aliasFound = user.Projects[projectFlag]
-		if aliasFound {
+		if aliasFound && !directoryGiven {
 			if alias.Path == "" {
 				return resolvedLaunch{}, fmt.Errorf("project %q has an empty path", projectFlag)
 			}
@@ -326,6 +339,7 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 	if !info.IsDir() {
 		return resolvedLaunch{}, fmt.Errorf("%q is not a directory", absDir)
 	}
+	absDir = canonicalLaunchPath(absDir)
 	settings := user.Defaults
 	projectConfig := alias
 	var projectName string

@@ -217,6 +217,11 @@ func runSession(dir, providerName, project string, timeout time.Duration, reuse 
 	display := newAttachDisplay(os.Stdout, os.Stderr, term.IsTerminal(int(os.Stdout.Fd())))
 	err = stream.RecvAll(ctx, func(ev *bridgev1.AttachSessionEvent) error {
 		switch ev.Type {
+		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_ATTACHED:
+			if started.Reused {
+				_, _ = client.ResizeSession(ctx, &bridgev1.ResizeSessionRequest{SessionId: sessionID, ClientId: stream.ClientID(), Cols: cols, Rows: rows})
+			}
+			return nil
 		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT:
 			if err := codexOutputAuthExpiredError(providerName, &outputTail, ev.Payload); err != nil {
 				return err
@@ -384,12 +389,11 @@ func runSessionNoTTY(dir, providerName, project string, timeout time.Duration, r
 			SessionID: sessionID,
 			ClientID:  stream.ClientID(),
 			OnReadError: func(_ error) {
-				stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_, _ = client.StopSession(stopCtx, &bridgev1.StopSessionRequest{
-					SessionId: sessionID,
-					Force:     true,
-				})
-				stopCancel()
+				if !started.Reused {
+					stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
+					_, _ = client.StopSession(stopCtx, &bridgev1.StopSessionRequest{SessionId: sessionID, Force: true})
+					stopCancel()
+				}
 				cancel()
 			},
 		}}

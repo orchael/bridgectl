@@ -169,6 +169,41 @@ func TestStartOrReuseRejectsChangedSetup(t *testing.T) {
 	}
 }
 
+func TestStartOrReuseFindsSessionCreatedWithoutReuse(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fingerprintRunner{value: "same"}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(runner))
+	defer sup.Close()
+	cfg := SessionConfig{ProjectID: "p", SessionID: "first", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}}
+	if _, err := sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.SessionID = "second"
+	info, reused, err := sup.StartOrReuse(context.Background(), cfg)
+	if err != nil || !reused || info == nil || info.SessionID != "first" {
+		t.Fatalf("reuse legacy start: info=%+v reused=%v err=%v", info, reused, err)
+	}
+}
+
+func TestSecretProcessEnvScopesAWSIdentity(t *testing.T) {
+	got := SecretProcessEnv([]string{"HOME=/tmp/agent", "AWS_REGION=us-east-1"}, []string{
+		"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session",
+		"AWS_REGION=us-west-2", "SLACK_BOT_TOKEN=must-not-pass",
+	})
+	joined := strings.Join(got, "\n")
+	for _, want := range []string{"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session", "AWS_REGION=us-west-2"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+	if strings.Contains(joined, "SLACK_BOT_TOKEN") || strings.Contains(joined, "AWS_REGION=us-east-1") {
+		t.Fatalf("unwanted variable in child environment: %q", joined)
+	}
+}
+
 func TestSecretPreflightFailureDoesNotStartProvider(t *testing.T) {
 	registry := NewRegistry()
 	if err := registry.Register(&testProvider{id: "fake"}); err != nil {

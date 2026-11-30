@@ -55,6 +55,41 @@ func TestCodexBuildCommandDefersAuthToSecretWrapper(t *testing.T) {
 	}
 }
 
+func TestCodexSecretWrapperPreservesManagedLogin(t *testing.T) {
+	clearCodexEnv(t)
+	home := os.Getenv("HOME")
+	managed := filepath.Join(home, ".config", "bridgectl", "codex-home")
+	writeLifecycleAuth(t, managed, lifecycleSeed)
+	cmd, err := newTestCodexProvider().BuildCommand(context.Background(), bridge.SessionConfig{
+		RepoPath: t.TempDir(), SecretWrapped: true, Env: []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := envValue(cmd.Env, "CODEX_HOME"); got != managed {
+		t.Fatalf("CODEX_HOME=%q, want %q", got, managed)
+	}
+}
+
+func TestCodexSecretWrapperUsesExistingAuthEnvironment(t *testing.T) {
+	clearCodexEnv(t)
+	home := os.Getenv("HOME")
+	cmd, err := newTestCodexProvider().BuildCommand(context.Background(), bridge.SessionConfig{
+		RepoPath: t.TempDir(), SecretWrapped: true,
+		Env: []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "CODEX_AUTH=" + lifecycleSeed},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envValue(cmd.Env, "CODEX_AUTH") != "" {
+		t.Fatal("raw CODEX_AUTH passed to Codex child")
+	}
+	authPath := filepath.Join(envValue(cmd.Env, "CODEX_HOME"), "auth.json")
+	if data, err := os.ReadFile(authPath); err != nil || string(data) != lifecycleSeed {
+		t.Fatalf("existing CODEX_AUTH not prepared for child: %v", err)
+	}
+}
+
 func TestCodexValidateStartup_OpenAIKey(t *testing.T) {
 	clearCodexEnv(t)
 	t.Setenv("OPENAI_API_KEY", "sk-test")

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,6 +54,50 @@ func TestPrepareUserConfigWithoutRepoFileAndRepoOverride(t *testing.T) {
 	env, err = c.Prepare(context.Background(), nested, []string{"PATH=" + os.Getenv("PATH")})
 	if err != nil || envValue(env, "SOURCE") != "repo" || envValue(env, "FROM_SCRIPT") != "repo" {
 		t.Fatalf("repo override: SOURCE=%q FROM_SCRIPT=%q err=%v", envValue(env, "SOURCE"), envValue(env, "FROM_SCRIPT"), err)
+	}
+}
+
+func TestPrepareCanonicalizesSymlinkedUserMapping(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "real-project")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "project-link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "directories:\n  " + link + ":\n    env:\n      LINK_MAPPING: selected\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := NewCoordinator(Options{Enabled: true}).Prepare(context.Background(), repo, []string{"PATH=" + os.Getenv("PATH")})
+	if err != nil || envValue(env, "LINK_MAPPING") != "selected" {
+		t.Fatalf("symlink mapping: LINK_MAPPING=%q err=%v", envValue(env, "LINK_MAPPING"), err)
+	}
+}
+
+func TestSetupRemoteDiscoveryIgnoresInheritedGitDirectory(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	repo := t.TempDir()
+	for _, args := range [][]string{{"-C", repo, "init", "-q"}, {"-C", repo, "config", "remote.origin.url", "ssh://git@example.com:2222/Team/Repo.git"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Env = isolatedSetupGitEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), ".git"))
+	if got := originForSetup(repo); got != "example.com:2222/Team/Repo" {
+		t.Fatalf("originForSetup=%q", got)
 	}
 }
 
@@ -309,6 +355,21 @@ setup:
 	}
 	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "API_KEY") || !strings.Contains(err.Error(), "agent not started") {
 		t.Fatalf("error exposed script output or omitted launch status: %v", err)
+	}
+}
+
+func TestPrepareBoundsActualSubprocessOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell and /dev/zero")
+	}
+	repo := t.TempDir()
+	config := []byte("version: 1\nsetup:\n  - head -c 4194305 /dev/zero\n")
+	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	coordinator := NewCoordinator(Options{Enabled: true})
+	if _, err := coordinator.Prepare(context.Background(), repo, nil); err == nil || !strings.Contains(err.Error(), "output exceeded") {
+		t.Fatalf("large subprocess output: %v", err)
 	}
 }
 

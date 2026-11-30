@@ -81,6 +81,11 @@ child. Install `env-secrets` and configure the execution host's AWS identity
 first. The secret values are not put in CLI arguments, persisted session
 metadata, or telemetry. A repository may override the secret source with its
 own `secrets` block.
+For Codex, use an existing native login, an execution-host `CODEX_AUTH`, or
+inject `OPENAI_API_KEY`. Injecting `CODEX_AUTH` JSON through `env-secrets` is
+not supported because it would require writing fetched account credentials
+to an auth file. AWS environment credentials on the
+execution host are passed to the session's `env-secrets` child for retrieval.
 
 `bridge.required: true` makes an unavailable Bridge connection stop the
 launch. Without enrollment, an interactive launch asks whether to log in,

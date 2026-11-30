@@ -520,6 +520,15 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if err := s.policy.ValidateRepoPath(cfg.RepoPath); err != nil {
 		return nil, err
 	}
+	if cfg.SetupFingerprint == "" {
+		if fingerprint, ok := s.repoSetup.(RepoSetupFingerprinter); ok {
+			var err error
+			cfg.SetupFingerprint, err = fingerprint.Fingerprint(cfg.RepoPath)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrRepoSetupFailed, err)
+			}
+		}
+	}
 
 	s.mu.Lock()
 	if s.shuttingDown {
@@ -617,7 +626,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		args := append(append([]string(nil), secretWrapper[1:]...), cmd.Path)
 		args = append(args, cmd.Args[1:]...)
 		wrapped := exec.CommandContext(sessionCtx, secretWrapper[0], args...)
-		wrapped.Dir, wrapped.Env = cmd.Dir, cmd.Env
+		wrapped.Dir, wrapped.Env = cmd.Dir, SecretProcessEnv(cmd.Env, cfg.Env)
 		cmd = wrapped
 	}
 

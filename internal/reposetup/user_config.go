@@ -67,21 +67,54 @@ func normalizedSetupRemote(raw string) string {
 		if err != nil || u.Hostname() == "" {
 			return ""
 		}
-		raw = u.Hostname() + "/" + strings.TrimPrefix(u.Path, "/")
+		host := strings.ToLower(u.Hostname())
+		if u.Port() != "" {
+			host += ":" + u.Port()
+		}
+		raw = host + "/" + strings.TrimPrefix(u.Path, "/")
 	} else if at := strings.IndexByte(raw, ':'); at > 0 && !strings.Contains(raw[:at], "/") {
-		raw = strings.TrimPrefix(raw[:at], "git@") + "/" + raw[at+1:]
+		raw = strings.ToLower(strings.TrimPrefix(raw[:at], "git@")) + "/" + raw[at+1:]
+	} else if host, path, ok := strings.Cut(raw, "/"); ok {
+		raw = strings.ToLower(host) + "/" + path
 	}
-	return strings.ToLower(strings.TrimSuffix(strings.TrimRight(raw, "/"), ".git"))
+	return strings.TrimSuffix(strings.TrimRight(raw, "/"), ".git")
 }
 
 func originForSetup(dir string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin")
+	cmd.Env = isolatedSetupGitEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
 	return normalizedSetupRemote(string(out))
+}
+
+func isolatedSetupGitEnv() []string {
+	blocked := map[string]bool{
+		"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_COMMON_DIR": true,
+		"GIT_INDEX_FILE": true, "GIT_OBJECT_DIRECTORY": true,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_PREFIX": true,
+		"GIT_CONFIG_PARAMETERS": true, "GIT_CONFIG_COUNT": true,
+	}
+	var env []string
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if blocked[key] || strings.HasPrefix(key, "GIT_CONFIG_KEY_") || strings.HasPrefix(key, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return env
+}
+
+func canonicalSetupPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(path)
 }
 
 func loadUserSetupConfig(repoPath string) (*fileConfig, error) {
@@ -123,7 +156,7 @@ func loadUserSetupConfig(repoPath string) (*fileConfig, error) {
 		if !filepath.IsAbs(root) {
 			continue
 		}
-		root = filepath.Clean(root)
+		root = canonicalSetupPath(root)
 		if pathApplies(root, repoPath) && len(root) > bestProject {
 			selectedProject = entry.fileConfig
 			bestProject = len(root)
@@ -152,7 +185,7 @@ func loadUserSetupConfig(repoPath string) (*fileConfig, error) {
 		if !filepath.IsAbs(root) {
 			return nil, fmt.Errorf("directory key %q must be absolute or start with ~/", key)
 		}
-		root = filepath.Clean(root)
+		root = canonicalSetupPath(root)
 		if pathApplies(root, repoPath) && len(root) > bestDir {
 			selected, bestDir = entry, len(root)
 		}

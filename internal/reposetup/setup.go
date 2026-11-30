@@ -161,7 +161,7 @@ func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath stri
 	output := &boundedOutput{limit: maxSetupOutput}
 	cmd.Stdout, cmd.Stderr = output, output
 	runErr := cmd.Run()
-	out := output.Bytes()
+	out := output.buffer.Bytes()
 	if setupCtx.Err() == context.DeadlineExceeded {
 		killProcessGroup(cmd)
 		msg := fmt.Sprintf("setup timed out after %s%s; agent not started", timeout, failedStep(out))
@@ -386,14 +386,14 @@ func setupScript(lines []string) string {
 }
 
 type boundedOutput struct {
-	bytes.Buffer
+	buffer    bytes.Buffer
 	limit     int
 	truncated bool
 }
 
 func (b *boundedOutput) Write(p []byte) (int, error) {
 	n := len(p)
-	remaining := b.limit - b.Len()
+	remaining := b.limit - b.buffer.Len()
 	if n > remaining {
 		b.truncated = true
 	}
@@ -401,7 +401,7 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 		if n < remaining {
 			remaining = n
 		}
-		_, _ = b.Buffer.Write(p[:remaining])
+		_, _ = b.buffer.Write(p[:remaining])
 	}
 	return n, nil
 }
