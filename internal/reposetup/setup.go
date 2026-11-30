@@ -48,7 +48,8 @@ type fileConfig struct {
 	Timeout string            `yaml:"timeout"`
 	Secrets *secretConfig     `yaml:"secrets"`
 	Bridge  struct {
-		Required *bool `yaml:"required"`
+		Required *bool  `yaml:"required"`
+		URL      string `yaml:"url"`
 	} `yaml:"bridge"`
 }
 
@@ -77,6 +78,9 @@ func (cfg *fileConfig) apply(override fileConfig) {
 	}
 	if override.Bridge.Required != nil {
 		cfg.Bridge.Required = override.Bridge.Required
+	}
+	if override.Bridge.URL != "" {
+		cfg.Bridge.URL = override.Bridge.URL
 	}
 	if override.Env != nil {
 		if cfg.Env == nil {
@@ -295,6 +299,21 @@ func (c *Coordinator) BridgeRequiredProject(repoPath, projectID, projectAlias st
 		return false, err
 	}
 	return cfg.Bridge.Required != nil && *cfg.Bridge.Required, nil
+}
+
+func (c *Coordinator) BridgeURLProject(repoPath, projectID, projectAlias string) (string, error) {
+	if c == nil || !c.opts.Enabled {
+		return "", nil
+	}
+	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
+	if err != nil {
+		return "", err
+	}
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
+	if err != nil {
+		return "", err
+	}
+	return cfg.Bridge.URL, nil
 }
 
 func loadConfig(path string) (*fileConfig, error) {

@@ -345,13 +345,13 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 	if !info.IsDir() {
 		return resolvedLaunch{}, fmt.Errorf("%q is not a directory", absDir)
 	}
-	absDir = canonicalLaunchPath(absDir)
+	lookupDir := canonicalLaunchPath(absDir)
 	settings := user.Defaults
 	projectConfig := alias
 	var projectName string
 	if !aliasFound {
 		var matched bool
-		projectName, projectConfig, matched, err = projectForDirectory(user, absDir)
+		projectName, projectConfig, matched, err = projectForDirectory(user, lookupDir)
 		if err != nil {
 			return resolvedLaunch{}, err
 		}
@@ -366,12 +366,12 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 	if projectConfig.Provider != "" {
 		settings.Agent.Provider = projectConfig.Provider
 	}
-	perDir, err := directorySettings(user, absDir)
+	perDir, err := directorySettings(user, lookupDir)
 	if err != nil {
 		return resolvedLaunch{}, err
 	}
 	settings.apply(perDir)
-	repo, err := loadLaunchConfig(absDir)
+	repo, err := loadLaunchConfig(lookupDir)
 	if err != nil {
 		return resolvedLaunch{}, err
 	}

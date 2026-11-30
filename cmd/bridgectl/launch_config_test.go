@@ -42,6 +42,24 @@ func TestDirectorySettingsRejectsDuplicateCanonicalPaths(t *testing.T) {
 	}
 }
 
+func TestResolveLaunchPreservesRequestedSymlinkPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "real-repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "repo-link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	launch, err := resolveLaunch(link, "local", "claude", true, false, false, false)
+	if err != nil || launch.Directory != link {
+		t.Fatalf("launch directory = %q, err %v; want %q", launch.Directory, err, link)
+	}
+}
+
 func TestLaunchMatchesNormalizedGitRemote(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

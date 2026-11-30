@@ -541,9 +541,12 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	projectCount := 0
 	globalCount := 0
 	for _, ms := range s.sessions {
-		if ms.info.State == SessionStateRunning || ms.info.State == SessionStateStarting || ms.info.State == SessionStateAttached {
+		ms.mu.Lock()
+		state, projectID := ms.info.State, ms.info.ProjectID
+		ms.mu.Unlock()
+		if state == SessionStateRunning || state == SessionStateStarting || state == SessionStateAttached {
 			globalCount++
-			if ms.info.ProjectID == cfg.ProjectID {
+			if projectID == cfg.ProjectID {
 				projectCount++
 			}
 		}
@@ -796,6 +799,15 @@ func (s *Supervisor) BridgeRequired(cfg SessionConfig) (bool, error) {
 		return source.BridgeRequiredProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
 	}
 	return false, nil
+}
+
+func (s *Supervisor) BridgeURL(cfg SessionConfig) (string, error) {
+	if source, ok := s.repoSetup.(interface {
+		BridgeURLProject(repoPath, projectID, projectAlias string) (string, error)
+	}); ok {
+		return source.BridgeURLProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
+	}
+	return "", nil
 }
 
 func canonicalSessionDirectory(path string) string {

@@ -226,9 +226,11 @@ type StartSessionRequest struct {
 	// Require authenticated Bridge control on the agent execution host.
 	RequireBridgeControl bool `protobuf:"varint,9,opt,name=require_bridge_control,json=requireBridgeControl,proto3" json:"require_bridge_control,omitempty"`
 	// Optional named-project selector; the execution host validates its identity.
-	ProjectAlias  string `protobuf:"bytes,10,opt,name=project_alias,json=projectAlias,proto3" json:"project_alias,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ProjectAlias string `protobuf:"bytes,10,opt,name=project_alias,json=projectAlias,proto3" json:"project_alias,omitempty"`
+	// Bridge origin required by the client launch configuration, if set.
+	ExpectedBridgeUrl string `protobuf:"bytes,11,opt,name=expected_bridge_url,json=expectedBridgeUrl,proto3" json:"expected_bridge_url,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *StartSessionRequest) Reset() {
@@ -327,6 +329,13 @@ func (x *StartSessionRequest) GetRequireBridgeControl() bool {
 func (x *StartSessionRequest) GetProjectAlias() string {
 	if x != nil {
 		return x.ProjectAlias
+	}
+	return ""
+}
+
+func (x *StartSessionRequest) GetExpectedBridgeUrl() string {
+	if x != nil {
+		return x.ExpectedBridgeUrl
 	}
 	return ""
 }
@@ -2512,7 +2521,7 @@ var File_bridge_v1_bridge_proto protoreflect.FileDescriptor
 
 const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\n" +
-	"\x16bridge/v1/bridge.proto\x12\tbridge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe0\x03\n" +
+	"\x16bridge/v1/bridge.proto\x12\tbridge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x90\x04\n" +
 	"\x13StartSessionRequest\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1d\n" +
@@ -2527,7 +2536,8 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\x0ereuse_existing\x18\b \x01(\bR\rreuseExisting\x124\n" +
 	"\x16require_bridge_control\x18\t \x01(\bR\x14requireBridgeControl\x12#\n" +
 	"\rproject_alias\x18\n" +
-	" \x01(\tR\fprojectAlias\x1a<\n" +
+	" \x01(\tR\fprojectAlias\x12.\n" +
+	"\x13expected_bridge_url\x18\v \x01(\tR\x11expectedBridgeUrl\x1a<\n" +
 	"\x0eAgentOptsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xba\x01\n" +

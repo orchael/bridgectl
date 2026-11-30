@@ -38,7 +38,7 @@ func verifyScopedLaunchSupport(client *bridgeclient.Client) error {
 // an interactive terminal. It uses mTLS + JWT credentials (auto-discovered or
 // explicitly provided) to connect, creates a session via the StartSession RPC,
 // and then attaches with AttachSession + WriteInput.
-func runRemoteSession(dir, providerName, project, projectAlias string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse, requireBridge bool) error {
+func runRemoteSession(dir, providerName, project, projectAlias string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse, requireBridge bool, expectedBridgeURL string) error {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return fmt.Errorf("stdin is not a terminal")
@@ -78,6 +78,7 @@ func runRemoteSession(dir, providerName, project, projectAlias string, timeout t
 		ReuseExisting:        reuse,
 		RequireBridgeControl: requireBridge,
 		ProjectAlias:         projectAlias,
+		ExpectedBridgeUrl:    expectedBridgeURL,
 	})
 	if err != nil {
 		return formatStartSessionError(err)
@@ -211,7 +212,7 @@ func runRemoteSession(dir, providerName, project, projectAlias string, timeout t
 
 // runRemoteSessionNoTTY runs a session on a remote bridge server without a
 // terminal, forwarding raw stdin to the provider and writing output to stdout.
-func runRemoteSessionNoTTY(dir, providerName, project, projectAlias string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse, requireBridge bool) error {
+func runRemoteSessionNoTTY(dir, providerName, project, projectAlias string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse, requireBridge bool, expectedBridgeURL string) error {
 	client, err := connectRemoteClient(remote, timeout, certOverride, keyOverride, jwtKeyOverride, serverNameOverride)
 	if err != nil {
 		return err
@@ -239,6 +240,7 @@ func runRemoteSessionNoTTY(dir, providerName, project, projectAlias string, time
 		ReuseExisting:        reuse,
 		RequireBridgeControl: requireBridge,
 		ProjectAlias:         projectAlias,
+		ExpectedBridgeUrl:    expectedBridgeURL,
 	})
 	if err != nil {
 		return formatStartSessionError(err)

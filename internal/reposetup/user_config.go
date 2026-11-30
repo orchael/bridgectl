@@ -126,6 +126,9 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		if projectAlias != "" {
+			return nil, fmt.Errorf("user project alias %q is not configured on the execution host", projectAlias)
+		}
 		return cfg, nil
 	}
 	if err != nil {
@@ -160,6 +163,7 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 		selectedProject, bestProject = entry.fileConfig, 0
 	}
 	if bestProject < 0 {
+		matchedPath := false
 		for _, name := range names {
 			entry := user.Projects[name]
 			if entry.Path == "" {
@@ -173,22 +177,53 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 				continue
 			}
 			root = canonicalSetupPath(root)
-			if pathApplies(root, repoPath) && len(root) > bestProject {
-				selectedProject = entry.fileConfig
-				bestProject = len(root)
+			if pathApplies(root, repoPath) {
+				matchedPath = true
+				identity := entry.ID
+				if identity == "" {
+					identity = name
+				}
+				if projectID != "" && identity != projectID {
+					continue
+				}
+				if len(root) == bestProject {
+					return nil, fmt.Errorf("multiple user projects match directory %q and identity %q", repoPath, projectID)
+				}
+				if len(root) > bestProject {
+					selectedProject = entry.fileConfig
+					bestProject = len(root)
+				}
 			}
+		}
+		if matchedPath && bestProject < 0 && projectID != "" {
+			return nil, fmt.Errorf("no user project matches directory %q and identity %q", repoPath, projectID)
 		}
 	}
 	if bestProject >= 0 {
 		cfg.apply(selectedProject)
 	} else if len(names) > 0 {
 		if origin := originForSetup(repoPath); origin != "" {
+			matchedRemote := false
 			for _, name := range names {
 				entry := user.Projects[name]
 				if entry.Remote != "" && normalizedSetupRemote(entry.Remote) == origin {
+					matchedRemote = true
+					identity := entry.ID
+					if identity == "" {
+						identity = name
+					}
+					if projectID != "" && identity != projectID {
+						continue
+					}
+					if bestProject >= 0 {
+						return nil, fmt.Errorf("multiple user projects match remote %q and identity %q", origin, projectID)
+					}
 					cfg.apply(entry.fileConfig)
-					break
+					bestProject = 0
 				}
+			}
+			if matchedRemote && bestProject < 0 && projectID != "" {
+				return nil, fmt.Errorf("no user project matches remote %q and identity %q", origin, projectID)
 			}
 		}
 	}

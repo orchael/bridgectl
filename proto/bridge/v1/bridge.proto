@@ -108,6 +108,8 @@ message StartSessionRequest {
   bool require_bridge_control = 9;
   // Optional named-project selector; the execution host validates its identity.
   string project_alias = 10;
+  // Bridge origin required by the client launch configuration, if set.
+  string expected_bridge_url = 11;
 }
 
 message StartSessionResponse {

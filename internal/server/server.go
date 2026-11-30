@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
@@ -167,8 +169,12 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "bridge policy on execution host: %v; agent not started", err)
 	}
+	hostBridgeURL, err := s.supervisor.BridgeURL(sessionCfg)
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge policy on execution host: %v; agent not started", err)
+	}
 	if req.RequireBridgeControl || hostRequiresBridge {
-		if err := s.requireBridgeControl(); err != nil {
+		if err := s.requireBridgeControl(req.ExpectedBridgeUrl, hostBridgeURL); err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge control on execution host: %v; agent not started", err)
 		}
 	}
@@ -195,7 +201,7 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 	}, nil
 }
 
-func (s *BridgeServer) requireBridgeControl() error {
+func (s *BridgeServer) requireBridgeControl(expectedURLs ...string) error {
 	if s.diagnoseStateDir == "" {
 		return errors.New("control state is unavailable; run bridgectl login on the execution host")
 	}
@@ -210,11 +216,33 @@ func (s *BridgeServer) requireBridgeControl() error {
 	var enrollment struct {
 		InstallationID  string `json:"installation_id"`
 		ControlEndpoint string `json:"control_endpoint"`
+		BridgeURL       string `json:"bridge_url"`
 	}
 	if json.Unmarshal(data, &enrollment) != nil || enrollment.InstallationID == "" || enrollment.ControlEndpoint == "" || enrollment.InstallationID != state.InstallationID {
 		return errors.New("control enrollment does not match the active connection; run bridgectl login --force on the execution host")
 	}
+	for _, expected := range expectedURLs {
+		if expected == "" {
+			continue
+		}
+		want, err := bridgeOrigin(expected)
+		if err != nil {
+			return fmt.Errorf("invalid required Bridge origin %q: %w", expected, err)
+		}
+		got, err := bridgeOrigin(enrollment.BridgeURL)
+		if err != nil || got != want {
+			return fmt.Errorf("enrolled with %q, but launch requires %q; run bridgectl login --force on the execution host", enrollment.BridgeURL, expected)
+		}
+	}
 	return nil
+}
+
+func bridgeOrigin(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", errors.New("bridge URL must be an HTTPS origin")
+	}
+	return "https://" + strings.ToLower(u.Host), nil
 }
 
 func (s *BridgeServer) StopSession(ctx context.Context, req *bridgev1.StopSessionRequest) (*bridgev1.StopSessionResponse, error) {

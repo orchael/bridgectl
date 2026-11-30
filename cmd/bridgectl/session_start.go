@@ -111,9 +111,9 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 	if remote != "" {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Launch: checking Bridge on remote execution host")
 		if noTTY {
-			return runRemoteSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, true, launch.BridgeRequired)
+			return runRemoteSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, true, launch.BridgeRequired, launch.BridgeURL)
 		}
-		return runRemoteSession(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, true, launch.BridgeRequired)
+		return runRemoteSession(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, true, launch.BridgeRequired, launch.BridgeURL)
 	}
 	_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Launch: checking Bridge enrollment")
 	if err := preflightBridge(cmd, launch, noTTY); err != nil {

@@ -54,6 +54,37 @@ func TestUserSetupRejectsDuplicateCanonicalDirectories(t *testing.T) {
 	}
 }
 
+func TestUserSetupProjectIdentitySelectsSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadUserSetupConfigFor(repo, "beta-id", "beta"); err == nil {
+		t.Fatal("missing execution-host alias was accepted")
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "projects:\n  alpha:\n    path: " + repo + "\n    id: alpha-id\n    env: {PROJECT_SECRET: alpha}\n  beta:\n    path: " + repo + "\n    id: beta-id\n    env: {PROJECT_SECRET: beta}\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadUserSetupConfigFor(repo, "beta-id", "")
+	if err != nil || cfg.Env["PROJECT_SECRET"] != "beta" {
+		t.Fatalf("legacy project identity: %+v, %v", cfg, err)
+	}
+	if _, err := loadUserSetupConfigFor(repo, "other-id", ""); err == nil {
+		t.Fatal("mismatched project identity was accepted")
+	}
+	if _, err := loadUserSetupConfigFor(repo, "beta-id", "alpha"); err == nil {
+		t.Fatal("wrong explicit alias was accepted")
+	}
+}
+
 func TestPrepareUserConfigWithoutRepoFileAndRepoOverride(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
