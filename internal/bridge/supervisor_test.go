@@ -85,6 +85,44 @@ func (failingSecretRunner) SecretWrapper(string) ([]string, error) {
 	return []string{"nonexistent-env-secrets-for-test", "--"}, nil
 }
 
+type workingWrapperRunner struct{ path string }
+
+func (r workingWrapperRunner) Prepare(_ context.Context, _ string, env []string) ([]string, error) {
+	return env, nil
+}
+func (r workingWrapperRunner) SecretWrapper(string) ([]string, error) {
+	return []string{r.path, "--"}, nil
+}
+
+type missingBinaryProvider struct {
+	testProvider
+	path string
+}
+
+func (p *missingBinaryProvider) BuildCommand(ctx context.Context, cfg SessionConfig) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(ctx, p.path)
+	cmd.Dir, cmd.Env = cfg.RepoPath, cfg.Env
+	return cmd, nil
+}
+
+func TestSecretWrappedLaunchRejectsMissingProviderExecutable(t *testing.T) {
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "wrapper")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	if err := registry.Register(&missingBinaryProvider{testProvider: testProvider{id: "missing"}, path: filepath.Join(dir, "deleted-agent")}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(workingWrapperRunner{path: wrapper}))
+	defer sup.Close()
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "project", SessionID: "missing-agent", RepoPath: dir, Options: map[string]string{"provider": "missing"}})
+	if !errors.Is(err, ErrProviderUnavailable) {
+		t.Fatalf("missing agent accepted with working wrapper: %v", err)
+	}
+}
+
 type envHealthProvider struct {
 	testProvider
 	requiredKey string

@@ -20,6 +20,9 @@ func TestBridgeURLPrecedenceAndHTTPS(t *testing.T) {
 	if got, _ := bridgeURL("https://flag.example"); got != "https://flag.example" {
 		t.Fatalf("flag precedence: %q", got)
 	}
+	if got, err := bridgeURL("https://FLAG.example:443"); err != nil || got != "https://flag.example" {
+		t.Fatalf("default HTTPS port: %q, %v", got, err)
+	}
 	if got, _ := bridgeURL(""); got != "https://env.example" {
 		t.Fatalf("env precedence: %q", got)
 	}

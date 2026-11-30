@@ -94,6 +94,53 @@ func TestSupervisorStartSerializesSiblingDirectories(t *testing.T) {
 	}
 }
 
+func TestCancelledSetupWaiterReturnsBeforeRepositoryLockRelease(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if err := os.Mkdir(filepath.Join(repo, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSetup(t, repo, "version: 1\nsetup:\n  - touch ../started\n  - sleep 0.5\n")
+	c := NewCoordinator(Options{Enabled: true})
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := c.Prepare(context.Background(), filepath.Join(repo, "a"), []string{"PATH=" + os.Getenv("PATH")})
+		firstDone <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(repo, "started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first setup did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := c.Prepare(ctx, filepath.Join(repo, "b"), []string{"PATH=" + os.Getenv("PATH"), "SECOND=1"})
+		secondDone <- err
+	}()
+	cancel()
+	select {
+	case err := <-secondDone:
+		if !errors.Is(err, ErrSetupFailed) {
+			t.Fatalf("cancelled waiter: %v", err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("cancelled waiter remained blocked")
+	}
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDisabledSetupKeepsBridgePolicy(t *testing.T) {
 	repo := t.TempDir()
 	writeSetup(t, repo, "version: 1\nsetup: [exit 1]\nenv: {FROM_SETUP: yes}\nbridge: {required: true, url: 'https://bridge.example'}\n")

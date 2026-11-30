@@ -666,6 +666,10 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		return nil, err
 	}
 	if len(secretWrapper) > 0 {
+		if err := validateProviderExecutable(cmd.Path); err != nil {
+			cancel()
+			return nil, err
+		}
 		args := append(append([]string(nil), secretWrapper[1:]...), cmd.Path)
 		args = append(args, cmd.Args[1:]...)
 		wrapped := exec.CommandContext(sessionCtx, secretWrapper[0], args...)
@@ -817,6 +821,17 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	info := ms.snapshotInfo()
 	s.persistSession(info)
 	return &info, nil
+}
+
+func validateProviderExecutable(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("%w: provider executable %q: %v", ErrProviderUnavailable, path, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return fmt.Errorf("%w: provider executable %q is not executable", ErrProviderUnavailable, path)
+	}
+	return nil
 }
 
 func (s *Supervisor) setupFingerprint(cfg SessionConfig) (string, error) {

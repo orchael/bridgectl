@@ -41,7 +41,7 @@ type Options struct {
 type Coordinator struct {
 	opts      Options
 	group     singleflight.Group
-	repoLocks sync.Map // canonical repo path -> *sync.Mutex
+	repoLocks sync.Map // canonical repo path -> chan struct{} (capacity one)
 }
 
 type projectSnapshot struct {
@@ -74,9 +74,17 @@ func (s *projectSnapshot) Prepare(ctx context.Context, baseEnv []string) ([]stri
 	}
 	envHash := sha256.Sum256([]byte(strings.Join(baseEnv, "\x00")))
 	key := s.repoPath + "\x00" + s.fingerprint + "\x00" + fmt.Sprintf("%x", envHash)
-	value, err, _ := s.coordinator.group.Do(key, func() (any, error) {
+	result := s.coordinator.group.DoChan(key, func() (any, error) {
 		return s.coordinator.prepareConfigured(ctx, s.repoPath, s.repoRoot, s.configPath, s.config, baseEnv)
 	})
+	var value any
+	var err error
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: setup cancelled: %v", ErrSetupFailed, ctx.Err())
+	case outcome := <-result:
+		value, err = outcome.Val, outcome.Err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -205,22 +213,28 @@ func (c *Coordinator) PrepareProject(ctx context.Context, repoPath, projectID, p
 }
 
 func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, repoRoot, configPath string, cfg *fileConfig, baseEnv []string) ([]string, error) {
-	lock, _ := c.repoLocks.LoadOrStore(repoRoot, &sync.Mutex{})
-	lock.(*sync.Mutex).Lock()
-	defer lock.(*sync.Mutex).Unlock()
-	if len(cfg.Setup) == 0 && len(cfg.Env) == 0 {
-		return append([]string(nil), baseEnv...), nil
-	}
 	timeout, err := effectiveTimeout(cfg.Timeout, c.opts.DefaultTimeout, c.opts.MaxTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSetupFailed, err)
 	}
+	setupCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	lock, _ := c.repoLocks.LoadOrStore(repoRoot, make(chan struct{}, 1))
+	select {
+	case lock.(chan struct{}) <- struct{}{}:
+		defer func() { <-lock.(chan struct{}) }()
+	case <-setupCtx.Done():
+		return nil, fmt.Errorf("%w: setup cancelled while waiting for repository: %v", ErrSetupFailed, setupCtx.Err())
+	}
+	if err := setupCtx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: setup cancelled: %v", ErrSetupFailed, err)
+	}
+	if len(cfg.Setup) == 0 && len(cfg.Env) == 0 {
+		return append([]string(nil), baseEnv...), nil
+	}
 	env := mergeEnv(baseEnv, cfg.Env)
 
 	c.opts.Logger.Info("repo setup starting", "repo_path", repoPath, "config_path", configPath, "timeout", timeout.String(), "shell", cfg.Shell)
-	setupCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	cmd := exec.CommandContext(setupCtx, cfg.Shell, "-lc", setupScript(cfg.Setup))
 	cmd.Dir = repoPath
 	cmd.Env = env

@@ -37,6 +37,15 @@ func TestStartSessionRejectsOptionalMismatchedBridgeOrigin(t *testing.T) {
 	}
 }
 
+func TestCompareBridgeOriginsAcceptsDefaultHTTPSPort(t *testing.T) {
+	if err := compareBridgeOrigins("https://BRIDGE.example:443", "https://bridge.example/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := compareBridgeOrigins("https://bridge.example:8443", "https://bridge.example"); err == nil {
+		t.Fatal("accepted different ports")
+	}
+}
+
 func TestStartSessionEnforcesHostBridgePolicyWithSetupDisabled(t *testing.T) {
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nbridge:\n  required: true\n  url: https://bridge.example\n"), 0o600); err != nil {
