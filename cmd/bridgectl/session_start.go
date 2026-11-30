@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/orchael/bridgectl/internal/bridgecontrol"
+	"github.com/orchael/bridgectl/internal/localserver"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -128,7 +131,7 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 }
 
 func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) error {
-	enrollment, _, err := readEnrollment()
+	enrollment, err := readEnrollmentMetadata()
 	if launch.BridgeURL != "" {
 		origin, urlErr := bridgeURL(launch.BridgeURL)
 		if urlErr != nil {
@@ -158,6 +161,8 @@ func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) erro
 		}
 	} else if !launch.BridgeRequired {
 		return nil
+	} else if bridgeControlReady(enrollment) {
+		return nil
 	}
 	oldOut := cmd.OutOrStdout()
 	cmd.SetOut(cmd.ErrOrStderr())
@@ -179,7 +184,7 @@ func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) erro
 		return fmt.Errorf("bridge preflight failed: %w; run bridgectl login --force if credentials expired; agent not started", loginErr)
 	}
 	if launch.BridgeRequired {
-		current, _, err := readEnrollment()
+		current, err := readEnrollmentMetadata()
 		if err != nil {
 			return fmt.Errorf("bridge preflight failed: %w; agent not started", err)
 		}
@@ -189,6 +194,19 @@ func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) erro
 		}
 	}
 	return nil
+}
+
+func bridgeControlReady(enrollment *bridgeEnrollment) bool {
+	if enrollment == nil {
+		return false
+	}
+	credential, err := readControlCredential()
+	if err != nil || !controlProvisioned(enrollment, credential) {
+		return false
+	}
+	statusPath := filepath.Join(localserver.StateDir(), bridgecontrol.StatusFileName)
+	state, err := bridgecontrol.ReadStatus(statusPath)
+	return err == nil && state.State == bridgecontrol.StateConnected && state.InstallationID == enrollment.InstallationID && time.Since(state.UpdatedAt) < bridgecontrol.StatusStaleAfter
 }
 
 func chooseBridgeAction(cmd *cobra.Command, required bool) (string, error) {

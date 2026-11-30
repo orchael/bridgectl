@@ -28,6 +28,35 @@ func TestPrepareNoConfigReturnsBaseEnv(t *testing.T) {
 	}
 }
 
+func TestProjectSnapshotKeepsLaunchConfigurationAfterEdit(t *testing.T) {
+	repo := t.TempDir()
+	path := filepath.Join(repo, ".bridgectl.yaml")
+	first := "version: 1\nenv:\n  SNAPSHOT_VALUE: first\nsecrets:\n  aws:\n    names: [first/secret]\n"
+	second := "version: 1\nenv:\n  SNAPSHOT_VALUE: second\nsecrets:\n  aws:\n    names: [second/secret]\n"
+	if err := os.WriteFile(path, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	snapshot, err := c.SnapshotProject(repo, "project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := snapshot.Prepare(context.Background(), []string{"PATH=" + os.Getenv("PATH")})
+	if err != nil || envValue(env, "SNAPSHOT_VALUE") != "first" {
+		t.Fatalf("snapshot environment = %q, %v", envValue(env, "SNAPSHOT_VALUE"), err)
+	}
+	if got := strings.Join(snapshot.SecretWrapper(), " "); !strings.Contains(got, "first/secret") || strings.Contains(got, "second/secret") {
+		t.Fatalf("snapshot wrapper = %q", got)
+	}
+	later, err := c.SnapshotProject(repo, "project", "")
+	if err != nil || later.Fingerprint() == snapshot.Fingerprint() {
+		t.Fatalf("config edit did not change fingerprint: %v", err)
+	}
+}
+
 func TestUserSetupRejectsDuplicateCanonicalDirectories(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -77,8 +106,9 @@ func TestUserSetupProjectIdentitySelectsSecrets(t *testing.T) {
 	if err != nil || cfg.Env["PROJECT_SECRET"] != "beta" {
 		t.Fatalf("legacy project identity: %+v, %v", cfg, err)
 	}
-	if _, err := loadUserSetupConfigFor(repo, "other-id", ""); err == nil {
-		t.Fatal("mismatched project identity was accepted")
+	other, err := loadUserSetupConfigFor(repo, "other-id", "")
+	if err != nil || other.Env["PROJECT_SECRET"] != "" {
+		t.Fatalf("unmapped project inherited named-project secrets: %+v, %v", other, err)
 	}
 	if _, err := loadUserSetupConfigFor(repo, "beta-id", "alpha"); err == nil {
 		t.Fatal("wrong explicit alias was accepted")

@@ -150,6 +150,35 @@ func TestStartOrReuseConcurrentMatchingLaunches(t *testing.T) {
 	}
 }
 
+func TestFindReusableSkipsRecoveredSession(t *testing.T) {
+	sup := newTestSupervisor(t)
+	repo := t.TempDir()
+	sup.sessions["recovered"] = &managedSession{
+		info: SessionInfo{SessionID: "recovered", ProjectID: "p", Provider: "fake", State: SessionStateRunning, RepoPath: repo, Recovered: true},
+		buf:  NewByteBuffer(1024), recovered: true,
+	}
+	defer delete(sup.sessions, "recovered")
+	info, err := sup.findReusable(SessionConfig{ProjectID: "p", RepoPath: repo, Options: map[string]string{"provider": "fake"}})
+	if err != nil || info != nil {
+		t.Fatalf("recovered session reused: %+v, %v", info, err)
+	}
+}
+
+func TestResolveSecretWrapperUsesPreparedPath(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "env-secrets")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper, err := ResolveSecretWrapper([]string{"env-secrets", "aws", "--"}, []string{"PATH=" + dir}, dir)
+	if err != nil || len(wrapper) != 3 || wrapper[0] != bin {
+		t.Fatalf("prepared PATH wrapper = %v, %v", wrapper, err)
+	}
+	if _, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=/nonexistent"}, dir); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("missing wrapper error = %v", err)
+	}
+}
+
 func TestStartOrReuseRejectsChangedSetup(t *testing.T) {
 	registry := NewRegistry()
 	if err := registry.Register(&testProvider{id: "fake"}); err != nil {

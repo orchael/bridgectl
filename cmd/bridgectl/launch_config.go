@@ -106,7 +106,7 @@ func isolatedGitEnv() []string {
 	return env
 }
 
-func projectForDirectory(cfg *userLaunchConfig, dir string) (string, projectEntry, bool, error) {
+func projectForDirectory(cfg *userLaunchConfig, dir, wantedID string) (string, projectEntry, bool, error) {
 	var selected projectEntry
 	var selectedName string
 	best := -1
@@ -117,6 +117,13 @@ func projectForDirectory(cfg *userLaunchConfig, dir string) (string, projectEntr
 	sort.Strings(names)
 	for _, name := range names {
 		entry := cfg.Projects[name]
+		identity := entry.ID
+		if identity == "" {
+			identity = name
+		}
+		if wantedID != "" && identity != wantedID {
+			continue
+		}
 		if entry.Path == "" {
 			continue
 		}
@@ -134,6 +141,8 @@ func projectForDirectory(cfg *userLaunchConfig, dir string) (string, projectEntr
 		}
 		if len(path) > best {
 			selected, selectedName, best = entry, name, len(path)
+		} else if len(path) == best {
+			return "", selected, false, fmt.Errorf("multiple projects match directory %q and identity %q", dir, wantedID)
 		}
 	}
 	if best >= 0 {
@@ -148,9 +157,22 @@ func projectForDirectory(cfg *userLaunchConfig, dir string) (string, projectEntr
 	}
 	for _, name := range names {
 		entry := cfg.Projects[name]
-		if normalizedRemote(entry.Remote) == origin && entry.Remote != "" {
-			return name, entry, true, nil
+		identity := entry.ID
+		if identity == "" {
+			identity = name
 		}
+		if wantedID != "" && identity != wantedID {
+			continue
+		}
+		if normalizedRemote(entry.Remote) == origin && entry.Remote != "" {
+			if selectedName != "" {
+				return "", selected, false, fmt.Errorf("multiple projects match remote %q and identity %q", origin, wantedID)
+			}
+			selectedName, selected = name, entry
+		}
+	}
+	if selectedName != "" {
+		return selectedName, selected, true, nil
 	}
 	return "", selected, false, nil
 }
@@ -346,12 +368,30 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 		return resolvedLaunch{}, fmt.Errorf("%q is not a directory", absDir)
 	}
 	lookupDir := canonicalLaunchPath(absDir)
+	perDir, err := directorySettings(user, lookupDir)
+	if err != nil {
+		return resolvedLaunch{}, err
+	}
+	repo, err := loadLaunchConfig(lookupDir)
+	if err != nil {
+		return resolvedLaunch{}, err
+	}
+	wantedID := ""
+	if projectGiven && !aliasFound {
+		wantedID = projectFlag
+	}
+	if wantedID == "" && repo != nil && repo.Project.ID != "" {
+		wantedID = repo.Project.ID
+	}
+	if wantedID == "" && perDir.Project.ID != "" {
+		wantedID = perDir.Project.ID
+	}
 	settings := user.Defaults
 	projectConfig := alias
 	var projectName string
 	if !aliasFound {
 		var matched bool
-		projectName, projectConfig, matched, err = projectForDirectory(user, lookupDir)
+		projectName, projectConfig, matched, err = projectForDirectory(user, lookupDir, wantedID)
 		if err != nil {
 			return resolvedLaunch{}, err
 		}
@@ -366,15 +406,7 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 	if projectConfig.Provider != "" {
 		settings.Agent.Provider = projectConfig.Provider
 	}
-	perDir, err := directorySettings(user, lookupDir)
-	if err != nil {
-		return resolvedLaunch{}, err
-	}
 	settings.apply(perDir)
-	repo, err := loadLaunchConfig(lookupDir)
-	if err != nil {
-		return resolvedLaunch{}, err
-	}
 	if repo != nil {
 		settings.apply(repo.launchSettings)
 	}

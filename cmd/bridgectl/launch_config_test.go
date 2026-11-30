@@ -1,15 +1,58 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/orchael/bridgectl/internal/bridgecontrol"
+	"github.com/orchael/bridgectl/internal/reposetup"
 	"github.com/spf13/cobra"
 )
+
+func TestProjectIdentityOverridesKeepProviderAndSecretsAligned(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "projects:\n  alpha:\n    path: " + repo + "\n    id: alpha-id\n    provider: claude\n    env: {PROJECT_SECRET: alpha}\n  beta:\n    path: " + repo + "\n    id: beta-id\n    provider: codex\n    env: {PROJECT_SECRET: beta}\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := resolveLaunch(repo, "beta-id", "claude", true, true, false, false)
+	if err != nil || launch.Provider != "codex" || launch.Project != "beta-id" || launch.ProjectAlias != "beta" {
+		t.Fatalf("legacy ID launch = %+v, %v", launch, err)
+	}
+	coordinator := reposetup.NewCoordinator(reposetup.Options{Enabled: true})
+	env, err := coordinator.PrepareProject(context.Background(), repo, launch.Project, launch.ProjectAlias, []string{"PATH=" + os.Getenv("PATH")})
+	if err != nil || !strings.Contains(strings.Join(env, "\n"), "PROJECT_SECRET=beta") {
+		t.Fatalf("legacy ID setup = %v, %v", env, err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nproject:\n  id: custom-id\nagent:\n  provider: gemini\nenv:\n  OVERRIDE: repo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launch, err = resolveLaunch(repo, "local", "claude", true, false, false, false)
+	if err != nil || launch.Project != "custom-id" || launch.Provider != "gemini" || launch.ProjectAlias != "" {
+		t.Fatalf("repository override launch = %+v, %v", launch, err)
+	}
+	env, err = coordinator.PrepareProject(context.Background(), repo, launch.Project, launch.ProjectAlias, []string{"PATH=" + os.Getenv("PATH")})
+	joined := strings.Join(env, "\n")
+	if err != nil || !strings.Contains(joined, "OVERRIDE=repo") || strings.Contains(joined, "PROJECT_SECRET=") {
+		t.Fatalf("repository override setup = %v, %v", env, err)
+	}
+}
 
 func TestInitCreatesOptionalConfigWithoutOverwrite(t *testing.T) {
 	repo := t.TempDir()
@@ -173,6 +216,40 @@ func TestBridgeChoiceAndNoninteractiveFailure(t *testing.T) {
 	}
 	if err := preflightBridge(cmd, resolvedLaunch{BridgeRequired: true}, true); err == nil || !strings.Contains(err.Error(), "agent not started") {
 		t.Fatalf("noninteractive missing enrollment = %v", err)
+	}
+}
+
+func TestPreflightOptionalBridgeIgnoresMalformedTelemetryCredential(t *testing.T) {
+	t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
+	metadataPath, secretPath := bridgeStatePaths()
+	if err := atomicJSON(metadataPath, bridgeEnrollment{BridgeURL: "https://bridge.example", InstallationID: "machine"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretPath, []byte(`{"collector_credential":"broken"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	if err := preflightBridge(cmd, resolvedLaunch{BridgeURL: "https://bridge.example"}, true); err != nil {
+		t.Fatalf("optional Bridge preflight: %v", err)
+	}
+}
+
+func TestPreflightRequiredBridgeIgnoresMalformedTelemetryWhenControlConnected(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	metadataPath, secretPath := bridgeStatePaths()
+	if err := atomicJSON(metadataPath, bridgeEnrollment{BridgeURL: "https://bridge.example", InstallationID: "machine", SchemaVersion: 2, ControlEndpoint: "wss://bridge.example/control"}); err != nil {
+		t.Fatal(err)
+	}
+	secret := `{"collector_credential":"broken","control_credential":"` + validControlCredential + `"}`
+	if err := os.WriteFile(secretPath, []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridgecontrol.WriteStatus(filepath.Join(stateDir, bridgecontrol.StatusFileName), bridgecontrol.Status{State: bridgecontrol.StateConnected, InstallationID: "machine", UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := preflightBridge(&cobra.Command{}, resolvedLaunch{BridgeRequired: true, BridgeURL: "https://bridge.example"}, true); err != nil {
+		t.Fatalf("healthy control blocked by telemetry credential: %v", err)
 	}
 }
 

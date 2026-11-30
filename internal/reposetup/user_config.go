@@ -163,7 +163,6 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 		selectedProject, bestProject = entry.fileConfig, 0
 	}
 	if bestProject < 0 {
-		matchedPath := false
 		for _, name := range names {
 			entry := user.Projects[name]
 			if entry.Path == "" {
@@ -178,7 +177,6 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 			}
 			root = canonicalSetupPath(root)
 			if pathApplies(root, repoPath) {
-				matchedPath = true
 				identity := entry.ID
 				if identity == "" {
 					identity = name
@@ -195,19 +193,14 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 				}
 			}
 		}
-		if matchedPath && bestProject < 0 && projectID != "" {
-			return nil, fmt.Errorf("no user project matches directory %q and identity %q", repoPath, projectID)
-		}
 	}
 	if bestProject >= 0 {
 		cfg.apply(selectedProject)
 	} else if len(names) > 0 {
 		if origin := originForSetup(repoPath); origin != "" {
-			matchedRemote := false
 			for _, name := range names {
 				entry := user.Projects[name]
 				if entry.Remote != "" && normalizedSetupRemote(entry.Remote) == origin {
-					matchedRemote = true
 					identity := entry.ID
 					if identity == "" {
 						identity = name
@@ -221,9 +214,6 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 					cfg.apply(entry.fileConfig)
 					bestProject = 0
 				}
-			}
-			if matchedRemote && bestProject < 0 && projectID != "" {
-				return nil, fmt.Errorf("no user project matches remote %q and identity %q", origin, projectID)
 			}
 		}
 	}

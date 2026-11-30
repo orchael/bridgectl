@@ -471,7 +471,7 @@ func authorizeRequestBody(organization, name string) map[string]string {
 func runBridgeLogin(cmd *cobra.Command, bridge, organization, name string, force, noBrowser bool) error {
 	ctx, cancel := signalContext(cmd.Context())
 	defer cancel()
-	if _, _, err := readEnrollment(); err == nil && !force {
+	if _, err := readEnrollmentMetadata(); err == nil && !force {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Already logged into Bridge.")
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Use --force to re-enroll.")
 		return activateBridgeEnrollment(ctx, cmd)

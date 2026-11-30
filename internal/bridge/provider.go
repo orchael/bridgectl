@@ -2,11 +2,63 @@ package bridge
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
+
+// ResolveSecretWrapper finds the wrapper using the environment produced by
+// setup, since exec.Command resolves its executable before cmd.Env is applied.
+func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, error) {
+	if len(wrapper) == 0 {
+		return nil, nil
+	}
+	name := wrapper[0]
+	pathValue := ""
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
+			pathValue = value
+		}
+	}
+	paths := []string{name}
+	if !filepath.IsAbs(name) && !strings.ContainsRune(name, os.PathSeparator) {
+		paths = nil
+		for _, root := range filepath.SplitList(pathValue) {
+			if root == "" {
+				root = workDir
+			}
+			if !filepath.IsAbs(root) {
+				root = filepath.Join(workDir, root)
+			}
+			paths = append(paths, filepath.Join(root, name))
+		}
+	} else if !filepath.IsAbs(name) {
+		paths[0] = filepath.Join(workDir, name)
+	}
+	for _, path := range paths {
+		candidates := []string{path}
+		if runtime.GOOS == "windows" && filepath.Ext(path) == "" {
+			candidates = append(candidates, path+".exe")
+		}
+		for _, candidate := range candidates {
+			info, err := os.Stat(candidate)
+			if err != nil || info.IsDir() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+				continue
+			}
+			resolved, err := filepath.Abs(candidate)
+			if err != nil {
+				return nil, err
+			}
+			return append([]string{resolved}, wrapper[1:]...), nil
+		}
+	}
+	return nil, fmt.Errorf("%w: %s is not executable on the prepared PATH", exec.ErrNotFound, name)
+}
 
 // SecretProcessEnv gives env-secrets the execution host's AWS identity when
 // that identity is provided through environment variables. The fetched secret
@@ -88,6 +140,20 @@ type RepoProjectSetup interface {
 	SecretWrapperProject(repoPath, projectID, projectAlias string) ([]string, error)
 }
 
+// RepoSetupSnapshot keeps one validated configuration for policy, setup,
+// secret wrapping and reuse identity throughout a single launch.
+type RepoSetupSnapshot interface {
+	Fingerprint() string
+	Prepare(ctx context.Context, baseEnv []string) ([]string, error)
+	SecretWrapper() []string
+	BridgeRequired() bool
+	BridgeURL() string
+}
+
+type RepoProjectSnapshotter interface {
+	SnapshotProject(repoPath, projectID, projectAlias string) (RepoSetupSnapshot, error)
+}
+
 // SessionConfig holds configuration for starting a new provider session.
 type SessionConfig struct {
 	ProjectID        string
@@ -97,6 +163,7 @@ type SessionConfig struct {
 	Options          map[string]string
 	Env              []string
 	SetupFingerprint string
+	SetupSnapshot    RepoSetupSnapshot // transient; never stored with session metadata
 	SecretWrapped    bool
 	SecretWrapper    []string // transient execution-host arguments; never secret values
 	// Fallbacks is an ordered list of provider IDs to try if the primary

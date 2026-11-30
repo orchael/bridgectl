@@ -17,6 +17,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 	"gopkg.in/yaml.v3"
+
+	"github.com/orchael/bridgectl/internal/bridge"
 )
 
 const envMarker = "__BRIDGECTL_ENV__"
@@ -38,6 +40,48 @@ type Options struct {
 type Coordinator struct {
 	opts  Options
 	group singleflight.Group
+}
+
+type projectSnapshot struct {
+	coordinator                       *Coordinator
+	config                            *fileConfig
+	repoPath, configPath, fingerprint string
+}
+
+func (s *projectSnapshot) Fingerprint() string { return s.fingerprint }
+func (s *projectSnapshot) BridgeRequired() bool {
+	return s.config.Bridge.Required != nil && *s.config.Bridge.Required
+}
+func (s *projectSnapshot) BridgeURL() string       { return s.config.Bridge.URL }
+func (s *projectSnapshot) SecretWrapper() []string { return secretWrapperForConfig(s.config) }
+func (s *projectSnapshot) Prepare(ctx context.Context, baseEnv []string) ([]string, error) {
+	if baseEnv == nil {
+		if s.coordinator.opts.BaseEnv != nil {
+			baseEnv = s.coordinator.opts.BaseEnv()
+		} else {
+			baseEnv = os.Environ()
+		}
+	}
+	return s.coordinator.prepareConfigured(ctx, s.repoPath, s.configPath, s.config, baseEnv)
+}
+
+func (c *Coordinator) SnapshotProject(repoPath, projectID, projectAlias string) (bridge.RepoSetupSnapshot, error) {
+	if c == nil || !c.opts.Enabled {
+		return nil, nil
+	}
+	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &projectSnapshot{coordinator: c, config: cfg, repoPath: cleanRepo, configPath: configPath, fingerprint: fmt.Sprintf("%x", sha256.Sum256(data))}, nil
 }
 
 type fileConfig struct {
@@ -154,6 +198,10 @@ func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath, pro
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSetupFailed, err)
 	}
+	return c.prepareConfigured(ctx, repoPath, configPath, cfg, baseEnv)
+}
+
+func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, configPath string, cfg *fileConfig, baseEnv []string) ([]string, error) {
 	if len(cfg.Setup) == 0 && len(cfg.Env) == 0 {
 		return append([]string(nil), baseEnv...), nil
 	}
@@ -269,8 +317,12 @@ func (c *Coordinator) SecretWrapperProject(repoPath, projectID, projectAlias str
 	if err != nil {
 		return nil, err
 	}
+	return secretWrapperForConfig(cfg), nil
+}
+
+func secretWrapperForConfig(cfg *fileConfig) []string {
 	if cfg.Secrets == nil || cfg.Secrets.AWS == nil {
-		return nil, nil
+		return nil
 	}
 	aws := cfg.Secrets.AWS
 	args := []string{"env-secrets", "aws"}
@@ -283,7 +335,7 @@ func (c *Coordinator) SecretWrapperProject(repoPath, projectID, projectAlias str
 	if aws.Profile != "" {
 		args = append(args, "--profile", aws.Profile)
 	}
-	return append(args, "--no-shell", "--"), nil
+	return append(args, "--no-shell", "--")
 }
 
 func (c *Coordinator) BridgeRequiredProject(repoPath, projectID, projectAlias string) (bool, error) {

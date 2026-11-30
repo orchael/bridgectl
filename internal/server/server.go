@@ -165,6 +165,9 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		InitialCols:  req.InitialCols,
 		InitialRows:  req.InitialRows,
 	}
+	if err := s.supervisor.SnapshotSetup(&sessionCfg); err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "launch configuration on execution host: %v; agent not started", err)
+	}
 	hostRequiresBridge, err := s.supervisor.BridgeRequired(sessionCfg)
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "bridge policy on execution host: %v; agent not started", err)
@@ -173,8 +176,11 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "bridge policy on execution host: %v; agent not started", err)
 	}
+	if err := s.checkBridgeOrigins(req.ExpectedBridgeUrl, hostBridgeURL); err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge origin on execution host: %v; agent not started", err)
+	}
 	if req.RequireBridgeControl || hostRequiresBridge {
-		if err := s.requireBridgeControl(req.ExpectedBridgeUrl, hostBridgeURL); err != nil {
+		if err := s.requireBridgeControl(); err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge control on execution host: %v; agent not started", err)
 		}
 	}
@@ -221,6 +227,45 @@ func (s *BridgeServer) requireBridgeControl(expectedURLs ...string) error {
 	if json.Unmarshal(data, &enrollment) != nil || enrollment.InstallationID == "" || enrollment.ControlEndpoint == "" || enrollment.InstallationID != state.InstallationID {
 		return errors.New("control enrollment does not match the active connection; run bridgectl login --force on the execution host")
 	}
+	return compareBridgeOrigins(enrollment.BridgeURL, expectedURLs...)
+}
+
+// checkBridgeOrigins rejects an existing enrollment for a different Bridge
+// even when continuous control connectivity is optional for the launch.
+func (s *BridgeServer) checkBridgeOrigins(expectedURLs ...string) error {
+	anyExpected := false
+	for _, expected := range expectedURLs {
+		if expected == "" {
+			continue
+		}
+		anyExpected = true
+		if _, err := bridgeOrigin(expected); err != nil {
+			return fmt.Errorf("invalid required Bridge origin %q: %w", expected, err)
+		}
+	}
+	if !anyExpected {
+		return nil
+	}
+	if s.diagnoseStateDir == "" {
+		return errors.New("enrollment state is unavailable on the execution host")
+	}
+	data, err := os.ReadFile(filepath.Join(s.diagnoseStateDir, "bridge-enrollment.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read enrollment: %w", err)
+	}
+	var enrollment struct {
+		BridgeURL string `json:"bridge_url"`
+	}
+	if err := json.Unmarshal(data, &enrollment); err != nil {
+		return fmt.Errorf("parse enrollment: %w", err)
+	}
+	return compareBridgeOrigins(enrollment.BridgeURL, expectedURLs...)
+}
+
+func compareBridgeOrigins(enrolled string, expectedURLs ...string) error {
 	for _, expected := range expectedURLs {
 		if expected == "" {
 			continue
@@ -229,9 +274,9 @@ func (s *BridgeServer) requireBridgeControl(expectedURLs ...string) error {
 		if err != nil {
 			return fmt.Errorf("invalid required Bridge origin %q: %w", expected, err)
 		}
-		got, err := bridgeOrigin(enrollment.BridgeURL)
+		got, err := bridgeOrigin(enrolled)
 		if err != nil || got != want {
-			return fmt.Errorf("enrolled with %q, but launch requires %q; run bridgectl login --force on the execution host", enrollment.BridgeURL, expected)
+			return fmt.Errorf("enrolled with %q, but launch requires %q; run bridgectl login --force on the execution host", enrolled, expected)
 		}
 	}
 	return nil
