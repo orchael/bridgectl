@@ -73,9 +73,9 @@ stdout. Useful for scripting, piping input, and automated tests.`,
 				return fmt.Errorf("%q is not a directory", absDir)
 			}
 			if noTTY {
-				return runSessionNoTTY(absDir, providerName, project, "", timeout, false)
+				return runSessionNoTTY(absDir, providerName, project, "", timeout, false, false, "")
 			}
-			return runSession(absDir, providerName, project, "", timeout, false)
+			return runSession(absDir, providerName, project, "", timeout, false, false, "")
 		},
 	}
 
@@ -87,7 +87,7 @@ stdout. Useful for scripting, piping input, and automated tests.`,
 	return cmd
 }
 
-func runSession(dir, providerName, project, projectAlias string, timeout time.Duration, reuse bool) error {
+func runSession(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
 	// Validate terminal before starting a session to avoid orphaning a
 	// provider process when stdin is not interactive.
 	fd := int(os.Stdin.Fd())
@@ -121,14 +121,16 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 	defer cancel()
 
 	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:     project,
-		SessionId:     sessionID,
-		RepoPath:      dir,
-		Provider:      providerName,
-		InitialCols:   cols,
-		InitialRows:   rows,
-		ReuseExisting: reuse,
-		ProjectAlias:  projectAlias,
+		ProjectId:            project,
+		SessionId:            sessionID,
+		RepoPath:             dir,
+		Provider:             providerName,
+		InitialCols:          cols,
+		InitialRows:          rows,
+		ReuseExisting:        reuse,
+		ProjectAlias:         projectAlias,
+		RequireBridgeControl: requireBridge,
+		ExpectedBridgeUrl:    expectedBridgeURL,
 	})
 	if err != nil {
 		return formatStartSessionError(err)
@@ -338,7 +340,7 @@ func secureServerDiscoveryError() error {
 // runSessionNoTTY runs a session without a terminal, forwarding raw stdin to
 // the provider and writing output to stdout. Used for scripting, piping, and
 // automated tests (e.g. the echo provider in CI).
-func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout time.Duration, reuse bool) error {
+func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
 	if err := ensureServer(); err != nil {
 		return err
 	}
@@ -363,14 +365,16 @@ func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout ti
 	defer cancel()
 
 	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:     project,
-		SessionId:     sessionID,
-		RepoPath:      dir,
-		Provider:      providerName,
-		InitialCols:   80,
-		InitialRows:   24,
-		ReuseExisting: reuse,
-		ProjectAlias:  projectAlias,
+		ProjectId:            project,
+		SessionId:            sessionID,
+		RepoPath:             dir,
+		Provider:             providerName,
+		InitialCols:          80,
+		InitialRows:          24,
+		ReuseExisting:        reuse,
+		ProjectAlias:         projectAlias,
+		RequireBridgeControl: requireBridge,
+		ExpectedBridgeUrl:    expectedBridgeURL,
 	})
 	if err != nil {
 		return formatStartSessionError(err)

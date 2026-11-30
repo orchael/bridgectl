@@ -122,9 +122,9 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Launch: preparing %s session on execution host (project %s)\n", providerName, project)
 
 	if noTTY {
-		return runSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, true)
+		return runSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, true, launch.BridgeRequired, launch.BridgeURL)
 	}
-	return runSession(absDir, providerName, project, launch.ProjectAlias, timeout, true)
+	return runSession(absDir, providerName, project, launch.ProjectAlias, timeout, true, launch.BridgeRequired, launch.BridgeURL)
 }
 
 func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) error {
