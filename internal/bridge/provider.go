@@ -80,9 +80,18 @@ type RepoSecretWrapper interface {
 	SecretWrapper(repoPath string) ([]string, error)
 }
 
+// RepoProjectSetup lets a coordinator select project-specific user settings
+// when multiple named projects share a directory or Git remote.
+type RepoProjectSetup interface {
+	PrepareProject(ctx context.Context, repoPath, projectID, projectAlias string, baseEnv []string) ([]string, error)
+	FingerprintProject(repoPath, projectID, projectAlias string) (string, error)
+	SecretWrapperProject(repoPath, projectID, projectAlias string) ([]string, error)
+}
+
 // SessionConfig holds configuration for starting a new provider session.
 type SessionConfig struct {
 	ProjectID        string
+	ProjectAlias     string
 	SessionID        string
 	RepoPath         string
 	Options          map[string]string

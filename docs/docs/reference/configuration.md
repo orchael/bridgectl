@@ -57,7 +57,9 @@ repository file and refuses to overwrite one.
 
 Setup runs on the **agent execution host** before the provider starts. A
 local daemon reads that user's `projects.yaml`; a remote daemon reads its
-own user's file and repository file. Scripts run in order with a two-minute
+own user's file and repository file. A named project selected from a remote
+client must exist with the same project identity on the remote host. Scripts
+run in order with a two-minute
 default timeout (15-minute maximum), and a failed script stops the launch.
 Script output is not included in the error because it may contain secrets.
 Use `shell: sh` or `shell: bash`, `timeout: 30s`, and `env:` to adjust
@@ -88,7 +90,8 @@ to an auth file. AWS environment credentials on the
 execution host are passed to the session's `env-secrets` child for retrieval.
 
 `bridge.required: true` makes an unavailable Bridge connection stop the
-launch. Without enrollment, an interactive launch asks whether to log in,
+launch. A remote launch checks Bridge control on the execution host. Without
+local enrollment, an interactive local launch asks whether to log in,
 continue locally when allowed, or cancel, and points to
 `https://bridge.orchael.com` for account creation. A noninteractive launch
 never opens a browser or prompts; it reports the login command and exits

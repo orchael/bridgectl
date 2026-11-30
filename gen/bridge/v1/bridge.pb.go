@@ -223,6 +223,10 @@ type StartSessionRequest struct {
 	// Reuse a live session with the same project, provider and directory.
 	// The daemon serializes concurrent matching starts on this machine.
 	ReuseExisting bool `protobuf:"varint,8,opt,name=reuse_existing,json=reuseExisting,proto3" json:"reuse_existing,omitempty"`
+	// Require authenticated Bridge control on the agent execution host.
+	RequireBridgeControl bool `protobuf:"varint,9,opt,name=require_bridge_control,json=requireBridgeControl,proto3" json:"require_bridge_control,omitempty"`
+	// Optional named-project selector; the execution host validates its identity.
+	ProjectAlias  string `protobuf:"bytes,10,opt,name=project_alias,json=projectAlias,proto3" json:"project_alias,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -311,6 +315,20 @@ func (x *StartSessionRequest) GetReuseExisting() bool {
 		return x.ReuseExisting
 	}
 	return false
+}
+
+func (x *StartSessionRequest) GetRequireBridgeControl() bool {
+	if x != nil {
+		return x.RequireBridgeControl
+	}
+	return false
+}
+
+func (x *StartSessionRequest) GetProjectAlias() string {
+	if x != nil {
+		return x.ProjectAlias
+	}
+	return ""
 }
 
 type StartSessionResponse struct {
@@ -1850,8 +1868,10 @@ type HealthResponse struct {
 	// reported by `bridgectl --version` for the binary that started it).
 	// Empty for unversioned dev builds.
 	ServerVersion string `protobuf:"bytes,4,opt,name=server_version,json=serverVersion,proto3" json:"server_version,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// This daemon validates remote Bridge requirements and named-project selection.
+	SupportsScopedLaunch bool `protobuf:"varint,5,opt,name=supports_scoped_launch,json=supportsScopedLaunch,proto3" json:"supports_scoped_launch,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *HealthResponse) Reset() {
@@ -1910,6 +1930,13 @@ func (x *HealthResponse) GetServerVersion() string {
 		return x.ServerVersion
 	}
 	return ""
+}
+
+func (x *HealthResponse) GetSupportsScopedLaunch() bool {
+	if x != nil {
+		return x.SupportsScopedLaunch
+	}
+	return false
 }
 
 type ProviderHealth struct {
@@ -2485,7 +2512,7 @@ var File_bridge_v1_bridge_proto protoreflect.FileDescriptor
 
 const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\n" +
-	"\x16bridge/v1/bridge.proto\x12\tbridge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x85\x03\n" +
+	"\x16bridge/v1/bridge.proto\x12\tbridge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe0\x03\n" +
 	"\x13StartSessionRequest\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1d\n" +
@@ -2497,7 +2524,10 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"agent_opts\x18\x05 \x03(\v2-.bridge.v1.StartSessionRequest.AgentOptsEntryR\tagentOpts\x12!\n" +
 	"\finitial_cols\x18\x06 \x01(\rR\vinitialCols\x12!\n" +
 	"\finitial_rows\x18\a \x01(\rR\vinitialRows\x12%\n" +
-	"\x0ereuse_existing\x18\b \x01(\bR\rreuseExisting\x1a<\n" +
+	"\x0ereuse_existing\x18\b \x01(\bR\rreuseExisting\x124\n" +
+	"\x16require_bridge_control\x18\t \x01(\bR\x14requireBridgeControl\x12#\n" +
+	"\rproject_alias\x18\n" +
+	" \x01(\tR\fprojectAlias\x1a<\n" +
 	"\x0eAgentOptsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xba\x01\n" +
@@ -2631,12 +2661,13 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\tclient_id\x18\x02 \x01(\tR\bclientId\"3\n" +
 	"\x15ReleaseWriterResponse\x12\x1a\n" +
 	"\breleased\x18\x01 \x01(\bR\breleased\"\x0f\n" +
-	"\rHealthRequest\"\xb6\x01\n" +
+	"\rHealthRequest\"\xec\x01\n" +
 	"\x0eHealthResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x127\n" +
 	"\tproviders\x18\x02 \x03(\v2\x19.bridge.v1.ProviderHealthR\tproviders\x12,\n" +
 	"\x12server_instance_id\x18\x03 \x01(\tR\x10serverInstanceId\x12%\n" +
-	"\x0eserver_version\x18\x04 \x01(\tR\rserverVersion\"`\n" +
+	"\x0eserver_version\x18\x04 \x01(\tR\rserverVersion\x124\n" +
+	"\x16supports_scoped_launch\x18\x05 \x01(\bR\x14supportsScopedLaunch\"`\n" +
 	"\x0eProviderHealth\x12\x1a\n" +
 	"\bprovider\x18\x01 \x01(\tR\bprovider\x12\x1c\n" +
 	"\tavailable\x18\x02 \x01(\bR\tavailable\x12\x14\n" +

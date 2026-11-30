@@ -104,6 +104,10 @@ message StartSessionRequest {
   // Reuse a live session with the same project, provider and directory.
   // The daemon serializes concurrent matching starts on this machine.
   bool reuse_existing = 8;
+  // Require authenticated Bridge control on the agent execution host.
+  bool require_bridge_control = 9;
+  // Optional named-project selector; the execution host validates its identity.
+  string project_alias = 10;
 }
 
 message StartSessionResponse {
@@ -294,6 +298,8 @@ message HealthResponse {
   // reported by `bridgectl --version` for the binary that started it).
   // Empty for unversioned dev builds.
   string server_version = 4;
+  // This daemon validates remote Bridge requirements and named-project selection.
+  bool supports_scoped_launch = 5;
 }
 
 message ProviderHealth {

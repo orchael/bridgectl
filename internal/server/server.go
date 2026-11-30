@@ -3,15 +3,18 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/internal/auth"
 	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/bridgecontrol"
 	"github.com/orchael/bridgectl/internal/enrollment"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -116,6 +119,9 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 	if err := validateStringField("project_id", req.ProjectId, maxProjectIDLen, false); err != nil {
 		return nil, err
 	}
+	if err := validateOptionalStringField("project_alias", req.ProjectAlias, maxProjectIDLen, false); err != nil {
+		return nil, err
+	}
 	if err := validateUUIDField("session_id", req.SessionId); err != nil {
 		return nil, err
 	}
@@ -148,17 +154,30 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 
 	s.logger.Info("starting session", "session_id", req.SessionId, "project_id", req.ProjectId, "provider", req.Provider, "repo_path", req.RepoPath)
 	sessionCfg := bridge.SessionConfig{
-		SessionID:   req.SessionId,
-		ProjectID:   req.ProjectId,
-		RepoPath:    req.RepoPath,
-		Options:     opts,
-		Fallbacks:   s.providerFallbacks[req.Provider],
-		InitialCols: req.InitialCols,
-		InitialRows: req.InitialRows,
+		SessionID:    req.SessionId,
+		ProjectID:    req.ProjectId,
+		ProjectAlias: req.ProjectAlias,
+		RepoPath:     req.RepoPath,
+		Options:      opts,
+		Fallbacks:    s.providerFallbacks[req.Provider],
+		InitialCols:  req.InitialCols,
+		InitialRows:  req.InitialRows,
+	}
+	hostRequiresBridge, err := s.supervisor.BridgeRequired(sessionCfg)
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge policy on execution host: %v; agent not started", err)
+	}
+	if req.RequireBridgeControl || hostRequiresBridge {
+		if err := s.requireBridgeControl(); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge control on execution host: %v; agent not started", err)
+		}
 	}
 	var info *bridge.SessionInfo
 	var reused bool
 	if req.ReuseExisting {
+		// A reusable launch must match the provider that actually runs.
+		// Provider fallback would silently change that identity.
+		sessionCfg.Fallbacks = nil
 		info, reused, err = s.supervisor.StartOrReuse(ctx, sessionCfg)
 	} else {
 		info, err = s.supervisor.Start(ctx, sessionCfg)
@@ -174,6 +193,28 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		CreatedAt: timestamppb.New(info.CreatedAt),
 		Reused:    reused,
 	}, nil
+}
+
+func (s *BridgeServer) requireBridgeControl() error {
+	if s.diagnoseStateDir == "" {
+		return errors.New("control state is unavailable; run bridgectl login on the execution host")
+	}
+	state, err := bridgecontrol.ReadStatus(filepath.Join(s.diagnoseStateDir, bridgecontrol.StatusFileName))
+	if err != nil || state.State != bridgecontrol.StateConnected || time.Since(state.UpdatedAt) >= bridgecontrol.StatusStaleAfter {
+		return errors.New("not connected; run bridgectl login on the execution host")
+	}
+	data, err := os.ReadFile(filepath.Join(s.diagnoseStateDir, "bridge-enrollment.json"))
+	if err != nil {
+		return errors.New("enrollment is missing; run bridgectl login on the execution host")
+	}
+	var enrollment struct {
+		InstallationID  string `json:"installation_id"`
+		ControlEndpoint string `json:"control_endpoint"`
+	}
+	if json.Unmarshal(data, &enrollment) != nil || enrollment.InstallationID == "" || enrollment.ControlEndpoint == "" || enrollment.InstallationID != state.InstallationID {
+		return errors.New("control enrollment does not match the active connection; run bridgectl login --force on the execution host")
+	}
+	return nil
 }
 
 func (s *BridgeServer) StopSession(ctx context.Context, req *bridgev1.StopSessionRequest) (*bridgev1.StopSessionResponse, error) {
@@ -592,10 +633,11 @@ func (s *BridgeServer) Health(ctx context.Context, req *bridgev1.HealthRequest) 
 		providers = append(providers, item)
 	}
 	return &bridgev1.HealthResponse{
-		Status:           "serving",
-		Providers:        providers,
-		ServerInstanceId: s.serverInstanceID,
-		ServerVersion:    s.version,
+		Status:               "serving",
+		Providers:            providers,
+		ServerInstanceId:     s.serverInstanceID,
+		ServerVersion:        s.version,
+		SupportsScopedLaunch: true,
 	}, nil
 }
 

@@ -184,15 +184,11 @@ type reuseResult struct {
 }
 
 func (s *Supervisor) StartOrReuse(ctx context.Context, cfg SessionConfig) (*SessionInfo, bool, error) {
-	dir, err := filepath.EvalSymlinks(cfg.RepoPath)
-	if err == nil {
-		cfg.RepoPath = dir
-	} else {
-		cfg.RepoPath = filepath.Clean(cfg.RepoPath)
-	}
-	key := cfg.ProjectID + "\x00" + cfg.Options["provider"] + "\x00" + cfg.RepoPath
-	if fingerprint, ok := s.repoSetup.(RepoSetupFingerprinter); ok {
-		cfg.SetupFingerprint, err = fingerprint.Fingerprint(cfg.RepoPath)
+	cfg.RepoPath = canonicalSessionDirectory(cfg.RepoPath)
+	key := cfg.ProjectID + "\x00" + cfg.ProjectAlias + "\x00" + cfg.Options["provider"] + "\x00" + cfg.RepoPath
+	if s.repoSetup != nil {
+		var err error
+		cfg.SetupFingerprint, err = s.setupFingerprint(cfg)
 		if err != nil {
 			return nil, false, fmt.Errorf("%w: %v", ErrRepoSetupFailed, err)
 		}
@@ -225,7 +221,7 @@ func (s *Supervisor) findReusable(cfg SessionConfig) (*SessionInfo, error) {
 	var selected *managedSession
 	for _, ms := range s.sessions {
 		info := ms.snapshotInfo()
-		if info.ProjectID != cfg.ProjectID || ms.startConfig.Options["provider"] != cfg.Options["provider"] || info.RepoPath != cfg.RepoPath {
+		if info.ProjectID != cfg.ProjectID || ms.startConfig.ProjectAlias != cfg.ProjectAlias || info.Provider != cfg.Options["provider"] || canonicalSessionDirectory(info.RepoPath) != cfg.RepoPath {
 			continue
 		}
 		if info.State == SessionStateStarting || info.State == SessionStateRunning || info.State == SessionStateAttached {
@@ -517,16 +513,15 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if cfg.RepoPath == "" {
 		return nil, fmt.Errorf("%w: repo_path is required", ErrInvalidArgument)
 	}
+	cfg.RepoPath = canonicalSessionDirectory(cfg.RepoPath)
 	if err := s.policy.ValidateRepoPath(cfg.RepoPath); err != nil {
 		return nil, err
 	}
-	if cfg.SetupFingerprint == "" {
-		if fingerprint, ok := s.repoSetup.(RepoSetupFingerprinter); ok {
-			var err error
-			cfg.SetupFingerprint, err = fingerprint.Fingerprint(cfg.RepoPath)
-			if err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrRepoSetupFailed, err)
-			}
+	if cfg.SetupFingerprint == "" && s.repoSetup != nil {
+		var err error
+		cfg.SetupFingerprint, err = s.setupFingerprint(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrRepoSetupFailed, err)
 		}
 	}
 
@@ -571,7 +566,13 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	defer func() { s.mu.Lock(); delete(s.starting, cfg.SessionID); s.mu.Unlock() }()
 
 	if s.repoSetup != nil {
-		env, err := s.repoSetup.Prepare(ctx, cfg.RepoPath, cfg.Env)
+		var env []string
+		var err error
+		if selected, ok := s.repoSetup.(RepoProjectSetup); ok {
+			env, err = selected.PrepareProject(ctx, cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias, cfg.Env)
+		} else {
+			env, err = s.repoSetup.Prepare(ctx, cfg.RepoPath, cfg.Env)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s", ErrRepoSetupFailed, trimSetupError(err))
 		}
@@ -580,14 +581,16 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 
 	var secretWrapper []string
 	var err error
-	if source, ok := s.repoSetup.(RepoSecretWrapper); ok {
+	if source, ok := s.repoSetup.(RepoProjectSetup); ok {
+		secretWrapper, err = source.SecretWrapperProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
+	} else if source, ok := s.repoSetup.(RepoSecretWrapper); ok {
 		secretWrapper, err = source.SecretWrapper(cfg.RepoPath)
-		if err != nil {
-			return nil, fmt.Errorf("%w: secret configuration: %v; agent not started", ErrRepoSetupFailed, err)
-		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: secret configuration: %v; agent not started", ErrRepoSetupFailed, err)
 	}
 	if len(secretWrapper) > 0 {
-		if err := verifySecretWrapper(ctx, secretWrapper, cfg.RepoPath, cfg.Env); err != nil {
+		if err := verifySecretWrapper(ctx, secretWrapper, cfg.RepoPath, SecretProcessEnv(cfg.Env, os.Environ())); err != nil {
 			return nil, fmt.Errorf("%w: secret preflight failed: %v; agent not started", ErrRepoSetupFailed, err)
 		}
 		cfg.SecretWrapped = true
@@ -626,7 +629,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		args := append(append([]string(nil), secretWrapper[1:]...), cmd.Path)
 		args = append(args, cmd.Args[1:]...)
 		wrapped := exec.CommandContext(sessionCtx, secretWrapper[0], args...)
-		wrapped.Dir, wrapped.Env = cmd.Dir, SecretProcessEnv(cmd.Env, cfg.Env)
+		wrapped.Dir, wrapped.Env = cmd.Dir, SecretProcessEnv(cmd.Env, os.Environ())
 		cmd = wrapped
 	}
 
@@ -773,6 +776,37 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	info := ms.snapshotInfo()
 	s.persistSession(info)
 	return &info, nil
+}
+
+func (s *Supervisor) setupFingerprint(cfg SessionConfig) (string, error) {
+	if source, ok := s.repoSetup.(RepoProjectSetup); ok {
+		return source.FingerprintProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
+	}
+	if source, ok := s.repoSetup.(RepoSetupFingerprinter); ok {
+		return source.Fingerprint(cfg.RepoPath)
+	}
+	return "", nil
+}
+
+// BridgeRequired reports the execution host's effective launch policy.
+func (s *Supervisor) BridgeRequired(cfg SessionConfig) (bool, error) {
+	if source, ok := s.repoSetup.(interface {
+		BridgeRequiredProject(repoPath, projectID, projectAlias string) (bool, error)
+	}); ok {
+		return source.BridgeRequiredProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
+	}
+	return false, nil
+}
+
+func canonicalSessionDirectory(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
 }
 
 func verifySecretWrapper(parent context.Context, wrapper []string, dir string, env []string) error {

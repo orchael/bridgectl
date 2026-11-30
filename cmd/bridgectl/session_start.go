@@ -108,22 +108,23 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 		return fmt.Errorf("launch configuration failed: %w; agent not started", err)
 	}
 	absDir, providerName, project := launch.Directory, launch.Provider, launch.Project
+	if remote != "" {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Launch: checking Bridge on remote execution host")
+		if noTTY {
+			return runRemoteSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, true, launch.BridgeRequired)
+		}
+		return runRemoteSession(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, true, launch.BridgeRequired)
+	}
 	_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Launch: checking Bridge enrollment")
 	if err := preflightBridge(cmd, launch, noTTY); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Launch: preparing %s session on execution host (project %s)\n", providerName, project)
 
-	if remote != "" {
-		if noTTY {
-			return runRemoteSessionNoTTY(absDir, providerName, project, timeout, remote, cert, key, jwtKey, serverName, true)
-		}
-		return runRemoteSession(absDir, providerName, project, timeout, remote, cert, key, jwtKey, serverName, true)
-	}
 	if noTTY {
-		return runSessionNoTTY(absDir, providerName, project, timeout, true)
+		return runSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, true)
 	}
-	return runSession(absDir, providerName, project, timeout, true)
+	return runSession(absDir, providerName, project, launch.ProjectAlias, timeout, true)
 }
 
 func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) error {
@@ -161,8 +162,21 @@ func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) erro
 	oldOut := cmd.OutOrStdout()
 	cmd.SetOut(cmd.ErrOrStderr())
 	defer cmd.SetOut(oldOut)
-	if err := runBridgeLogin(cmd, launch.BridgeURL, "", launch.MachineName, false, false); err != nil {
-		return fmt.Errorf("bridge preflight failed: %w; agent not started", err)
+	loginErr := runBridgeLogin(cmd, launch.BridgeURL, "", launch.MachineName, false, false)
+	if loginErr != nil && err == nil && launch.BridgeRequired && !noTTY && term.IsTerminal(int(os.Stdin.Fd())) {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Bridge connection failed: %v\n", loginErr)
+		choice, choiceErr := chooseBridgeAction(cmd, true)
+		if choiceErr != nil {
+			return choiceErr
+		}
+		if choice == "login" {
+			loginErr = runBridgeLogin(cmd, launch.BridgeURL, "", launch.MachineName, true, false)
+		} else {
+			return errors.New("launch cancelled; agent not started")
+		}
+	}
+	if loginErr != nil {
+		return fmt.Errorf("bridge preflight failed: %w; run bridgectl login --force if credentials expired; agent not started", loginErr)
 	}
 	if launch.BridgeRequired {
 		current, _, err := readEnrollment()

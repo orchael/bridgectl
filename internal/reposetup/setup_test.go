@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/provider"
 )
 
 func TestPrepareNoConfigReturnsBaseEnv(t *testing.T) {
@@ -98,6 +101,79 @@ func TestSetupRemoteDiscoveryIgnoresInheritedGitDirectory(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), ".git"))
 	if got := originForSetup(repo); got != "example.com:2222/Team/Repo" {
 		t.Fatalf("originForSetup=%q", got)
+	}
+}
+
+func TestProjectSelectorKeepsCollidingAliasSecretsScoped(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "shared")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := "projects:\n  alpha:\n    path: " + repo + "\n    id: alpha-id\n    env:\n      SELECTED: alpha\n    secrets:\n      aws:\n        names: [alpha-secret]\n  beta:\n    path: " + repo + "\n    id: beta-id\n    env:\n      SELECTED: beta\n    secrets:\n      aws:\n        names: [beta-secret]\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	env, err := c.PrepareProject(context.Background(), repo, "beta-id", "beta", []string{"PATH=" + os.Getenv("PATH")})
+	if err != nil || envValue(env, "SELECTED") != "beta" {
+		t.Fatalf("selected setup: %q, %v", envValue(env, "SELECTED"), err)
+	}
+	args, err := c.SecretWrapperProject(repo, "beta-id", "beta")
+	if err != nil || !strings.Contains(strings.Join(args, " "), "beta-secret") || strings.Contains(strings.Join(args, " "), "alpha-secret") {
+		t.Fatalf("selected secret wrapper: %v, %v", args, err)
+	}
+	if _, err := c.FingerprintProject(repo, "alpha-id", "beta"); err == nil {
+		t.Fatal("alias with mismatched project identity was accepted")
+	}
+}
+
+func TestSecretProcessUsesHostAWSIdentityAfterCoordinatorFilter(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "test-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "test-session")
+	c := NewCoordinator(Options{Enabled: true, BaseEnv: func() []string { return provider.FilterEnv(os.Environ()) }})
+	env, err := c.Prepare(context.Background(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envValue(env, "AWS_SECRET_ACCESS_KEY") != "" {
+		t.Fatal("coordinator leaked AWS credential into ordinary provider environment")
+	}
+	wrapperEnv := bridge.SecretProcessEnv(env, os.Environ())
+	if envValue(wrapperEnv, "AWS_SECRET_ACCESS_KEY") != "test-secret" || envValue(wrapperEnv, "AWS_SESSION_TOKEN") != "test-session" {
+		t.Fatal("session wrapper did not receive execution-host AWS identity")
+	}
+}
+
+func TestExecutionHostBridgeRequirementUsesEffectiveConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte("defaults:\n  bridge:\n    required: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	if required, err := c.BridgeRequiredProject(repo, "local", ""); err != nil || !required {
+		t.Fatalf("user-required Bridge: %v, %v", required, err)
+	}
+	writeSetup(t, repo, "version: 1\nbridge:\n  required: false\n")
+	if required, err := c.BridgeRequiredProject(repo, "local", ""); err != nil || required {
+		t.Fatalf("repo Bridge override: %v, %v", required, err)
 	}
 }
 

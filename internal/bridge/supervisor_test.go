@@ -188,6 +188,54 @@ func TestStartOrReuseFindsSessionCreatedWithoutReuse(t *testing.T) {
 	}
 }
 
+func TestStartOrReuseMatchesActualFallbackProvider(t *testing.T) {
+	registry := NewRegistry()
+	for _, p := range []*testProvider{{id: "unavailable", healthErr: errors.New("unavailable")}, {id: "running"}} {
+		if err := registry.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
+	defer sup.Close()
+	cfg := SessionConfig{ProjectID: "p", SessionID: "legacy", RepoPath: t.TempDir(), Options: map[string]string{"provider": "unavailable"}, Fallbacks: []string{"running"}}
+	started, err := sup.Start(context.Background(), cfg)
+	if err != nil || started.Provider != "running" {
+		t.Fatalf("fallback start: %+v, %v", started, err)
+	}
+	cfg.SessionID, cfg.Options["provider"], cfg.Fallbacks = "resume", "running", nil
+	info, reused, err := sup.StartOrReuse(context.Background(), cfg)
+	if err != nil || !reused || info.SessionID != "legacy" {
+		t.Fatalf("reuse actual provider: %+v, %v, %v", info, reused, err)
+	}
+}
+
+func TestStartOrReuseCanonicalizesLegacySymlink(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
+	defer sup.Close()
+	parent := t.TempDir()
+	real := filepath.Join(parent, "real")
+	if err := os.MkdirAll(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	cfg := SessionConfig{ProjectID: "p", SessionID: "legacy", RepoPath: link, Options: map[string]string{"provider": "fake"}}
+	if _, err := sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.SessionID, cfg.RepoPath = "resume", real
+	info, reused, err := sup.StartOrReuse(context.Background(), cfg)
+	if err != nil || !reused || info.SessionID != "legacy" {
+		t.Fatalf("reuse canonical directory: %+v, %v, %v", info, reused, err)
+	}
+}
+
 func TestSecretProcessEnvScopesAWSIdentity(t *testing.T) {
 	got := SecretProcessEnv([]string{"HOME=/tmp/agent", "AWS_REGION=us-east-1"}, []string{
 		"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session",

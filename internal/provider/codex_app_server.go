@@ -78,7 +78,7 @@ func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 		args := append(append([]string(nil), cfg.SecretWrapper[1:]...), appServerCmd.Path)
 		args = append(args, appServerCmd.Args[1:]...)
 		wrapped := exec.CommandContext(ctx, cfg.SecretWrapper[0], args...)
-		wrapped.Dir, wrapped.Env = appServerCmd.Dir, bridge.SecretProcessEnv(appServerCmd.Env, cfg.Env)
+		wrapped.Dir, wrapped.Env = appServerCmd.Dir, bridge.SecretProcessEnv(appServerCmd.Env, os.Environ())
 		configureCompanionProcess(wrapped)
 		appServerCmd = wrapped
 	}

@@ -168,6 +168,7 @@ type resolvedLaunch struct {
 	Directory      string
 	Provider       string
 	Project        string
+	ProjectAlias   string
 	BridgeRequired bool
 	BridgeURL      string
 	MachineName    string
@@ -388,6 +389,17 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 		result.Project = projectFlag
 		if aliasFound && alias.ID != "" {
 			result.Project = alias.ID
+		}
+	}
+	if aliasFound {
+		result.ProjectAlias = projectFlag
+	} else if projectName != "" {
+		identity := projectConfig.ID
+		if identity == "" {
+			identity = projectName
+		}
+		if identity == result.Project {
+			result.ProjectAlias = projectName
 		}
 	}
 	if providerGiven || providerShortcut {

@@ -18,13 +18,27 @@ import (
 	"golang.org/x/term"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
+	"github.com/orchael/bridgectl/pkg/bridgeclient"
 )
+
+func verifyScopedLaunchSupport(client *bridgeclient.Client) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	health, err := client.Health(ctx)
+	if err != nil {
+		return fmt.Errorf("check daemon launch support: %w; agent not started", err)
+	}
+	if !health.GetSupportsScopedLaunch() {
+		return errors.New("connected daemon is too old for scoped launch; restart or upgrade bridgectl on the execution host; agent not started")
+	}
+	return nil
+}
 
 // runRemoteSession starts a new session on a remote bridge server and attaches
 // an interactive terminal. It uses mTLS + JWT credentials (auto-discovered or
 // explicitly provided) to connect, creates a session via the StartSession RPC,
 // and then attaches with AttachSession + WriteInput.
-func runRemoteSession(dir, providerName, project string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse bool) error {
+func runRemoteSession(dir, providerName, project, projectAlias string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse, requireBridge bool) error {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return fmt.Errorf("stdin is not a terminal")
@@ -35,6 +49,11 @@ func runRemoteSession(dir, providerName, project string, timeout time.Duration, 
 		return err
 	}
 	defer func() { _ = client.Close() }()
+	if reuse {
+		if err := verifyScopedLaunchSupport(client); err != nil {
+			return err
+		}
+	}
 	client.SetProject(project)
 
 	ws, wsErr := pty.GetsizeFull(os.Stdin)
@@ -50,13 +69,15 @@ func runRemoteSession(dir, providerName, project string, timeout time.Duration, 
 	defer cancel()
 
 	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:     project,
-		SessionId:     sessionID,
-		RepoPath:      dir,
-		Provider:      providerName,
-		InitialCols:   cols,
-		InitialRows:   rows,
-		ReuseExisting: reuse,
+		ProjectId:            project,
+		SessionId:            sessionID,
+		RepoPath:             dir,
+		Provider:             providerName,
+		InitialCols:          cols,
+		InitialRows:          rows,
+		ReuseExisting:        reuse,
+		RequireBridgeControl: requireBridge,
+		ProjectAlias:         projectAlias,
 	})
 	if err != nil {
 		return formatStartSessionError(err)
@@ -112,13 +133,13 @@ func runRemoteSession(dir, providerName, project string, timeout time.Duration, 
 				})
 				continue
 			}
-			// SIGINT/SIGTERM → stop session and let RecvAll unwind.
-			stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _ = client.StopSession(stopCtx, &bridgev1.StopSessionRequest{
-				SessionId: sessionID,
-				Force:     true,
-			})
-			stopCancel()
+			if started.Reused {
+				detached.Store(true)
+			} else {
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_, _ = client.StopSession(stopCtx, &bridgev1.StopSessionRequest{SessionId: sessionID, Force: true})
+				stopCancel()
+			}
 			cancel()
 			return
 		}
@@ -185,12 +206,17 @@ func runRemoteSession(dir, providerName, project string, timeout time.Duration, 
 
 // runRemoteSessionNoTTY runs a session on a remote bridge server without a
 // terminal, forwarding raw stdin to the provider and writing output to stdout.
-func runRemoteSessionNoTTY(dir, providerName, project string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse bool) error {
+func runRemoteSessionNoTTY(dir, providerName, project, projectAlias string, timeout time.Duration, remote, certOverride, keyOverride, jwtKeyOverride, serverNameOverride string, reuse, requireBridge bool) error {
 	client, err := connectRemoteClient(remote, timeout, certOverride, keyOverride, jwtKeyOverride, serverNameOverride)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = client.Close() }()
+	if reuse {
+		if err := verifyScopedLaunchSupport(client); err != nil {
+			return err
+		}
+	}
 	client.SetProject(project)
 
 	sessionID := uuid.NewString()
@@ -199,13 +225,15 @@ func runRemoteSessionNoTTY(dir, providerName, project string, timeout time.Durat
 	defer cancel()
 
 	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:     project,
-		SessionId:     sessionID,
-		RepoPath:      dir,
-		Provider:      providerName,
-		InitialCols:   80,
-		InitialRows:   24,
-		ReuseExisting: reuse,
+		ProjectId:            project,
+		SessionId:            sessionID,
+		RepoPath:             dir,
+		Provider:             providerName,
+		InitialCols:          80,
+		InitialRows:          24,
+		ReuseExisting:        reuse,
+		RequireBridgeControl: requireBridge,
+		ProjectAlias:         projectAlias,
 	})
 	if err != nil {
 		return formatStartSessionError(err)

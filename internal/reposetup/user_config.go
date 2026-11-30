@@ -18,6 +18,7 @@ import (
 type userSetupProject struct {
 	Path       string `yaml:"path"`
 	Remote     string `yaml:"remote"`
+	ID         string `yaml:"id"`
 	fileConfig `yaml:",inline"`
 }
 
@@ -117,7 +118,7 @@ func canonicalSetupPath(path string) string {
 	return filepath.Clean(path)
 }
 
-func loadUserSetupConfig(repoPath string) (*fileConfig, error) {
+func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConfig, error) {
 	cfg := &fileConfig{Version: 1}
 	path, err := userSetupPath()
 	if err != nil {
@@ -144,22 +145,38 @@ func loadUserSetupConfig(repoPath string) (*fileConfig, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	for _, name := range names {
-		entry := user.Projects[name]
-		if entry.Path == "" {
-			continue
+	if projectAlias != "" {
+		entry, ok := user.Projects[projectAlias]
+		if !ok {
+			return nil, fmt.Errorf("user project alias %q is not configured on the execution host", projectAlias)
 		}
-		root, err := expandUserPath(entry.Path)
-		if err != nil {
-			return nil, err
+		identity := entry.ID
+		if identity == "" {
+			identity = projectAlias
 		}
-		if !filepath.IsAbs(root) {
-			continue
+		if identity != projectID {
+			return nil, fmt.Errorf("user project alias %q has identity %q, not %q", projectAlias, identity, projectID)
 		}
-		root = canonicalSetupPath(root)
-		if pathApplies(root, repoPath) && len(root) > bestProject {
-			selectedProject = entry.fileConfig
-			bestProject = len(root)
+		selectedProject, bestProject = entry.fileConfig, 0
+	}
+	if bestProject < 0 {
+		for _, name := range names {
+			entry := user.Projects[name]
+			if entry.Path == "" {
+				continue
+			}
+			root, err := expandUserPath(entry.Path)
+			if err != nil {
+				return nil, err
+			}
+			if !filepath.IsAbs(root) {
+				continue
+			}
+			root = canonicalSetupPath(root)
+			if pathApplies(root, repoPath) && len(root) > bestProject {
+				selectedProject = entry.fileConfig
+				bestProject = len(root)
+			}
 		}
 	}
 	if bestProject >= 0 {

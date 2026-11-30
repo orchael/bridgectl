@@ -47,6 +47,9 @@ type fileConfig struct {
 	Env     map[string]string `yaml:"env"`
 	Timeout string            `yaml:"timeout"`
 	Secrets *secretConfig     `yaml:"secrets"`
+	Bridge  struct {
+		Required *bool `yaml:"required"`
+	} `yaml:"bridge"`
 }
 
 type secretConfig struct {
@@ -71,6 +74,9 @@ func (cfg *fileConfig) apply(override fileConfig) {
 	}
 	if override.Secrets != nil {
 		cfg.Secrets = override.Secrets
+	}
+	if override.Bridge.Required != nil {
+		cfg.Bridge.Required = override.Bridge.Required
 	}
 	if override.Env != nil {
 		if cfg.Env == nil {
@@ -105,6 +111,10 @@ func NewCoordinator(opts Options) *Coordinator {
 }
 
 func (c *Coordinator) Prepare(ctx context.Context, repoPath string, baseEnv []string) ([]string, error) {
+	return c.PrepareProject(ctx, repoPath, "", "", baseEnv)
+}
+
+func (c *Coordinator) PrepareProject(ctx context.Context, repoPath, projectID, projectAlias string, baseEnv []string) ([]string, error) {
 	if c == nil {
 		if baseEnv == nil {
 			baseEnv = os.Environ()
@@ -125,9 +135,9 @@ func (c *Coordinator) Prepare(ctx context.Context, repoPath string, baseEnv []st
 	if err != nil {
 		return nil, err
 	}
-	key := cleanRepo
+	key := cleanRepo + "\x00" + projectID + "\x00" + projectAlias
 	env, err, _ := c.group.Do(key, func() (any, error) {
-		return c.prepareOnce(ctx, cleanRepo, configPath, baseEnv)
+		return c.prepareOnce(ctx, cleanRepo, configPath, projectID, projectAlias, baseEnv)
 	})
 	if err != nil {
 		return nil, err
@@ -135,8 +145,8 @@ func (c *Coordinator) Prepare(ctx context.Context, repoPath string, baseEnv []st
 	return append([]string(nil), env.([]string)...), nil
 }
 
-func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath string, baseEnv []string) ([]string, error) {
-	cfg, err := effectiveConfig(repoPath, configPath)
+func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath, projectID, projectAlias string, baseEnv []string) ([]string, error) {
+	cfg, err := effectiveConfigFor(repoPath, configPath, projectID, projectAlias)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSetupFailed, err)
 	}
@@ -191,8 +201,8 @@ func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath stri
 	return captured, nil
 }
 
-func effectiveConfig(repoPath, configPath string) (*fileConfig, error) {
-	cfg, err := loadUserSetupConfig(repoPath)
+func effectiveConfigFor(repoPath, configPath, projectID, projectAlias string) (*fileConfig, error) {
+	cfg, err := loadUserSetupConfigFor(repoPath, projectID, projectAlias)
 	if err != nil {
 		return nil, err
 	}
@@ -215,6 +225,10 @@ func effectiveConfig(repoPath, configPath string) (*fileConfig, error) {
 // Fingerprint only hashes configuration; it does not run setup commands or
 // expose their output. This lets resume reject stale secret configuration.
 func (c *Coordinator) Fingerprint(repoPath string) (string, error) {
+	return c.FingerprintProject(repoPath, "", "")
+}
+
+func (c *Coordinator) FingerprintProject(repoPath, projectID, projectAlias string) (string, error) {
 	if c == nil || !c.opts.Enabled {
 		return "disabled", nil
 	}
@@ -222,7 +236,7 @@ func (c *Coordinator) Fingerprint(repoPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cfg, err := effectiveConfig(cleanRepo, configPath)
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
 	if err != nil {
 		return "", err
 	}
@@ -236,6 +250,10 @@ func (c *Coordinator) Fingerprint(repoPath string) (string, error) {
 // SecretWrapper returns only nonsecret command arguments. env-secrets fetches
 // values on the agent execution host and injects them into its child process.
 func (c *Coordinator) SecretWrapper(repoPath string) ([]string, error) {
+	return c.SecretWrapperProject(repoPath, "", "")
+}
+
+func (c *Coordinator) SecretWrapperProject(repoPath, projectID, projectAlias string) ([]string, error) {
 	if c == nil || !c.opts.Enabled {
 		return nil, nil
 	}
@@ -243,7 +261,7 @@ func (c *Coordinator) SecretWrapper(repoPath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := effectiveConfig(cleanRepo, configPath)
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +280,21 @@ func (c *Coordinator) SecretWrapper(repoPath string) ([]string, error) {
 		args = append(args, "--profile", aws.Profile)
 	}
 	return append(args, "--no-shell", "--"), nil
+}
+
+func (c *Coordinator) BridgeRequiredProject(repoPath, projectID, projectAlias string) (bool, error) {
+	if c == nil || !c.opts.Enabled {
+		return false, nil
+	}
+	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
+	if err != nil {
+		return false, err
+	}
+	cfg, err := effectiveConfigFor(cleanRepo, configPath, projectID, projectAlias)
+	if err != nil {
+		return false, err
+	}
+	return cfg.Bridge.Required != nil && *cfg.Bridge.Required, nil
 }
 
 func loadConfig(path string) (*fileConfig, error) {
