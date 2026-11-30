@@ -25,6 +25,10 @@ type StopRequest struct {
 }
 
 func (c *Client) executeStop(ctx context.Context, p StopRequest) CommandResult {
+	return c.executeStopWith(ctx, p, c.cfg.StopFunc)
+}
+
+func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc func(context.Context, StopRequest) error) CommandResult {
 	c.startMu.Lock()
 	locked := true
 	defer func() {
@@ -45,7 +49,7 @@ func (c *Client) executeStop(ctx context.Context, p StopRequest) CommandResult {
 		result.Code = "wrong_installation"
 		return result
 	}
-	if c.cfg.StopFunc == nil || c.cfg.CommandPath == "" {
+	if stopFunc == nil || c.cfg.CommandPath == "" {
 		result.Code = "unsupported"
 		return result
 	}
@@ -96,7 +100,7 @@ func (c *Client) executeStop(ctx context.Context, p StopRequest) CommandResult {
 	if deadline.Err() != nil {
 		err = deadline.Err()
 	} else {
-		err = c.cfg.StopFunc(deadline, p)
+		err = stopFunc(deadline, p)
 	}
 	cancel()
 	if err == nil {

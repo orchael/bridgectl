@@ -153,7 +153,7 @@ func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal bool) st
 	return ""
 }
 
-// executeLeaseSeal only acknowledges a durable seal and an attempted stop.
+// executeLeaseSeal only acknowledges a durable seal and an optional scoped stop.
 // It never asserts process-tree termination; proof remains pending.
 func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) CommandResult {
 	result := CommandResult{ID: p.ID, Status: "rejected", Code: "invalid_request"}
@@ -187,9 +187,14 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 		result.Code = code
 		return result
 	}
-	// The standard stop ledger records duplicate and uncertain delivery. A
-	// missing or already-finished session is not treated as termination proof.
-	_ = c.executeStop(ctx, StopRequest{ID: p.ID, OrganizationID: org, InstallationID: inst, UserID: p.UserID, SessionID: p.SessionID, ExpiresAt: p.ExpiresAt})
+	// An ordinary session stop is not authorized by a lease binding: it might
+	// target an unrelated session or an uncontained process. The scoped stop
+	// implementation must verify the complete binding before acting.
+	if c.cfg.ScopedStopFunc != nil {
+		_ = c.executeStopWith(ctx, StopRequest{ID: p.ID, OrganizationID: org, InstallationID: inst, UserID: p.UserID, SessionID: p.SessionID, ExpiresAt: p.ExpiresAt}, func(ctx context.Context, _ StopRequest) error {
+			return c.cfg.ScopedStopFunc(ctx, p)
+		})
+	}
 	return CommandResult{ID: p.ID, Status: "pending", Code: "termination_unverified"}
 }
 

@@ -15,6 +15,8 @@ func TestLeaseSealRejectsDelayedStartAfterRestart(t *testing.T) {
 	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
 	var starts, stops atomic.Int32
 	cfg := Config{Credential: "test-credential", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { starts.Add(1); return nil }, StopFunc: func(context.Context, StopRequest) error { stops.Add(1); return nil }}
+	cfg.ScopedStartFunc = cfg.StartFunc
+	cfg.ScopedStopFunc = func(ctx context.Context, p LeaseSealRequest) error { return cfg.StopFunc(ctx, StopRequest{}) }
 	c := New(cfg)
 	c.organizationID, c.installationID = org, inst
 	expires := time.Now().Add(20 * time.Second)
@@ -63,6 +65,8 @@ func TestLeaseSealWaitsForInFlightStartAndNeverClaimsProof(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
 	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { close(entered); <-release; return errors.New("unknown") }, StopFunc: func(context.Context, StopRequest) error { return errors.New("unknown") }})
+	c.cfg.ScopedStartFunc = c.cfg.StartFunc
+	c.cfg.ScopedStopFunc = func(context.Context, LeaseSealRequest) error { return errors.New("unknown") }
 	c.organizationID, c.installationID = org, inst
 	expiry := time.Now().Add(20 * time.Second)
 	uid := uuid.NewString()
@@ -160,5 +164,34 @@ func TestLeaseSealWaitsForInflightInput(t *testing.T) {
 	cmd.ID = uuid.NewString()
 	if r := c.executeCommand(context.Background(), cmd); r.Code != "lease_sealed" {
 		t.Fatalf("late input: %+v", r)
+	}
+}
+
+func TestUncontainedLeaseFailsClosedWithoutStoppingNormalSession(t *testing.T) {
+	org, inst, sid, uid := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	var starts, stops atomic.Int32
+	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { starts.Add(1); return nil }, StopFunc: func(context.Context, StopRequest) error { stops.Add(1); return nil }}
+	c := New(cfg)
+	c.organizationID, c.installationID = org, inst
+	expires := time.Now().Add(20 * time.Second)
+	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	start := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Directory: "/workspace", Provider: "test", ProjectID: "project", ExpiresAt: expires, Lease: &binding}
+	if r := c.executeStart(context.Background(), start); r.Status != "rejected" || r.Code != "containment_unavailable" || starts.Load() != 0 {
+		t.Fatalf("uncontained start: %+v", r)
+	}
+	seal := LeaseSealRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Lease: binding, ExpiresAt: expires}
+	if r := c.executeLeaseSeal(context.Background(), seal); r.Status != "pending" || r.Code != "termination_unverified" || stops.Load() != 0 {
+		t.Fatalf("unscoped stop: %+v", r)
+	}
+	c = New(cfg)
+	c.organizationID, c.installationID = org, inst
+	if r := c.executeStart(context.Background(), start); r.Code != "lease_sealed" {
+		t.Fatalf("restart delayed start: %+v", r)
+	}
+	start.Lease = nil
+	start.ID = uuid.NewString()
+	start.SessionID = uuid.NewString()
+	if r := c.executeStart(context.Background(), start); r.Status != "accepted" || starts.Load() != 1 {
+		t.Fatalf("normal start: %+v", r)
 	}
 }

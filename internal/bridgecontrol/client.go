@@ -41,7 +41,11 @@ var minIdleReadTimeout = 30 * time.Second
 // enrollment has no control endpoint/credential, per the "no Bridge
 // configuration means no control connection is attempted" invariant.
 type Config struct {
-	StartFunc          func(context.Context, StartRequest) error
+	StartFunc func(context.Context, StartRequest) error
+	// ScopedStartFunc and ScopedStopFunc must operate on the exact lease binding
+	// using a protected containment boundary. Ordinary session callbacks do not.
+	ScopedStartFunc    func(context.Context, StartRequest) error
+	ScopedStopFunc     func(context.Context, LeaseSealRequest) error
 	StopFunc           func(context.Context, StopRequest) error
 	TerminalSupervisor func() *bridge.Supervisor
 	CommandPath        string

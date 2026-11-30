@@ -63,7 +63,15 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 		result.Code = "wrong_installation"
 		return result
 	}
-	if c.cfg.StartFunc == nil || c.cfg.CommandPath == "" {
+	startFunc := c.cfg.StartFunc
+	if p.Lease != nil {
+		startFunc = c.cfg.ScopedStartFunc
+		if startFunc == nil || c.cfg.ScopedStopFunc == nil {
+			result.Code = "containment_unavailable"
+			return result
+		}
+	}
+	if startFunc == nil || c.cfg.CommandPath == "" {
 		result.Code = "unsupported"
 		return result
 	}
@@ -121,7 +129,7 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 	if deadline.Err() != nil {
 		err = deadline.Err()
 	} else {
-		err = c.cfg.StartFunc(deadline, p)
+		err = startFunc(deadline, p)
 	}
 	cancel()
 	if err == nil {
