@@ -3,9 +3,11 @@ package reposetup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -16,6 +18,52 @@ import (
 	"github.com/orchael/bridgectl/internal/bridge"
 	"github.com/orchael/bridgectl/internal/provider"
 )
+
+type setupSessionProvider struct{}
+
+func (setupSessionProvider) ID() string                    { return "setup-test" }
+func (setupSessionProvider) Binary() string                { return "cat" }
+func (setupSessionProvider) PromptPattern() *regexp.Regexp { return nil }
+func (setupSessionProvider) StartupTimeout() time.Duration { return time.Second }
+func (setupSessionProvider) StopGrace() time.Duration      { return time.Second }
+func (setupSessionProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConfig) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(ctx, "cat")
+	cmd.Dir, cmd.Env = cfg.RepoPath, cfg.Env
+	return cmd, nil
+}
+func (setupSessionProvider) ValidateStartup(context.Context) error   { return nil }
+func (setupSessionProvider) Health(context.Context) error            { return nil }
+func (setupSessionProvider) Version(context.Context) (string, error) { return "test", nil }
+
+func TestSupervisorStartSerializesDistinctSnapshotEnvironments(t *testing.T) {
+	repo := t.TempDir()
+	writeSetup(t, repo, "version: 1\nsetup:\n  - mkdir .setup-running\n  - sleep 0.1\n  - rmdir .setup-running\n")
+	registry := bridge.NewRegistry()
+	if err := registry.Register(setupSessionProvider{}); err != nil {
+		t.Fatal(err)
+	}
+	coordinator := NewCoordinator(Options{Enabled: true})
+	sup := bridge.NewSupervisor(registry, bridge.DefaultPolicy(), 1024, time.Minute, bridge.WithRepoSetupRunner(coordinator))
+	defer sup.Close()
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = sup.Start(context.Background(), bridge.SessionConfig{
+				ProjectID: "project", SessionID: fmt.Sprintf("snapshot-%d", i), RepoPath: repo,
+				Options: map[string]string{"provider": "setup-test"}, Env: []string{"PATH=" + os.Getenv("PATH"), fmt.Sprintf("LAUNCH=%d", i)},
+			})
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+	}
+}
 
 func TestPrepareNoConfigReturnsBaseEnv(t *testing.T) {
 	c := NewCoordinator(Options{Enabled: true})
@@ -112,6 +160,37 @@ func TestUserSetupProjectIdentitySelectsSecrets(t *testing.T) {
 	}
 	if _, err := loadUserSetupConfigFor(repo, "beta-id", "alpha"); err == nil {
 		t.Fatal("wrong explicit alias was accepted")
+	}
+}
+
+func TestUserSetupPrefersDeeperProjectAfterParentTie(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	parent := filepath.Join(home, "work")
+	child := filepath.Join(parent, "repo")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := "projects:\n  a:\n    path: " + parent + "\n    id: shared\n    env: {SELECTED: a}\n  b:\n    path: " + parent + "\n    id: shared\n    env: {SELECTED: b}\n  z:\n    path: " + child + "\n    id: shared\n    env: {SELECTED: z}\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadUserSetupConfigFor(child, "shared", "")
+	if err != nil || cfg.Env["SELECTED"] != "z" {
+		t.Fatalf("deeper setup = %+v, %v", cfg, err)
+	}
+}
+
+func TestNormalizedSetupRemoteIgnoresCustomSSHUser(t *testing.T) {
+	scp := normalizedSetupRemote("deploy@example.com:Team/Repo.git")
+	ssh := normalizedSetupRemote("ssh://deploy@example.com/Team/Repo.git")
+	if scp != ssh || scp != "example.com/Team/Repo" {
+		t.Fatalf("SCP %q != SSH URL %q", scp, ssh)
 	}
 }
 

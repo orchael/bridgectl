@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/orchael/bridgectl/internal/bridgecontrol"
+	"github.com/orchael/bridgectl/internal/bridgeorigin"
 	"github.com/orchael/bridgectl/internal/localserver"
 )
 
@@ -83,11 +84,7 @@ func bridgeURL(flag string) (string, error) {
 	if raw == "" {
 		raw = productionBridgeURL
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", fmt.Errorf("bridge URL must be an HTTPS origin")
-	}
-	return strings.TrimRight(raw, "/"), nil
+	return bridgeorigin.Canonical(raw)
 }
 func readEnrollment() (*bridgeEnrollment, *bridgeSecret, error) {
 	e, err := readEnrollmentMetadata()

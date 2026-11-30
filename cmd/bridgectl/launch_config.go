@@ -65,7 +65,10 @@ func normalizedRemote(raw string) string {
 		}
 		raw = host + "/" + strings.TrimPrefix(u.Path, "/")
 	} else if at := strings.IndexByte(raw, ':'); at > 0 && !strings.Contains(raw[:at], "/") {
-		host := strings.TrimPrefix(raw[:at], "git@")
+		host := raw[:at]
+		if _, withoutUser, ok := strings.Cut(host, "@"); ok {
+			host = withoutUser
+		}
 		raw = strings.ToLower(host) + "/" + raw[at+1:]
 	} else if host, path, ok := strings.Cut(raw, "/"); ok {
 		raw = strings.ToLower(host) + "/" + path
@@ -110,6 +113,7 @@ func projectForDirectory(cfg *userLaunchConfig, dir, wantedID string) (string, p
 	var selected projectEntry
 	var selectedName string
 	best := -1
+	ambiguous := false
 	names := make([]string, 0, len(cfg.Projects))
 	for name := range cfg.Projects {
 		names = append(names, name)
@@ -141,9 +145,13 @@ func projectForDirectory(cfg *userLaunchConfig, dir, wantedID string) (string, p
 		}
 		if len(path) > best {
 			selected, selectedName, best = entry, name, len(path)
+			ambiguous = false
 		} else if len(path) == best {
-			return "", selected, false, fmt.Errorf("multiple projects match directory %q and identity %q", dir, wantedID)
+			ambiguous = true
 		}
+	}
+	if ambiguous {
+		return "", selected, false, fmt.Errorf("multiple projects match directory %q and identity %q", dir, wantedID)
 	}
 	if best >= 0 {
 		return selectedName, selected, true, nil

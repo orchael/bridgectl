@@ -74,7 +74,11 @@ func normalizedSetupRemote(raw string) string {
 		}
 		raw = host + "/" + strings.TrimPrefix(u.Path, "/")
 	} else if at := strings.IndexByte(raw, ':'); at > 0 && !strings.Contains(raw[:at], "/") {
-		raw = strings.ToLower(strings.TrimPrefix(raw[:at], "git@")) + "/" + raw[at+1:]
+		host := raw[:at]
+		if _, withoutUser, ok := strings.Cut(host, "@"); ok {
+			host = withoutUser
+		}
+		raw = strings.ToLower(host) + "/" + raw[at+1:]
 	} else if host, path, ok := strings.Cut(raw, "/"); ok {
 		raw = strings.ToLower(host) + "/" + path
 	}
@@ -142,6 +146,7 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 	// A named project is also a directory mapping. The most specific
 	// matching entry wins, regardless of alias spelling or YAML order.
 	bestProject := -1
+	ambiguousProject := false
 	var selectedProject fileConfig
 	names := make([]string, 0, len(user.Projects))
 	for name := range user.Projects {
@@ -185,14 +190,18 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 					continue
 				}
 				if len(root) == bestProject {
-					return nil, fmt.Errorf("multiple user projects match directory %q and identity %q", repoPath, projectID)
+					ambiguousProject = true
 				}
 				if len(root) > bestProject {
 					selectedProject = entry.fileConfig
 					bestProject = len(root)
+					ambiguousProject = false
 				}
 			}
 		}
+	}
+	if ambiguousProject {
+		return nil, fmt.Errorf("multiple user projects match directory %q and identity %q", repoPath, projectID)
 	}
 	if bestProject >= 0 {
 		cfg.apply(selectedProject)

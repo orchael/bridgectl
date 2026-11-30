@@ -33,7 +33,9 @@ func (p *Policy) ValidateRepoPath(repoPath string) error {
 	if err != nil {
 		return fmt.Errorf("%w: resolve path: %v", ErrInvalidArgument, err)
 	}
+	abs = canonicalSessionDirectory(abs)
 	for _, pattern := range p.AllowedPaths {
+		pattern = canonicalAllowedPattern(pattern)
 		matched, err := filepath.Match(pattern, abs)
 		if err != nil {
 			continue
@@ -52,6 +54,19 @@ func (p *Policy) ValidateRepoPath(repoPath string) error {
 		}
 	}
 	return fmt.Errorf("%w: repo_path %q is not under any allowed path", ErrInvalidArgument, repoPath)
+}
+
+func canonicalAllowedPattern(pattern string) string {
+	index := strings.IndexAny(pattern, "*?[")
+	if index < 0 {
+		return canonicalSessionDirectory(pattern)
+	}
+	// Resolve only complete path components before the first glob token.
+	separator := strings.LastIndex(pattern[:index], string(filepath.Separator))
+	if separator <= 0 {
+		return pattern
+	}
+	return canonicalSessionDirectory(pattern[:separator]) + pattern[separator:]
 }
 
 // ValidateInput checks that input text does not exceed the maximum size.

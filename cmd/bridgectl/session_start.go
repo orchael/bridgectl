@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/orchael/bridgectl/internal/bridgecontrol"
+	"github.com/orchael/bridgectl/internal/bridgeorigin"
 	"github.com/orchael/bridgectl/internal/localserver"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -139,8 +140,11 @@ func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) erro
 		}
 		launch.BridgeURL = origin
 	}
-	if err == nil && launch.BridgeURL != "" && enrollment.BridgeURL != launch.BridgeURL {
-		return fmt.Errorf("bridge preflight failed: enrolled with %s, but launch requires %s; run bridgectl login %s --force; agent not started", enrollment.BridgeURL, launch.BridgeURL, launch.BridgeURL)
+	if err == nil && launch.BridgeURL != "" {
+		enrolledOrigin, originErr := bridgeorigin.Canonical(enrollment.BridgeURL)
+		if originErr != nil || enrolledOrigin != launch.BridgeURL {
+			return fmt.Errorf("bridge preflight failed: enrolled with %s, but launch requires %s; run bridgectl login %s --force; agent not started", enrollment.BridgeURL, launch.BridgeURL, launch.BridgeURL)
+		}
 	}
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {

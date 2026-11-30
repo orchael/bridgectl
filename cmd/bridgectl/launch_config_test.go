@@ -54,6 +54,29 @@ func TestProjectIdentityOverridesKeepProviderAndSecretsAligned(t *testing.T) {
 	}
 }
 
+func TestProjectSelectionPrefersDeeperPathAfterParentTie(t *testing.T) {
+	parent := t.TempDir()
+	child := filepath.Join(parent, "repo")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &userLaunchConfig{Projects: map[string]projectEntry{
+		"a": {Path: parent, ID: "shared"}, "b": {Path: parent, ID: "shared"}, "z": {Path: child, ID: "shared"},
+	}}
+	name, _, matched, err := projectForDirectory(cfg, child, "shared")
+	if err != nil || !matched || name != "z" {
+		t.Fatalf("deeper project = %q, %v, %v", name, matched, err)
+	}
+}
+
+func TestNormalizedRemoteIgnoresCustomSSHUser(t *testing.T) {
+	scp := normalizedRemote("deploy@example.com:Team/Repo.git")
+	ssh := normalizedRemote("ssh://deploy@example.com/Team/Repo.git")
+	if scp != ssh || scp != "example.com/Team/Repo" {
+		t.Fatalf("SCP %q != SSH URL %q", scp, ssh)
+	}
+}
+
 func TestInitCreatesOptionalConfigWithoutOverwrite(t *testing.T) {
 	repo := t.TempDir()
 	cmd := newInitCmd()
@@ -222,7 +245,7 @@ func TestBridgeChoiceAndNoninteractiveFailure(t *testing.T) {
 func TestPreflightOptionalBridgeIgnoresMalformedTelemetryCredential(t *testing.T) {
 	t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
 	metadataPath, secretPath := bridgeStatePaths()
-	if err := atomicJSON(metadataPath, bridgeEnrollment{BridgeURL: "https://bridge.example", InstallationID: "machine"}); err != nil {
+	if err := atomicJSON(metadataPath, bridgeEnrollment{BridgeURL: "https://BRIDGE.example", InstallationID: "machine"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(secretPath, []byte(`{"collector_credential":"broken"}`), 0o600); err != nil {

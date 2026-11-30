@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -38,8 +39,9 @@ type Options struct {
 }
 
 type Coordinator struct {
-	opts  Options
-	group singleflight.Group
+	opts      Options
+	group     singleflight.Group
+	repoLocks sync.Map // canonical repo path -> *sync.Mutex
 }
 
 type projectSnapshot struct {
@@ -62,7 +64,15 @@ func (s *projectSnapshot) Prepare(ctx context.Context, baseEnv []string) ([]stri
 			baseEnv = os.Environ()
 		}
 	}
-	return s.coordinator.prepareConfigured(ctx, s.repoPath, s.configPath, s.config, baseEnv)
+	envHash := sha256.Sum256([]byte(strings.Join(baseEnv, "\x00")))
+	key := s.repoPath + "\x00" + s.fingerprint + "\x00" + fmt.Sprintf("%x", envHash)
+	value, err, _ := s.coordinator.group.Do(key, func() (any, error) {
+		return s.coordinator.prepareConfigured(ctx, s.repoPath, s.configPath, s.config, baseEnv)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append([]string(nil), value.([]string)...), nil
 }
 
 func (c *Coordinator) SnapshotProject(repoPath, projectID, projectAlias string) (bridge.RepoSetupSnapshot, error) {
@@ -179,29 +189,17 @@ func (c *Coordinator) PrepareProject(ctx context.Context, repoPath, projectID, p
 	if !c.opts.Enabled {
 		return append([]string(nil), baseEnv...), nil
 	}
-	cleanRepo, configPath, err := resolveConfigPath(repoPath, c.opts.ConfigPath)
-	if err != nil {
-		return nil, err
-	}
-	key := cleanRepo + "\x00" + projectID + "\x00" + projectAlias
-	env, err, _ := c.group.Do(key, func() (any, error) {
-		return c.prepareOnce(ctx, cleanRepo, configPath, projectID, projectAlias, baseEnv)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return append([]string(nil), env.([]string)...), nil
-}
-
-func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath, projectID, projectAlias string, baseEnv []string) ([]string, error) {
-	cfg, err := effectiveConfigFor(repoPath, configPath, projectID, projectAlias)
+	snapshot, err := c.SnapshotProject(repoPath, projectID, projectAlias)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSetupFailed, err)
 	}
-	return c.prepareConfigured(ctx, repoPath, configPath, cfg, baseEnv)
+	return snapshot.Prepare(ctx, baseEnv)
 }
 
 func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, configPath string, cfg *fileConfig, baseEnv []string) ([]string, error) {
+	lock, _ := c.repoLocks.LoadOrStore(repoPath, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 	if len(cfg.Setup) == 0 && len(cfg.Env) == 0 {
 		return append([]string(nil), baseEnv...), nil
 	}

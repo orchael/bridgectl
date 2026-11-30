@@ -7,16 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/internal/auth"
 	"github.com/orchael/bridgectl/internal/bridge"
 	"github.com/orchael/bridgectl/internal/bridgecontrol"
+	"github.com/orchael/bridgectl/internal/bridgeorigin"
 	"github.com/orchael/bridgectl/internal/enrollment"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -239,7 +238,7 @@ func (s *BridgeServer) checkBridgeOrigins(expectedURLs ...string) error {
 			continue
 		}
 		anyExpected = true
-		if _, err := bridgeOrigin(expected); err != nil {
+		if _, err := bridgeorigin.Canonical(expected); err != nil {
 			return fmt.Errorf("invalid required Bridge origin %q: %w", expected, err)
 		}
 	}
@@ -270,24 +269,16 @@ func compareBridgeOrigins(enrolled string, expectedURLs ...string) error {
 		if expected == "" {
 			continue
 		}
-		want, err := bridgeOrigin(expected)
+		want, err := bridgeorigin.Canonical(expected)
 		if err != nil {
 			return fmt.Errorf("invalid required Bridge origin %q: %w", expected, err)
 		}
-		got, err := bridgeOrigin(enrolled)
+		got, err := bridgeorigin.Canonical(enrolled)
 		if err != nil || got != want {
 			return fmt.Errorf("enrolled with %q, but launch requires %q; run bridgectl login --force on the execution host", enrolled, expected)
 		}
 	}
 	return nil
-}
-
-func bridgeOrigin(raw string) (string, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", errors.New("bridge URL must be an HTTPS origin")
-	}
-	return "https://" + strings.ToLower(u.Host), nil
 }
 
 func (s *BridgeServer) StopSession(ctx context.Context, req *bridgev1.StopSessionRequest) (*bridgev1.StopSessionResponse, error) {
