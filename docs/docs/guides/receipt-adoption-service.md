@@ -168,3 +168,21 @@ The user reported that `TestDelegatedCgroupIntegration` passed at bridgectl
 commit `50f75b9e554e1da9875f2c399d5c6be849a1291e` on a separate host. This is
 external evidence for the low-level fixture only; it was not rerun on this
 read-only-cgroup host and does not prove the protected runtime or receipt.
+
+## GATE-27 consume binding checkpoint
+
+`PrepareConsume` validates the pinned Desktops v2 fence against the exact
+workspace, lease generation and installation, then maps its operation, action
+and effect ID into the consume-v2 request with the v2 binding digest and the
+supplied host incarnation and previous/next checkpoints. It performs no network
+request and does not authorize a local effect. A current lease, protected
+monotonic checkpoint and atomic local gate remain mandatory; historical
+checkpoint lookup is not proof of any of them. The local service and readiness
+remain disabled.
+
+On this development host, an explicit disposable fixture attempt failed while
+creating its unique child directory under `/sys/fs/cgroup` with `permission
+denied`; the cgroup mount is read-only. No existing cgroup was modified. The
+separately reported fixture success at `50f75b9` remains low-level evidence and
+does not prove protected containment, host rollback resistance or a trusted
+termination signer.
