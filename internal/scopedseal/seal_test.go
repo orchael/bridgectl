@@ -78,9 +78,6 @@ func fixture(t *testing.T) (Protocol, *fakeStore, *fakeBoundary, Binding, ed2551
 func TestSealNeverStartedReplayAndReceiptIntegrity(t *testing.T) {
 	p, s, _, b, pub := fixture(t)
 	ctx := context.Background()
-	if _, err := p.Seal(ctx, b); !errors.Is(err, ErrPending) {
-		t.Fatal(err)
-	}
 	if err := p.Prepare(ctx, b, "boundary-1"); err != nil {
 		t.Fatal(err)
 	}

@@ -109,3 +109,65 @@ func TestFileStoreRejectsUnsafeDirectory(t *testing.T) {
 		t.Fatal("accepted shared directory")
 	}
 }
+
+func TestUnknownSealDenialSurvivesRecovery(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := CreateFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _, boundary, binding, _ := fixture(t)
+	p.Store = store
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if receipt, err := p.Seal(ctx, binding); receipt != nil || !errors.Is(err, ErrPending) {
+			t.Fatalf("unknown seal: %+v %v", receipt, err)
+		}
+	}
+	store, err = OpenFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Store = store
+	if err := p.Prepare(ctx, binding, "boundary"); !errors.Is(err, ErrSealed) {
+		t.Fatalf("delayed prepare: %v", err)
+	}
+	if err := p.Start(ctx, binding); !errors.Is(err, ErrSealed) {
+		t.Fatalf("delayed start: %v", err)
+	}
+	if err := p.Input(ctx, binding, func() error { t.Error("late input delivered"); return nil }); !errors.Is(err, ErrPending) {
+		t.Fatalf("delayed input: %v", err)
+	}
+	if boundary.launches != 0 {
+		t.Fatal("launched after seal")
+	}
+	if receipt, err := p.Seal(ctx, binding); receipt != nil || !errors.Is(err, ErrPending) {
+		t.Fatalf("recovery must not invent proof: %+v %v", receipt, err)
+	}
+}
+
+func TestConcurrentPrepareAndSealDeniesDelayedStart(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		p, _, _, binding, _ := fixture(t)
+		ctx := context.Background()
+		begin := make(chan struct{})
+		prepared := make(chan error, 1)
+		sealed := make(chan error, 1)
+		go func() { <-begin; prepared <- p.Prepare(ctx, binding, "boundary") }()
+		go func() { <-begin; _, err := p.Seal(ctx, binding); sealed <- err }()
+		close(begin)
+		prepareErr, sealErr := <-prepared, <-sealed
+		if prepareErr != nil && !errors.Is(prepareErr, ErrSealed) {
+			t.Fatalf("prepare: %v", prepareErr)
+		}
+		if sealErr != nil && !errors.Is(sealErr, ErrPending) {
+			t.Fatalf("seal: %v", sealErr)
+		}
+		if err := p.Start(ctx, binding); !errors.Is(err, ErrSealed) {
+			t.Fatalf("start after seal: %v", err)
+		}
+	}
+}

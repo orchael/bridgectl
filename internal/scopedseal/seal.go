@@ -110,16 +110,24 @@ func (p Protocol) Prepare(ctx context.Context, b Binding, boundaryID string) err
 	if p.Store == nil || !b.valid() || boundaryID == "" {
 		return ErrBinding
 	}
-	_, err := p.Store.Update(ctx, b, func(r *Record) (*Record, error) {
-		if r != nil {
-			if r.Binding != b || r.BoundaryID != boundaryID {
-				return nil, ErrBinding
+	return p.Store.WithLock(ctx, b, func() error {
+		_, err := p.Store.Update(ctx, b, func(r *Record) (*Record, error) {
+			if r != nil {
+				if r.Binding != b {
+					return nil, ErrBinding
+				}
+				if r.State == "sealed_unknown" {
+					return nil, ErrSealed
+				}
+				if r.BoundaryID != boundaryID {
+					return nil, ErrBinding
+				}
+				return r, nil
 			}
-			return r, nil
-		}
-		return &Record{Binding: b, State: "prepared", BoundaryID: boundaryID}, nil
+			return &Record{Binding: b, State: "prepared", BoundaryID: boundaryID}, nil
+		})
+		return err
 	})
-	return err
 }
 
 // Start persists intent in a separate transaction before invoking the boundary.
@@ -166,7 +174,17 @@ func (p Protocol) Seal(ctx context.Context, b Binding) (*Receipt, error) {
 	var receipt *Receipt
 	err := p.Store.WithLock(ctx, b, func() error {
 		r, err := p.Store.Update(ctx, b, func(r *Record) (*Record, error) {
-			if r == nil || r.Binding != b || r.BoundaryID == "" {
+			if r == nil {
+				// Persist a denial even though absence cannot prove never-started.
+				return &Record{Binding: b, State: "sealed_unknown"}, nil
+			}
+			if r.Binding != b {
+				return nil, ErrPending
+			}
+			if r.State == "sealed_unknown" {
+				return r, nil
+			}
+			if r.BoundaryID == "" {
 				return nil, ErrPending
 			}
 			switch r.State {
@@ -182,6 +200,9 @@ func (p Protocol) Seal(ctx context.Context, b Binding) (*Receipt, error) {
 		})
 		if err != nil {
 			return err
+		}
+		if r.State == "sealed_unknown" {
+			return ErrPending
 		}
 		outcome := "never_started"
 		if r.State == "sealed_pending" {
