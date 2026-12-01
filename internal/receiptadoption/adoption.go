@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -140,8 +139,7 @@ func privateDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || int(sys.Uid) != os.Geteuid() || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if !secureJournalOwner(st, false) || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
 		return ErrPending
 	}
 	return nil
@@ -174,8 +172,7 @@ func (j *Journal) open() (*bolt.DB, error) {
 	if err != nil {
 		return nil, ErrPending
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || int(sys.Uid) != os.Geteuid() || sys.Nlink != 1 || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if !secureJournalOwner(st, true) || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
 		return nil, ErrPending
 	}
 	db, err := bolt.Open(j.path, 0600, &bolt.Options{Timeout: time.Second})
