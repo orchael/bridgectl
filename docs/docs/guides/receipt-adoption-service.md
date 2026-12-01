@@ -186,3 +186,22 @@ denied`; the cgroup mount is read-only. No existing cgroup was modified. The
 separately reported fixture success at `50f75b9` remains low-level evidence and
 does not prove protected containment, host rollback resistance or a trusted
 termination signer.
+
+## PROVIDER-28 adapter checkpoint
+
+`internal/runprovider` supplies a Linux-only HTTP handler and the blocking
+`adapter(ctx, unixSocket)` callback shape documented by desktopctl PR #405
+at `d6d3f8f5ac4572a308565dd4404a1226f9e8466b`. The handler forwards only
+`POST /v1/responses`, bounds request and response bodies, strips caller headers,
+and checks the Unix server's root UID via `SO_PEERCRED`. Callback cancellation
+cancels in-flight relay requests. The desktopctl relay separately authenticates
+the connecting dedicated run UID. No provider secret enters this component.
+
+This is not yet a production launcher. The callback requires an `OwnedWork`
+implementation that creates an exclusive per-run network namespace and run
+identity, serves HTTP only inside that namespace, and stops and reaps the
+work process and listener before returning. That implementation and an
+authoritative session-long lease fence are not present or registered. The
+existing shared-loopback Codex provider cannot supply that isolation. The
+protected cgroup termination receipt and trusted gate are also still missing;
+therefore no capability or runtime readiness is enabled by this package.
