@@ -43,7 +43,7 @@ Running bridgectl with no subcommand is shorthand for
 		Version:       version,
 		Args:          cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return startSession(args, bareProvider, bareProject, bareTimeout, bareNoTTY, bareRemote, bareCert, bareKey, bareJWTKey, bareServerName)
+			return startSession(cmd, args, bareProvider, bareProject, bareTimeout, bareNoTTY, bareRemote, bareCert, bareKey, bareJWTKey, bareServerName, false)
 		},
 	}
 	root.Flags().StringVarP(&bareProvider, "provider", "p", "claude", "AI provider (claude, codex, opencode, gemini, echo)")
@@ -53,6 +53,7 @@ Running bridgectl with no subcommand is shorthand for
 	addRemoteFlags(root, &bareRemote, &bareCert, &bareKey, &bareJWTKey, &bareServerName)
 
 	root.AddCommand(
+		newInitCmd(),
 		newRunCmd(),
 		newSessionCmd(),
 		newServerCmd(),

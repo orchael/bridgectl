@@ -10,6 +10,12 @@ A standalone gRPC daemon and SDK that manages AI agent subprocess lifecycles and
 
 Supported providers: **Claude**, **Codex**, **OpenCode**, **Gemini**
 
+To start an agent, run `bridgectl "$PWD"` or just `bridgectl`. Optional
+`~/.config/bridgectl/projects.yaml` settings choose global and per-directory
+defaults; a repository's `.bridgectl.yaml` can override them. No repository
+file is required. See [agent launch configuration](docs/docs/reference/configuration.md#agent-launch-configuration)
+for prelaunch scripts, Bridge login, named projects, and agent-only secrets.
+
 Claude and Codex expose structured working, waiting, and idle status through
 `bridgectl session list` and the public Go/gRPC API. This works without a hosted
 service or telemetry. See [session status](docs/docs/guides/session-status.md)

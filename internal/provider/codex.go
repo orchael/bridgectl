@@ -63,8 +63,21 @@ func (p *CodexProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConf
 	if err != nil {
 		return nil, err
 	}
-	if err := applyCodexHomeAuth(cmd); err != nil {
-		return nil, err
+	if !cfg.SecretWrapped {
+		if err := applyCodexHomeAuth(cmd); err != nil {
+			return nil, err
+		}
+	} else {
+		if home := os.Getenv("HOME"); home != "" {
+			cmd.Env = setEnvValue(cmd.Env, "HOME", home)
+		}
+		if _, err := resolveCodexAuth(cmd.Env); err == nil {
+			// Preserve a native or bridgectl-managed login while env-secrets
+			// supplies other variables to the child process.
+			if err := applyCodexHomeAuth(cmd); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// Bridgectl starts Codex inside a PTY even when the long-lived server was
 	// launched without an interactive terminal. Inheriting TERM=dumb makes

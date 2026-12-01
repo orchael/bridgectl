@@ -73,9 +73,9 @@ stdout. Useful for scripting, piping input, and automated tests.`,
 				return fmt.Errorf("%q is not a directory", absDir)
 			}
 			if noTTY {
-				return runSessionNoTTY(absDir, providerName, project, timeout)
+				return runSessionNoTTY(absDir, providerName, project, "", timeout, false, false, "")
 			}
-			return runSession(absDir, providerName, project, timeout)
+			return runSession(absDir, providerName, project, "", timeout, false, false, "")
 		},
 	}
 
@@ -87,7 +87,7 @@ stdout. Useful for scripting, piping input, and automated tests.`,
 	return cmd
 }
 
-func runSession(dir, providerName, project string, timeout time.Duration) error {
+func runSession(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
 	// Validate terminal before starting a session to avoid orphaning a
 	// provider process when stdin is not interactive.
 	fd := int(os.Stdin.Fd())
@@ -106,6 +106,11 @@ func runSession(dir, providerName, project string, timeout time.Duration) error 
 		return err
 	}
 	defer func() { _ = client.Close() }()
+	if reuse {
+		if err := verifyScopedLaunchSupport(client); err != nil {
+			return err
+		}
+	}
 	client.SetProject(project)
 
 	cols, rows := currentTTYSize()
@@ -115,15 +120,24 @@ func runSession(dir, providerName, project string, timeout time.Duration) error 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if _, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:   project,
-		SessionId:   sessionID,
-		RepoPath:    dir,
-		Provider:    providerName,
-		InitialCols: cols,
-		InitialRows: rows,
-	}); err != nil {
+	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+		ProjectId:            project,
+		SessionId:            sessionID,
+		RepoPath:             dir,
+		Provider:             providerName,
+		InitialCols:          cols,
+		InitialRows:          rows,
+		ReuseExisting:        reuse,
+		ProjectAlias:         projectAlias,
+		RequireBridgeControl: requireBridge,
+		ExpectedBridgeUrl:    expectedBridgeURL,
+	})
+	if err != nil {
 		return formatStartSessionError(err)
+	}
+	sessionID = started.SessionId
+	if started.Reused {
+		fmt.Fprintf(os.Stderr, "Resuming session %s\n", sessionID)
 	}
 
 	// Put terminal in raw mode.
@@ -172,13 +186,13 @@ func runSession(dir, providerName, project string, timeout time.Duration) error 
 				})
 				continue
 			}
-			// SIGINT/SIGTERM → stop session and let RecvAll unwind.
-			stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _ = client.StopSession(stopCtx, &bridgev1.StopSessionRequest{
-				SessionId: sessionID,
-				Force:     true,
-			})
-			stopCancel()
+			if started.Reused {
+				detached.Store(true)
+			} else {
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_, _ = client.StopSession(stopCtx, &bridgev1.StopSessionRequest{SessionId: sessionID, Force: true})
+				stopCancel()
+			}
 			cancel()
 			return
 		}
@@ -209,10 +223,17 @@ func runSession(dir, providerName, project string, timeout time.Duration) error 
 
 	// Receive session output → stdout.
 	display := newAttachDisplay(os.Stdout, os.Stderr, term.IsTerminal(int(os.Stdout.Fd())))
+	attached := false
 	err = stream.RecvAll(ctx, func(ev *bridgev1.AttachSessionEvent) error {
 		switch ev.Type {
+		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_ATTACHED:
+			attached = true
+			if started.Reused {
+				_, _ = client.ResizeSession(ctx, &bridgev1.ResizeSessionRequest{SessionId: sessionID, ClientId: stream.ClientID(), Cols: cols, Rows: rows})
+			}
+			return nil
 		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT:
-			if err := codexOutputAuthExpiredError(providerName, &outputTail, ev.Payload); err != nil {
+			if err := codexAttachOutputAuthExpiredError(providerName, &outputTail, ev, started.Reused); err != nil {
 				return err
 			}
 			_, writeErr := os.Stdout.Write(ev.Payload)
@@ -228,8 +249,12 @@ func runSession(dir, providerName, project string, timeout time.Duration) error 
 			return nil
 		}
 	})
+	display.stopMouseReporting()
 	restore()
 	display.printDeferredNotices()
+	if !attached && !detached.Load() {
+		return attachStreamError(err, sessionID, "")
+	}
 
 	if detached.Load() {
 		fmt.Fprintf(os.Stderr, "\r\nDetached from session %s\r\n", sessionID)
@@ -316,7 +341,7 @@ func secureServerDiscoveryError() error {
 // runSessionNoTTY runs a session without a terminal, forwarding raw stdin to
 // the provider and writing output to stdout. Used for scripting, piping, and
 // automated tests (e.g. the echo provider in CI).
-func runSessionNoTTY(dir, providerName, project string, timeout time.Duration) error {
+func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
 	if err := ensureServer(); err != nil {
 		return err
 	}
@@ -326,6 +351,11 @@ func runSessionNoTTY(dir, providerName, project string, timeout time.Duration) e
 		return err
 	}
 	defer func() { _ = client.Close() }()
+	if reuse {
+		if err := verifyScopedLaunchSupport(client); err != nil {
+			return err
+		}
+	}
 	client.SetProject(project)
 
 	sessionID := uuid.NewString()
@@ -335,16 +365,22 @@ func runSessionNoTTY(dir, providerName, project string, timeout time.Duration) e
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if _, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
-		ProjectId:   project,
-		SessionId:   sessionID,
-		RepoPath:    dir,
-		Provider:    providerName,
-		InitialCols: 80,
-		InitialRows: 24,
-	}); err != nil {
+	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+		ProjectId:            project,
+		SessionId:            sessionID,
+		RepoPath:             dir,
+		Provider:             providerName,
+		InitialCols:          80,
+		InitialRows:          24,
+		ReuseExisting:        reuse,
+		ProjectAlias:         projectAlias,
+		RequireBridgeControl: requireBridge,
+		ExpectedBridgeUrl:    expectedBridgeURL,
+	})
+	if err != nil {
 		return formatStartSessionError(err)
 	}
+	sessionID = started.SessionId
 
 	stream, err := client.AttachSession(ctx, &bridgev1.AttachSessionRequest{
 		SessionId: sessionID,
@@ -375,12 +411,11 @@ func runSessionNoTTY(dir, providerName, project string, timeout time.Duration) e
 			SessionID: sessionID,
 			ClientID:  stream.ClientID(),
 			OnReadError: func(_ error) {
-				stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_, _ = client.StopSession(stopCtx, &bridgev1.StopSessionRequest{
-					SessionId: sessionID,
-					Force:     true,
-				})
-				stopCancel()
+				if !started.Reused {
+					stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
+					_, _ = client.StopSession(stopCtx, &bridgev1.StopSessionRequest{SessionId: sessionID, Force: true})
+					stopCancel()
+				}
 				cancel()
 			},
 		}}
@@ -394,7 +429,7 @@ func runSessionNoTTY(dir, providerName, project string, timeout time.Duration) e
 		}
 		switch ev.Type {
 		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT:
-			if err := codexOutputAuthExpiredError(providerName, &outputTail, ev.Payload); err != nil {
+			if err := codexAttachOutputAuthExpiredError(providerName, &outputTail, ev, started.Reused); err != nil {
 				return err
 			}
 			_, writeErr := os.Stdout.Write(ev.Payload)
@@ -436,6 +471,13 @@ func codexOutputAuthExpiredError(providerName string, tail *strings.Builder, pay
 	}
 	appendProviderOutputTail(tail, payload)
 	return codexAuthExpiredError(providerName, tail.String())
+}
+
+func codexAttachOutputAuthExpiredError(providerName string, tail *strings.Builder, ev *bridgev1.AttachSessionEvent, reused bool) error {
+	if reused && ev.GetReplay() {
+		return nil
+	}
+	return codexOutputAuthExpiredError(providerName, tail, ev.GetPayload())
 }
 
 func codexAuthExpiredError(providerName, text string) error {

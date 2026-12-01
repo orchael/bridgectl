@@ -3,15 +3,19 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/internal/auth"
 	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/bridgecontrol"
+	"github.com/orchael/bridgectl/internal/bridgeorigin"
 	"github.com/orchael/bridgectl/internal/enrollment"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -116,6 +120,9 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 	if err := validateStringField("project_id", req.ProjectId, maxProjectIDLen, false); err != nil {
 		return nil, err
 	}
+	if err := validateOptionalStringField("project_alias", req.ProjectAlias, maxProjectIDLen, false); err != nil {
+		return nil, err
+	}
 	if err := validateUUIDField("session_id", req.SessionId); err != nil {
 		return nil, err
 	}
@@ -147,15 +154,48 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 	}
 
 	s.logger.Info("starting session", "session_id", req.SessionId, "project_id", req.ProjectId, "provider", req.Provider, "repo_path", req.RepoPath)
-	info, err := s.supervisor.Start(ctx, bridge.SessionConfig{
-		SessionID:   req.SessionId,
-		ProjectID:   req.ProjectId,
-		RepoPath:    req.RepoPath,
-		Options:     opts,
-		Fallbacks:   s.providerFallbacks[req.Provider],
-		InitialCols: req.InitialCols,
-		InitialRows: req.InitialRows,
-	})
+	sessionCfg := bridge.SessionConfig{
+		SessionID:    req.SessionId,
+		ProjectID:    req.ProjectId,
+		ProjectAlias: req.ProjectAlias,
+		RepoPath:     req.RepoPath,
+		Options:      opts,
+		Fallbacks:    s.providerFallbacks[req.Provider],
+		InitialCols:  req.InitialCols,
+		InitialRows:  req.InitialRows,
+	}
+	if err := s.supervisor.SnapshotSetup(&sessionCfg); err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "launch configuration on execution host: %v; agent not started", err)
+	}
+	hostRequiresBridge, err := s.supervisor.BridgeRequired(sessionCfg)
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge policy on execution host: %v; agent not started", err)
+	}
+	hostBridgeURL, err := s.supervisor.BridgeURL(sessionCfg)
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge policy on execution host: %v; agent not started", err)
+	}
+	if err := s.checkBridgeOrigins(req.ExpectedBridgeUrl, hostBridgeURL); err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge origin on execution host: %v; agent not started", err)
+	}
+	if req.RequireBridgeControl || hostRequiresBridge {
+		if err := s.requireBridgeControl(req.ExpectedBridgeUrl, hostBridgeURL); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge control on execution host: %v; agent not started", err)
+		}
+		sessionCfg.CheckBridgeReady = func() error { return s.requireBridgeControl(req.ExpectedBridgeUrl, hostBridgeURL) }
+	} else if req.ExpectedBridgeUrl != "" || hostBridgeURL != "" {
+		sessionCfg.CheckBridgeReady = func() error { return s.checkBridgeOrigins(req.ExpectedBridgeUrl, hostBridgeURL) }
+	}
+	var info *bridge.SessionInfo
+	var reused bool
+	if req.ReuseExisting {
+		// A reusable launch must match the provider that actually runs.
+		// Provider fallback would silently change that identity.
+		sessionCfg.Fallbacks = nil
+		info, reused, err = s.supervisor.StartOrReuse(ctx, sessionCfg)
+	} else {
+		info, err = s.supervisor.Start(ctx, sessionCfg)
+	}
 	if err != nil {
 		s.logger.Warn("start session failed", "session_id", req.SessionId, "error", err)
 		return nil, mapBridgeError(err, "start session")
@@ -165,7 +205,83 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		SessionId: info.SessionID,
 		Status:    mapState(info.State),
 		CreatedAt: timestamppb.New(info.CreatedAt),
+		Reused:    reused,
 	}, nil
+}
+
+func (s *BridgeServer) requireBridgeControl(expectedURLs ...string) error {
+	if s.diagnoseStateDir == "" {
+		return errors.New("control state is unavailable; run bridgectl login on the execution host")
+	}
+	state, err := bridgecontrol.ReadStatus(filepath.Join(s.diagnoseStateDir, bridgecontrol.StatusFileName))
+	if err != nil || state.State != bridgecontrol.StateConnected || time.Since(state.UpdatedAt) >= bridgecontrol.StatusStaleAfter {
+		return errors.New("not connected; run bridgectl login on the execution host")
+	}
+	data, err := os.ReadFile(filepath.Join(s.diagnoseStateDir, "bridge-enrollment.json"))
+	if err != nil {
+		return errors.New("enrollment is missing; run bridgectl login on the execution host")
+	}
+	var enrollment struct {
+		InstallationID  string `json:"installation_id"`
+		ControlEndpoint string `json:"control_endpoint"`
+		BridgeURL       string `json:"bridge_url"`
+	}
+	if json.Unmarshal(data, &enrollment) != nil || enrollment.InstallationID == "" || enrollment.ControlEndpoint == "" || enrollment.InstallationID != state.InstallationID {
+		return errors.New("control enrollment does not match the active connection; run bridgectl login --force on the execution host")
+	}
+	return compareBridgeOrigins(enrollment.BridgeURL, expectedURLs...)
+}
+
+// checkBridgeOrigins rejects an existing enrollment for a different Bridge
+// even when continuous control connectivity is optional for the launch.
+func (s *BridgeServer) checkBridgeOrigins(expectedURLs ...string) error {
+	anyExpected := false
+	for _, expected := range expectedURLs {
+		if expected == "" {
+			continue
+		}
+		anyExpected = true
+		if _, err := bridgeorigin.Canonical(expected); err != nil {
+			return fmt.Errorf("invalid required Bridge origin %q: %w", expected, err)
+		}
+	}
+	if !anyExpected {
+		return nil
+	}
+	if s.diagnoseStateDir == "" {
+		return errors.New("enrollment state is unavailable on the execution host")
+	}
+	data, err := os.ReadFile(filepath.Join(s.diagnoseStateDir, "bridge-enrollment.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read enrollment: %w", err)
+	}
+	var enrollment struct {
+		BridgeURL string `json:"bridge_url"`
+	}
+	if err := json.Unmarshal(data, &enrollment); err != nil {
+		return fmt.Errorf("parse enrollment: %w", err)
+	}
+	return compareBridgeOrigins(enrollment.BridgeURL, expectedURLs...)
+}
+
+func compareBridgeOrigins(enrolled string, expectedURLs ...string) error {
+	for _, expected := range expectedURLs {
+		if expected == "" {
+			continue
+		}
+		want, err := bridgeorigin.Canonical(expected)
+		if err != nil {
+			return fmt.Errorf("invalid required Bridge origin %q: %w", expected, err)
+		}
+		got, err := bridgeorigin.Canonical(enrolled)
+		if err != nil || got != want {
+			return fmt.Errorf("enrolled with %q, but launch requires %q; run bridgectl login --force on the execution host", enrolled, expected)
+		}
+	}
+	return nil
 }
 
 func (s *BridgeServer) StopSession(ctx context.Context, req *bridgev1.StopSessionRequest) (*bridgev1.StopSessionResponse, error) {
@@ -564,7 +680,7 @@ func mapBridgeError(err error, op string) error {
 		return status.Errorf(codes.PermissionDenied, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrProviderUnavailable), errors.Is(err, bridge.ErrSessionRecoveryUnavailable), errors.Is(err, bridge.ErrSupervisorShuttingDown):
 		return status.Errorf(codes.Unavailable, "%s: %v", op, err)
-	case errors.Is(err, bridge.ErrRepoSetupFailed):
+	case errors.Is(err, bridge.ErrRepoSetupFailed), errors.Is(err, bridge.ErrBridgeUnavailable):
 		return status.Errorf(codes.FailedPrecondition, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrSessionLimitReached):
 		return status.Errorf(codes.ResourceExhausted, "%s: %v", op, err)
@@ -584,10 +700,11 @@ func (s *BridgeServer) Health(ctx context.Context, req *bridgev1.HealthRequest) 
 		providers = append(providers, item)
 	}
 	return &bridgev1.HealthResponse{
-		Status:           "serving",
-		Providers:        providers,
-		ServerInstanceId: s.serverInstanceID,
-		ServerVersion:    s.version,
+		Status:               "serving",
+		Providers:            providers,
+		ServerInstanceId:     s.serverInstanceID,
+		ServerVersion:        s.version,
+		SupportsScopedLaunch: true,
 	}, nil
 }
 

@@ -20,6 +20,9 @@ func TestBridgeURLPrecedenceAndHTTPS(t *testing.T) {
 	if got, _ := bridgeURL("https://flag.example"); got != "https://flag.example" {
 		t.Fatalf("flag precedence: %q", got)
 	}
+	if got, err := bridgeURL("https://FLAG.example:443"); err != nil || got != "https://flag.example" {
+		t.Fatalf("default HTTPS port: %q, %v", got, err)
+	}
 	if got, _ := bridgeURL(""); got != "https://env.example" {
 		t.Fatalf("env precedence: %q", got)
 	}
@@ -269,6 +272,7 @@ func TestValidateBridgeOriginURL(t *testing.T) {
 		wantErr    bool
 	}{
 		{"matching origin no query", "https://bridge.example/device", false, false},
+		{"equivalent uppercase host and default port", "https://BRIDGE.example:443/device", false, false},
 		{"matching origin with query when allowed", "https://bridge.example/device?user_code=ABCD-EFGH-JKLM", true, false},
 		{"query rejected when not allowed", "https://bridge.example/device?user_code=ABCD-EFGH-JKLM", false, true},
 		{"different host is phishing risk", "https://attacker.example/device", false, true},

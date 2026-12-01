@@ -454,4 +454,15 @@ func TestAttachCarriesCheckpointAtLastSeq(t *testing.T) {
 	viewer := dirtyViewer(40, 6)
 	_, _ = viewer.Write(state.Checkpoint)
 	assertSameScreen(t, ref, viewer)
+	ms.info.ExitRecorded = true
+	exited, err := s.Attach("s", "observer", 0, AttachRoleObserver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exited.LastSeq != state.LastSeq || len(exited.Checkpoint) == 0 {
+		t.Fatalf("exited last=%d checkpoint=%d", exited.LastSeq, len(exited.Checkpoint))
+	}
+	viewer = dirtyViewer(40, 6)
+	_, _ = viewer.Write(exited.Checkpoint)
+	assertSameScreen(t, ref, viewer)
 }
