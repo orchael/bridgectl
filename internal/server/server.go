@@ -182,6 +182,7 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		if err := s.requireBridgeControl(); err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge control on execution host: %v; agent not started", err)
 		}
+		sessionCfg.CheckBridgeReady = func() error { return s.requireBridgeControl() }
 	}
 	var info *bridge.SessionInfo
 	var reused bool
@@ -677,7 +678,7 @@ func mapBridgeError(err error, op string) error {
 		return status.Errorf(codes.PermissionDenied, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrProviderUnavailable), errors.Is(err, bridge.ErrSessionRecoveryUnavailable), errors.Is(err, bridge.ErrSupervisorShuttingDown):
 		return status.Errorf(codes.Unavailable, "%s: %v", op, err)
-	case errors.Is(err, bridge.ErrRepoSetupFailed):
+	case errors.Is(err, bridge.ErrRepoSetupFailed), errors.Is(err, bridge.ErrBridgeUnavailable):
 		return status.Errorf(codes.FailedPrecondition, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrSessionLimitReached):
 		return status.Errorf(codes.ResourceExhausted, "%s: %v", op, err)

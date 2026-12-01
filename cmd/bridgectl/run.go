@@ -233,7 +233,7 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 			}
 			return nil
 		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT:
-			if err := codexOutputAuthExpiredError(providerName, &outputTail, ev.Payload); err != nil {
+			if err := codexAttachOutputAuthExpiredError(providerName, &outputTail, ev, started.Reused); err != nil {
 				return err
 			}
 			_, writeErr := os.Stdout.Write(ev.Payload)
@@ -428,7 +428,7 @@ func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout ti
 		}
 		switch ev.Type {
 		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT:
-			if err := codexOutputAuthExpiredError(providerName, &outputTail, ev.Payload); err != nil {
+			if err := codexAttachOutputAuthExpiredError(providerName, &outputTail, ev, started.Reused); err != nil {
 				return err
 			}
 			_, writeErr := os.Stdout.Write(ev.Payload)
@@ -470,6 +470,13 @@ func codexOutputAuthExpiredError(providerName string, tail *strings.Builder, pay
 	}
 	appendProviderOutputTail(tail, payload)
 	return codexAuthExpiredError(providerName, tail.String())
+}
+
+func codexAttachOutputAuthExpiredError(providerName string, tail *strings.Builder, ev *bridgev1.AttachSessionEvent, reused bool) error {
+	if reused && ev.GetReplay() {
+		return nil
+	}
+	return codexOutputAuthExpiredError(providerName, tail, ev.GetPayload())
 }
 
 func codexAuthExpiredError(providerName, text string) error {

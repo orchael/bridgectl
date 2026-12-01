@@ -222,6 +222,7 @@ type SessionConfig struct {
 	SetupFingerprint  string
 	launchFingerprint string            // digest of caller options and environment before setup
 	SetupSnapshot     RepoSetupSnapshot // transient; never stored with session metadata
+	CheckBridgeReady  func() error      // transient execution-host readiness check
 	SecretWrapped     bool
 	SecretWrapper     []string // transient execution-host arguments; never secret values
 	// Fallbacks is an ordered list of provider IDs to try if the primary

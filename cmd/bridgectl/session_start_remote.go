@@ -179,7 +179,7 @@ func runRemoteSession(dir, providerName, project, projectAlias string, timeout t
 			}
 			return nil
 		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT:
-			if err := codexOutputAuthExpiredError(providerName, &outputTail, ev.Payload); err != nil {
+			if err := codexAttachOutputAuthExpiredError(providerName, &outputTail, ev, started.Reused); err != nil {
 				return err
 			}
 			_, writeErr := os.Stdout.Write(ev.Payload)
@@ -291,7 +291,7 @@ func runRemoteSessionNoTTY(dir, providerName, project, projectAlias string, time
 		}
 		switch ev.Type {
 		case bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT:
-			if err := codexOutputAuthExpiredError(providerName, &outputTail, ev.Payload); err != nil {
+			if err := codexAttachOutputAuthExpiredError(providerName, &outputTail, ev, started.Reused); err != nil {
 				return err
 			}
 			_, writeErr := os.Stdout.Write(ev.Payload)

@@ -238,6 +238,9 @@ func (s *Supervisor) StartOrReuse(ctx context.Context, cfg SessionConfig) (*Sess
 		return nil, false, err
 	}
 	defer release()
+	if err := checkBridgeReady(cfg); err != nil {
+		return nil, false, err
+	}
 	existing, err := s.findReusable(cfg)
 	if err != nil {
 		return nil, false, err
@@ -555,6 +558,16 @@ func trimSetupError(err error) string {
 	return strings.TrimPrefix(msg, ErrRepoSetupFailed.Error()+": ")
 }
 
+func checkBridgeReady(cfg SessionConfig) error {
+	if cfg.CheckBridgeReady == nil {
+		return nil
+	}
+	if err := cfg.CheckBridgeReady(); err != nil {
+		return fmt.Errorf("%w: %v; agent not started", ErrBridgeUnavailable, err)
+	}
+	return nil
+}
+
 func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -692,6 +705,9 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		cfg.InitialRows = 40
 	}
 
+	if err := checkBridgeReady(cfg); err != nil {
+		return nil, err
+	}
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	cmd, err := provider.BuildCommand(sessionCtx, cfg)
 	if err != nil {
@@ -732,6 +748,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	storedCfg.Env = nil // environment belongs only to the provider child process
 	storedCfg.SecretWrapper = nil
 	storedCfg.SetupSnapshot = nil
+	storedCfg.CheckBridgeReady = nil
 	ms := &managedSession{
 		screen: screen,
 		info: SessionInfo{
