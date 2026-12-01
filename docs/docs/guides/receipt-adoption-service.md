@@ -144,3 +144,27 @@ The cross-service consume/lookup proposal is in Bridge PR #72 at
 `docs/desktop-receipt-adoption-proposal.md` under FENCE-24. Until its authority
 and host rollback anchor are implemented and reconciled, the local service
 continues to return pending and runtime readiness remains disabled.
+
+## CONSUME-26 checkpoint
+
+Desktops PR #71 commit `03c78b92ecfa62514a7cc983238e4317128ac984`
+publishes `/api/machine/v2/bridge-key-adoptions/consume`. The isolated
+`ConsumeClient` uses the distinct `desktops:bridge-adoption-host` token and
+an independent pinned Ed25519 host signer. POST signs the ordered operation,
+binding digest, effect, action, host incarnation and previous/next checkpoint
+fields with `desktops-bridge-adoption-consume-v2\n`. After an uncertain reply,
+GET uses the original operation and effect IDs and binding-digest header; the
+client compares every returned field and the full request digest. A `202`,
+unavailable endpoint or mismatched response remains pending. A `200`
+`checkpoint_recorded` observation is historical, including after cancellation,
+and does not authorize a local effect or establish current lease validity.
+
+The client is not connected to the local service or runtime. A protected
+monotonic host incarnation and checkpoint, atomic local effect gate, v2
+termination signer and independently verifiable cgroup boundary are still
+required. Missing authority or any uncertainty must keep readiness closed.
+
+The user reported that `TestDelegatedCgroupIntegration` passed at bridgectl
+commit `50f75b9e554e1da9875f2c399d5c6be849a1291e` on a separate host. This is
+external evidence for the low-level fixture only; it was not rerun on this
+read-only-cgroup host and does not prove the protected runtime or receipt.
