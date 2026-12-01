@@ -1572,6 +1572,7 @@ func (s *Supervisor) Attach(sessionID, clientID string, afterSeq uint64, role At
 			Role:         AttachRoleObserver,
 			Replay:       ms.buf.After(afterSeq),
 			Live:         closed,
+			Checkpoint:   ms.screen.checkpoint(last),
 			ReplayGap:    oldest > 0 && afterSeq > 0 && afterSeq < oldest-1,
 			OldestSeq:    oldest,
 			LastSeq:      last,

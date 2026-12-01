@@ -71,6 +71,26 @@ func TestCodexSecretWrapperPreservesManagedLogin(t *testing.T) {
 	}
 }
 
+func TestCodexSecretWrapperUsesHostHomeAfterSetupOverride(t *testing.T) {
+	clearCodexEnv(t)
+	hostHome := os.Getenv("HOME")
+	managed := filepath.Join(hostHome, ".config", "bridgectl", "codex-home")
+	writeLifecycleAuth(t, managed, lifecycleSeed)
+	cmd, err := newTestCodexProvider().BuildCommand(context.Background(), bridge.SessionConfig{
+		RepoPath: t.TempDir(), SecretWrapped: true,
+		Env: []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := envValue(cmd.Env, "HOME"); got != hostHome {
+		t.Fatalf("HOME=%q, want host home %q", got, hostHome)
+	}
+	if got := envValue(cmd.Env, "CODEX_HOME"); got != managed {
+		t.Fatalf("CODEX_HOME=%q, want %q", got, managed)
+	}
+}
+
 func TestCodexSecretWrapperUsesExistingAuthEnvironment(t *testing.T) {
 	clearCodexEnv(t)
 	home := os.Getenv("HOME")

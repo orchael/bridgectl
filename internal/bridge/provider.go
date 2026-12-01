@@ -51,11 +51,8 @@ func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, erro
 			if err != nil {
 				continue
 			}
-			if workDir != "" {
-				rel, err := filepath.Rel(wrapperRepoRoot(workDir), resolved)
-				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-					continue
-				}
+			if untrustedWrapperPath(resolved, workDir) {
+				continue
 			}
 			return append([]string{resolved}, wrapper[1:]...), nil
 		}
@@ -63,15 +60,37 @@ func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, erro
 	return nil, fmt.Errorf("%w: %s is not a trusted executable on the host PATH", exec.ErrNotFound, name)
 }
 
-func wrapperRepoRoot(workDir string) string {
+func wrapperRepoRoot(workDir string) (string, bool) {
 	for dir := workDir; ; dir = filepath.Dir(dir) {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return dir
+			return dir, true
 		}
 		if filepath.Dir(dir) == dir {
-			return workDir
+			return workDir, false
 		}
 	}
+}
+
+func untrustedWrapperPath(path, workDir string) bool {
+	if workDir == "" {
+		return false
+	}
+	root, isRepo := wrapperRepoRoot(workDir)
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	if !isRepo {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			userBin := filepath.Join(home, ".local", "bin")
+			binRel, err := filepath.Rel(userBin, path)
+			if err == nil && binRel != ".." && !strings.HasPrefix(binRel, ".."+string(os.PathSeparator)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // SecretProcessEnv gives env-secrets the execution host's AWS identity when
@@ -124,7 +143,6 @@ func SecretProcessEnv(childEnv, hostEnv []string, workDir ...string) []string {
 }
 
 func trustedWrapperPath(pathValue, workDir string) string {
-	root := wrapperRepoRoot(workDir)
 	var trusted []string
 	for _, dir := range filepath.SplitList(pathValue) {
 		if !filepath.IsAbs(dir) {
@@ -134,8 +152,7 @@ func trustedWrapperPath(pathValue, workDir string) string {
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(root, resolved)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		if untrustedWrapperPath(resolved, workDir) {
 			continue
 		}
 		trusted = append(trusted, resolved)

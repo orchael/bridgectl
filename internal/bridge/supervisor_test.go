@@ -383,6 +383,37 @@ func TestResolveSecretWrapperRejectsRepositoryExecutable(t *testing.T) {
 	}
 }
 
+func TestResolveSecretWrapperAllowsUserBinWithoutRepository(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	userBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(userBin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trusted := filepath.Join(userBin, "env-secrets")
+	if err := os.WriteFile(trusted, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "env-secrets"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := home + string(os.PathListSeparator) + userBin
+	wrapper, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=" + path}, home)
+	if err != nil || len(wrapper) != 1 || wrapper[0] != trusted {
+		t.Fatalf("host user wrapper = %v, %v", wrapper, err)
+	}
+	got := SecretProcessEnv(nil, []string{"PATH=" + path}, home)
+	if strings.Join(got, "\n") != "PATH="+userBin {
+		t.Fatalf("trusted PATH = %v", got)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=" + userBin}, home); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("repository user-bin wrapper accepted: %v", err)
+	}
+}
+
 func TestStartOrReuseRejectsChangedSetup(t *testing.T) {
 	registry := NewRegistry()
 	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
