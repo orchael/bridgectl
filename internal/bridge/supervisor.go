@@ -907,6 +907,11 @@ func (s *Supervisor) SnapshotSetup(cfg *SessionConfig) error {
 			return err
 		}
 		cfg.SetupSnapshot = snapshot
+		if cfg.ProjectAlias == "" {
+			if selected, ok := snapshot.(interface{ ProjectAlias() string }); ok {
+				cfg.ProjectAlias = selected.ProjectAlias()
+			}
+		}
 	}
 	return nil
 }

@@ -596,10 +596,11 @@ func persistBridgeEnrollment(tok deviceToken, name, expectedOrigin string) error
 	// substituting a fallback origin, and a value that differs from the
 	// origin this login actually talked to must be rejected rather than
 	// persisted, so a later doctor/telemetry run can't be pointed elsewhere.
-	if err := validateHTTPSURL(tok.BridgeURL); err != nil || tok.BridgeURL != expectedOrigin {
+	canonicalBridge, err := bridgeorigin.Canonical(tok.BridgeURL)
+	if err != nil || canonicalBridge != expectedOrigin {
 		return fmt.Errorf("invalid Bridge URL: bridge_url %q does not match the requested origin %q", tok.BridgeURL, expectedOrigin)
 	}
-	validatedBridge := tok.BridgeURL
+	validatedBridge := canonicalBridge
 	if err := validateHTTPSURL(tok.TelemetryEndpoint); err != nil {
 		return fmt.Errorf("invalid telemetry endpoint: %w", err)
 	}
@@ -689,7 +690,8 @@ func validateBridgeOriginURL(raw, expectedOrigin string, allowQuery bool) error 
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || (!allowQuery && (u.RawQuery != "" || u.ForceQuery)) {
 		return errors.New("must be an HTTPS URL without credentials or fragment")
 	}
-	if origin := u.Scheme + "://" + u.Host; origin != expectedOrigin {
+	origin, err := bridgeorigin.Canonical(u.Scheme + "://" + u.Host)
+	if err != nil || origin != expectedOrigin {
 		return fmt.Errorf("origin %q does not match Bridge origin %q", origin, expectedOrigin)
 	}
 	return nil

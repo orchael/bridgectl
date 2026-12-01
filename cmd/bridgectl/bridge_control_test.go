@@ -66,6 +66,20 @@ func TestPersistBridgeEnrollment_StoresControlFieldsWhenSchemaVersion2(t *testin
 	}
 }
 
+func TestPersistBridgeEnrollmentCanonicalizesEquivalentOrigin(t *testing.T) {
+	t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	tok := newControlDeviceToken()
+	tok.BridgeURL = "https://BRIDGE.example:443/"
+	if err := persistBridgeEnrollment(tok, "laptop", "https://bridge.example"); err != nil {
+		t.Fatal(err)
+	}
+	enrollment, err := readEnrollmentMetadata()
+	if err != nil || enrollment.BridgeURL != "https://bridge.example" {
+		t.Fatalf("canonical enrollment = %+v, %v", enrollment, err)
+	}
+}
+
 // TestPersistBridgeEnrollment_OldEnrollmentHasNoControlFields covers logging
 // into a Bridge deployment that predates PR #16: the response has no
 // schema_version/control_endpoint/control_credential, and enrollment must

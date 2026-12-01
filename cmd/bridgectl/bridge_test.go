@@ -272,6 +272,7 @@ func TestValidateBridgeOriginURL(t *testing.T) {
 		wantErr    bool
 	}{
 		{"matching origin no query", "https://bridge.example/device", false, false},
+		{"equivalent uppercase host and default port", "https://BRIDGE.example:443/device", false, false},
 		{"matching origin with query when allowed", "https://bridge.example/device?user_code=ABCD-EFGH-JKLM", true, false},
 		{"query rejected when not allowed", "https://bridge.example/device?user_code=ABCD-EFGH-JKLM", false, true},
 		{"different host is phishing risk", "https://attacker.example/device", false, true},

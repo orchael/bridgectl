@@ -87,7 +87,8 @@ type projectSnapshot struct {
 	repoPath, repoRoot, configPath, fingerprint string
 }
 
-func (s *projectSnapshot) Fingerprint() string { return s.fingerprint }
+func (s *projectSnapshot) Fingerprint() string  { return s.fingerprint }
+func (s *projectSnapshot) ProjectAlias() string { return s.config.selectedAlias }
 func (s *projectSnapshot) BridgeRequired() bool {
 	return s.config.Bridge.Required != nil && *s.config.Bridge.Required
 }
@@ -123,7 +124,6 @@ func (s *projectSnapshot) Prepare(ctx context.Context, baseEnv []string) ([]stri
 				return append([]string(nil), outcome.Val.([]string)...), nil
 			}
 			if errors.Is(outcome.Err, context.Canceled) && ctx.Err() == nil && attempt == 0 {
-				s.coordinator.group.Forget(key)
 				continue
 			}
 			return nil, outcome.Err
@@ -152,13 +152,14 @@ func (c *Coordinator) SnapshotProject(repoPath, projectID, projectAlias string) 
 }
 
 type fileConfig struct {
-	Version int               `yaml:"version"`
-	Shell   string            `yaml:"shell"`
-	Setup   []string          `yaml:"setup"`
-	Env     map[string]string `yaml:"env"`
-	Timeout string            `yaml:"timeout"`
-	Secrets *secretConfig     `yaml:"secrets"`
-	Bridge  struct {
+	selectedAlias string
+	Version       int               `yaml:"version"`
+	Shell         string            `yaml:"shell"`
+	Setup         []string          `yaml:"setup"`
+	Env           map[string]string `yaml:"env"`
+	Timeout       string            `yaml:"timeout"`
+	Secrets       *secretConfig     `yaml:"secrets"`
+	Bridge        struct {
 		Required *bool  `yaml:"required"`
 		URL      string `yaml:"url"`
 	} `yaml:"bridge"`

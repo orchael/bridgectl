@@ -160,7 +160,8 @@ func TestCancelledSetupWaiterReturnsBeforeRepositoryLockRelease(t *testing.T) {
 
 func TestCancelledSharedSetupCanBeRetriedByLiveCaller(t *testing.T) {
 	repo := t.TempDir()
-	writeSetup(t, repo, "version: 1\nsetup:\n  - export SETUP_RETRIED=yes\n")
+	countFile := filepath.Join(repo, "setup-count")
+	writeSetup(t, repo, fmt.Sprintf("version: 1\nsetup:\n  - printf x >> %q; export SETUP_RETRIED=yes\n", countFile))
 	c := NewCoordinator(Options{Enabled: true})
 	raw, err := c.SnapshotProject(repo, "project", "")
 	if err != nil {
@@ -177,26 +178,34 @@ func TestCancelledSharedSetupCanBeRetriedByLiveCaller(t *testing.T) {
 		return nil, fmt.Errorf("%w: %w", ErrSetupFailed, context.Canceled)
 	})
 	<-started
-	result := make(chan error, 1)
-	go func() {
-		env, err := snapshot.Prepare(context.Background(), baseEnv)
-		if err == nil && envValue(env, "SETUP_RETRIED") != "yes" {
-			err = errors.New("setup did not retry")
-		}
-		result <- err
-	}()
+	result := make(chan error, 2)
+	for range 2 {
+		go func() {
+			env, err := snapshot.Prepare(context.Background(), baseEnv)
+			if err == nil && envValue(env, "SETUP_RETRIED") != "yes" {
+				err = errors.New("setup did not retry")
+			}
+			result <- err
+		}()
+	}
 	time.Sleep(100 * time.Millisecond)
 	close(release)
 	if oldResult := <-old; !oldResult.Shared {
 		t.Fatal("live caller did not join the cancelled setup attempt")
 	}
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatal(err)
+	for range 2 {
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("live caller did not retry cancelled setup")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("live caller did not retry cancelled setup")
+	}
+	data, err := os.ReadFile(countFile)
+	if err != nil || string(data) != "x" {
+		t.Fatalf("setup executed %d times: %v", len(data), err)
 	}
 }
 
@@ -371,6 +380,17 @@ func TestUserSetupPrefersDeeperProjectAfterParentTie(t *testing.T) {
 	cfg, err := loadUserSetupConfigFor(child, "shared", "")
 	if err != nil || cfg.Env["SELECTED"] != "z" {
 		t.Fatalf("deeper setup = %+v, %v", cfg, err)
+	}
+	coordinator := NewCoordinator(Options{Enabled: false})
+	supervisor := bridge.NewSupervisor(bridge.NewRegistry(), bridge.DefaultPolicy(), 1024, time.Minute, bridge.WithRepoSetupRunner(coordinator))
+	defer supervisor.Close()
+	implicit := bridge.SessionConfig{ProjectID: "shared", RepoPath: child}
+	if err := supervisor.SnapshotSetup(&implicit); err != nil || implicit.ProjectAlias != "z" {
+		t.Fatalf("implicit alias = %q, %v", implicit.ProjectAlias, err)
+	}
+	explicit := bridge.SessionConfig{ProjectID: "shared", ProjectAlias: "a", RepoPath: child}
+	if err := supervisor.SnapshotSetup(&explicit); err != nil || explicit.ProjectAlias != "a" {
+		t.Fatalf("explicit alias = %q, %v", explicit.ProjectAlias, err)
 	}
 }
 

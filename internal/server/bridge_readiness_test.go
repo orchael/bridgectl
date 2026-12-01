@@ -115,32 +115,44 @@ func (f bridgeSetupFunc) Prepare(ctx context.Context, repo string, env []string)
 }
 
 func TestStartSessionRechecksBridgeAfterSetup(t *testing.T) {
-	stateDir := t.TempDir()
-	metadata := []byte(`{"installation_id":"machine-a","control_endpoint":"wss://bridge.example/control","bridge_url":"https://bridge.example"}`)
-	if err := os.WriteFile(filepath.Join(stateDir, "bridge-enrollment.json"), metadata, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	statusPath := filepath.Join(stateDir, bridgecontrol.StatusFileName)
-	connected := bridgecontrol.Status{State: bridgecontrol.StateConnected, InstallationID: "machine-a", UpdatedAt: time.Now()}
-	if err := bridgecontrol.WriteStatus(statusPath, connected); err != nil {
-		t.Fatal(err)
-	}
-	setup := bridgeSetupFunc(func(_ context.Context, _ string, env []string) ([]string, error) {
-		disconnected := connected
-		disconnected.State = bridgecontrol.StateDisconnected
-		return env, bridgecontrol.WriteStatus(statusPath, disconnected)
-	})
-	registry := bridge.NewRegistry()
-	if err := registry.Register(&serverTestProvider{id: "cat", version: "1"}); err != nil {
-		t.Fatal(err)
-	}
-	supervisor := bridge.NewSupervisor(registry, bridge.DefaultPolicy(), 1024, time.Minute, bridge.WithRepoSetupRunner(setup))
-	defer supervisor.Close()
-	s := New(supervisor, registry, nil, RateLimitConfig{}, "test", nil, nil, "", "")
-	s.SetDiagnoseStateDir(stateDir)
-	ctx := auth.ContextWithClaims(context.Background(), &auth.BridgeClaims{ProjectID: "project"})
-	_, err := s.StartSession(ctx, &bridgev1.StartSessionRequest{ProjectId: "project", SessionId: uuid.NewString(), RepoPath: t.TempDir(), Provider: "cat", RequireBridgeControl: true})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("Bridge disconnected during setup: %v", err)
+	for _, change := range []string{"disconnect", "switch origin"} {
+		t.Run(change, func(t *testing.T) {
+			stateDir := t.TempDir()
+			metadata := []byte(`{"installation_id":"machine-a","control_endpoint":"wss://bridge.example/control","bridge_url":"https://bridge.example"}`)
+			if err := os.WriteFile(filepath.Join(stateDir, "bridge-enrollment.json"), metadata, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			statusPath := filepath.Join(stateDir, bridgecontrol.StatusFileName)
+			connected := bridgecontrol.Status{State: bridgecontrol.StateConnected, InstallationID: "machine-a", UpdatedAt: time.Now()}
+			if err := bridgecontrol.WriteStatus(statusPath, connected); err != nil {
+				t.Fatal(err)
+			}
+			setup := bridgeSetupFunc(func(_ context.Context, _ string, env []string) ([]string, error) {
+				if change == "disconnect" {
+					disconnected := connected
+					disconnected.State = bridgecontrol.StateDisconnected
+					return env, bridgecontrol.WriteStatus(statusPath, disconnected)
+				}
+				other := []byte(`{"installation_id":"machine-b","control_endpoint":"wss://other.example/control","bridge_url":"https://other.example"}`)
+				if err := os.WriteFile(filepath.Join(stateDir, "bridge-enrollment.json"), other, 0o600); err != nil {
+					return nil, err
+				}
+				connected.InstallationID = "machine-b"
+				return env, bridgecontrol.WriteStatus(statusPath, connected)
+			})
+			registry := bridge.NewRegistry()
+			if err := registry.Register(&serverTestProvider{id: "cat", version: "1"}); err != nil {
+				t.Fatal(err)
+			}
+			supervisor := bridge.NewSupervisor(registry, bridge.DefaultPolicy(), 1024, time.Minute, bridge.WithRepoSetupRunner(setup))
+			defer supervisor.Close()
+			s := New(supervisor, registry, nil, RateLimitConfig{}, "test", nil, nil, "", "")
+			s.SetDiagnoseStateDir(stateDir)
+			ctx := auth.ContextWithClaims(context.Background(), &auth.BridgeClaims{ProjectID: "project"})
+			_, err := s.StartSession(ctx, &bridgev1.StartSessionRequest{ProjectId: "project", SessionId: uuid.NewString(), RepoPath: t.TempDir(), Provider: "cat", RequireBridgeControl: true, ExpectedBridgeUrl: "https://bridge.example"})
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("Bridge %s during setup: %v", change, err)
+			}
+		})
 	}
 }

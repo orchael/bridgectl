@@ -179,10 +179,10 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		return nil, status.Errorf(codes.FailedPrecondition, "bridge origin on execution host: %v; agent not started", err)
 	}
 	if req.RequireBridgeControl || hostRequiresBridge {
-		if err := s.requireBridgeControl(); err != nil {
+		if err := s.requireBridgeControl(req.ExpectedBridgeUrl, hostBridgeURL); err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge control on execution host: %v; agent not started", err)
 		}
-		sessionCfg.CheckBridgeReady = func() error { return s.requireBridgeControl() }
+		sessionCfg.CheckBridgeReady = func() error { return s.requireBridgeControl(req.ExpectedBridgeUrl, hostBridgeURL) }
 	}
 	var info *bridge.SessionInfo
 	var reused bool

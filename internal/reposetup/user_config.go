@@ -174,6 +174,7 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 			return nil, fmt.Errorf("user project alias %q has identity %q, not %q", projectAlias, identity, projectID)
 		}
 		selectedProject, bestProject = entry.fileConfig, 0
+		cfg.selectedAlias = projectAlias
 	}
 	if bestProject < 0 {
 		for _, name := range names {
@@ -204,6 +205,7 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 					selectedProject = entry.fileConfig
 					bestProject = len(root)
 					ambiguousProject = false
+					cfg.selectedAlias = name
 				}
 			}
 		}
@@ -230,6 +232,7 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 					}
 					cfg.apply(entry.fileConfig)
 					bestProject = 0
+					cfg.selectedAlias = name
 				}
 			}
 		}
