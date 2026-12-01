@@ -110,3 +110,20 @@ host because `/sys/fs/cgroup` is read-only. Do not use an accepted stop,
 missing session, restart, or offline state as termination evidence. Execution
 and readiness remain disabled until the host fence, rollback anchor and real
 protected containment are verified together.
+
+## Disposable delegated-cgroup fixture (FENCE-24)
+
+Run `BRIDGECTL_TEST_CGROUP_ROOT=/path/to/disposable/delegated/cgroup go test
+-race -count=1 -run '^TestDelegatedCgroupIntegration$' ./internal/scopedseal`
+only on a test host with a writable cgroup v2 subtree delegated to the test
+identity, permission to create and remove child cgroups and write `cgroup.kill`,
+a kernel and sandbox permitting `clone3(CLONE_INTO_CGROUP)`, and `setsid`
+available. The test creates a uniquely named child, starts only its own shell
+and descendant inside that child, kills that child cgroup, and waits for
+`populated 0`. It does not test UID isolation, escape prevention against
+privileged descendants, reboot recovery, or an authoritative receipt.
+
+Without the environment variable the test skips. On this development host the
+cgroup mount is read-only; do not remount it or change developer daemons. A
+separate disposable test host is needed for the real fixture and for a later
+protected hierarchy and termination-proof acceptance test.

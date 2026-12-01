@@ -4,7 +4,11 @@ package scopedseal
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestCgroupEventsParsing(t *testing.T) {
@@ -25,9 +29,88 @@ func TestCgroupRequiresCgroupFilesystem(t *testing.T) {
 		t.Fatal("accepted non-cgroup filesystem")
 	}
 }
+
+// TestDelegatedCgroupIntegration exercises low-level cgroup placement and
+// kill only in a freshly created child of an explicitly supplied disposable
+// delegated hierarchy. It is not a protected-boundary or receipt test.
 func TestDelegatedCgroupIntegration(t *testing.T) {
-	if os.Getenv("BRIDGECTL_TEST_CGROUP_ROOT") == "" {
-		t.Skip("requires a disposable delegated writable cgroup v2 hierarchy; host mount is read-only")
+	root := os.Getenv("BRIDGECTL_TEST_CGROUP_ROOT")
+	if root == "" {
+		t.Skip("requires an explicitly supplied disposable writable delegated cgroup v2 hierarchy")
 	}
-	t.Skip("protected-identity launcher integration is not implemented; do not run unverified host operations")
+	parent, err := openCgroup(root)
+	if err != nil {
+		t.Fatalf("invalid delegated hierarchy: %v", err)
+	}
+	_ = parent.close()
+	dir, err := os.MkdirTemp(root, "bridgectl-fixture-")
+	if err != nil {
+		t.Fatalf("create disposable cgroup: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(dir); err != nil {
+			t.Errorf("remove disposable cgroup: %v", err)
+		}
+	})
+	group, err := openCgroup(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = group.close() }()
+	// A new session and its child remain inside the cgroup; process groups alone
+	// would not contain this descendant. No existing processes are targeted.
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Fatalf("fixture requires setsid: %v", err)
+	}
+	cmd := exec.Command("sh", "-c", "setsid sleep 300 & wait")
+	if err := group.startAtomically(cmd); err != nil {
+		t.Fatalf("atomic CLONE_INTO_CGROUP placement: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	defer func() {
+		_ = cmd.Process.Kill()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("fixture process did not exit")
+		}
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		populated, err := group.populated()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if populated {
+			data, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(strings.Fields(string(data))) >= 2 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fixture never appeared in cgroup")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := group.kill(); err != nil {
+		t.Fatalf("kill disposable cgroup: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		populated, err := group.populated()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !populated {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("disposable cgroup remained populated")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
