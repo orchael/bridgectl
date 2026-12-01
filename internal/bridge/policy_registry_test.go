@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
@@ -102,5 +103,26 @@ func TestValidateRepoPathRejectsSamePrefixSibling(t *testing.T) {
 	}
 	if err := policy.ValidateRepoPath(sibling); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("ValidateRepoPath(sibling) error=%v want %v", err, ErrInvalidArgument)
+	}
+}
+
+func TestValidateRepoPathCanonicalizesSymlinkedAllowedRoot(t *testing.T) {
+	parent := t.TempDir()
+	real := filepath.Join(parent, "real")
+	if err := os.MkdirAll(filepath.Join(real, "project"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "allowed-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	for _, pattern := range []string{link, filepath.Join(link, "*")} {
+		policy := Policy{AllowedPaths: []string{pattern}}
+		if err := policy.ValidateRepoPath(filepath.Join(real, "project")); err != nil {
+			t.Fatalf("pattern %q rejected canonical path: %v", pattern, err)
+		}
+		if err := policy.ValidateRepoPath(parent + "-other"); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("pattern %q accepted sibling: %v", pattern, err)
+		}
 	}
 }

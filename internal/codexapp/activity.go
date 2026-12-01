@@ -4,20 +4,30 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/telemetry"
 )
 
-// observeActivityLocked deliberately reads no free-form provider content.
-// An allowlist of lifecycle labels excludes reasoning, command arguments,
-// tool output, environment, credentials and filesystem contents by construction.
+type codexResultItem struct {
+	Type  string `json:"type"`
+	Phase string `json:"phase"`
+	Text  string `json:"text"`
+}
+
+// observeActivityLocked emits allowlisted lifecycle labels and a bounded,
+// redacted final answer only after the provider reports a completed turn.
+// It never forwards reasoning, command arguments, or tool output.
 func (c *ResponseClient) observeActivityLocked(env envelope) {
 	var p struct {
 		ThreadID string `json:"threadId"`
 		Turn     struct {
-			ID string `json:"id"`
+			ID     string            `json:"id"`
+			Status string            `json:"status"`
+			Items  []codexResultItem `json:"items"`
 		} `json:"turn"`
 		Item struct {
 			Type     string `json:"type"`
@@ -35,7 +45,24 @@ func (c *ResponseClient) observeActivityLocked(env envelope) {
 		label = "Agent started work"
 	case "turn/completed":
 		c.turnID = ""
-		label = "Agent finished the turn"
+		switch p.Turn.Status {
+		case "completed":
+			label = "Agent completed the turn"
+			if final := redactedFinalAnswer(p.Turn.Items); final != "" {
+				c.activity.Append("result", final, time.Now())
+			} else {
+				c.activity.Append("outcome", "completed_without_result", time.Now())
+			}
+		case "failed":
+			label = "Agent turn failed"
+			c.activity.Append("outcome", "failed", time.Now())
+		case "interrupted":
+			label = "Agent turn was interrupted"
+			c.activity.Append("outcome", "interrupted", time.Now())
+		default:
+			label = "Agent turn ended with unknown status"
+			c.activity.Append("outcome", "unknown", time.Now())
+		}
 	case "item/started", "item/completed":
 		labels := map[string]string{"agentMessage": "Assistant message", "commandExecution": "Command execution", "fileChange": "File change", "mcpToolCall": "Tool call", "dynamicToolCall": "Tool call", "webSearch": "Web search"}
 		label = labels[p.Item.Type]
@@ -58,6 +85,32 @@ func (c *ResponseClient) observeActivityLocked(env envelope) {
 	if label != "" {
 		c.activity.Append(kind, label, time.Now())
 	}
+}
+
+// Only final-answer agent messages from a provider-confirmed completed turn
+// become a result. This text is ephemeral in ActivityBuffer (15 minutes),
+// redacted, and capped to 512 bytes; it is never a stored transcript.
+func redactedFinalAnswer(items []codexResultItem) string {
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Type != "agentMessage" || item.Phase != "final_answer" || !utf8.ValidString(item.Text) || len(item.Text) > 65536 {
+			continue
+		}
+		redacted := telemetry.DefaultRedactor(item.Text)
+		if redacted == "" {
+			return ""
+		}
+		if len(redacted) > 512 {
+			for n := 512; n > 0; n-- {
+				if utf8.RuneStart(redacted[n]) {
+					return redacted[:n]
+				}
+			}
+			return ""
+		}
+		return redacted
+	}
+	return ""
 }
 func (c *ResponseClient) Observe(after uint64, events, bytes int) bridge.ActivityWindow {
 	w := c.activity.Window(after, events, bytes, time.Now())

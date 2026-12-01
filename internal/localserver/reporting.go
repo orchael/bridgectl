@@ -151,7 +151,7 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 		return nil, fmt.Errorf("invalid or missing control credential")
 	}
 	return bridgecontrol.New(bridgecontrol.Config{
-		StartFunc:          newRemoteStartFunc(sup, logger, version, limits, fallbacks, shared),
+		StartFunc:          newRemoteStartFunc(sup, stateDir, logger, version, limits, fallbacks, shared),
 		StopFunc:           newRemoteStopFunc(sup, logger, version, limits, fallbacks, shared),
 		TerminalSupervisor: func() *bridge.Supervisor { return sup },
 		CommandPath:        filepath.Join(stateDir, "bridge-control-commands"),
@@ -204,8 +204,9 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 	}), nil
 }
 
-func newRemoteStartFunc(sup *bridge.Supervisor, logger *slog.Logger, version string, limits server.RateLimitConfig, fallbacks map[string][]string, shared *server.RateLimiters) func(context.Context, bridgecontrol.StartRequest) error {
+func newRemoteStartFunc(sup *bridge.Supervisor, stateDir string, logger *slog.Logger, version string, limits server.RateLimitConfig, fallbacks map[string][]string, shared *server.RateLimiters) func(context.Context, bridgecontrol.StartRequest) error {
 	rpc := server.New(sup, nil, logger, limits, "", fallbacks, nil, "", version)
+	rpc.SetDiagnoseStateDir(stateDir)
 	if shared != nil {
 		rpc.SetRateLimiters(shared)
 	}

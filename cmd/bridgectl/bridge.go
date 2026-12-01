@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/orchael/bridgectl/internal/bridgecontrol"
+	"github.com/orchael/bridgectl/internal/bridgeorigin"
 	"github.com/orchael/bridgectl/internal/localserver"
 )
 
@@ -83,11 +84,7 @@ func bridgeURL(flag string) (string, error) {
 	if raw == "" {
 		raw = productionBridgeURL
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", fmt.Errorf("bridge URL must be an HTTPS origin")
-	}
-	return strings.TrimRight(raw, "/"), nil
+	return bridgeorigin.Canonical(raw)
 }
 func readEnrollment() (*bridgeEnrollment, *bridgeSecret, error) {
 	e, err := readEnrollmentMetadata()
@@ -416,6 +413,10 @@ func newBridgeLoginCmd() *cobra.Command {
 			"BRIDGECTL_OIDC_ISSUER and BRIDGECTL_OIDC_PROJECT_ID. The organization is set by the credential.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			configuredName, err := configuredMachineName(name)
+			if err != nil {
+				return err
+			}
 			origin := bridge
 			if len(args) == 1 {
 				if cmd.Flags().Changed("bridge") {
@@ -427,9 +428,9 @@ func newBridgeLoginCmd() *cobra.Command {
 				if cmd.Flags().Changed("organization") {
 					return errors.New("--non-interactive cannot select an organization: it is set by the machine credential")
 				}
-				return runBridgeMachineLogin(cmd, origin, name, force)
+				return runBridgeMachineLogin(cmd, origin, configuredName, force)
 			}
-			return runBridgeLogin(cmd, origin, organization, name, force, noBrowser)
+			return runBridgeLogin(cmd, origin, organization, configuredName, force, noBrowser)
 		},
 	}
 	cmd.Flags().StringVar(&bridge, "bridge", "", "Bridge HTTPS origin")
@@ -439,6 +440,17 @@ func newBridgeLoginCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "replace an existing enrollment")
 	cmd.Flags().BoolVar(&nonInteractive, "non-interactive", false, "enroll with a machine credential from the environment; never open a browser or prompt")
 	return cmd
+}
+
+func configuredMachineName(explicit string) (string, error) {
+	if name := strings.TrimSpace(explicit); name != "" {
+		return name, nil
+	}
+	userCfg, err := loadUserLaunchConfig()
+	if err != nil {
+		return "", fmt.Errorf("load machine name: %w", err)
+	}
+	return strings.TrimSpace(userCfg.Machine.Name), nil
 }
 func defaultOrganization(flag string) string {
 	if raw := strings.TrimSpace(flag); raw != "" {
@@ -456,7 +468,7 @@ func authorizeRequestBody(organization, name string) map[string]string {
 func runBridgeLogin(cmd *cobra.Command, bridge, organization, name string, force, noBrowser bool) error {
 	ctx, cancel := signalContext(cmd.Context())
 	defer cancel()
-	if _, _, err := readEnrollment(); err == nil && !force {
+	if _, err := readEnrollmentMetadata(); err == nil && !force {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Already logged into Bridge.")
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Use --force to re-enroll.")
 		return activateBridgeEnrollment(ctx, cmd)
@@ -584,10 +596,11 @@ func persistBridgeEnrollment(tok deviceToken, name, expectedOrigin string) error
 	// substituting a fallback origin, and a value that differs from the
 	// origin this login actually talked to must be rejected rather than
 	// persisted, so a later doctor/telemetry run can't be pointed elsewhere.
-	if err := validateHTTPSURL(tok.BridgeURL); err != nil || tok.BridgeURL != expectedOrigin {
+	canonicalBridge, err := bridgeorigin.Canonical(tok.BridgeURL)
+	if err != nil || canonicalBridge != expectedOrigin {
 		return fmt.Errorf("invalid Bridge URL: bridge_url %q does not match the requested origin %q", tok.BridgeURL, expectedOrigin)
 	}
-	validatedBridge := tok.BridgeURL
+	validatedBridge := canonicalBridge
 	if err := validateHTTPSURL(tok.TelemetryEndpoint); err != nil {
 		return fmt.Errorf("invalid telemetry endpoint: %w", err)
 	}
@@ -677,7 +690,8 @@ func validateBridgeOriginURL(raw, expectedOrigin string, allowQuery bool) error 
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || (!allowQuery && (u.RawQuery != "" || u.ForceQuery)) {
 		return errors.New("must be an HTTPS URL without credentials or fragment")
 	}
-	if origin := u.Scheme + "://" + u.Host; origin != expectedOrigin {
+	origin, err := bridgeorigin.Canonical(u.Scheme + "://" + u.Host)
+	if err != nil || origin != expectedOrigin {
 		return fmt.Errorf("origin %q does not match Bridge origin %q", origin, expectedOrigin)
 	}
 	return nil

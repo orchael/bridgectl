@@ -2,10 +2,174 @@ package bridge
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"strings"
 	"time"
 )
+
+// ResolveSecretWrapper finds the wrapper on the execution host's PATH before
+// repository setup. Credential-bearing wrappers may not run from the repo.
+func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, error) {
+	if len(wrapper) == 0 {
+		return nil, nil
+	}
+	name := wrapper[0]
+	pathValue := ""
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
+			pathValue = value
+		}
+	}
+	paths := []string{name}
+	if !filepath.IsAbs(name) && !strings.ContainsRune(name, os.PathSeparator) {
+		paths = nil
+		for _, root := range filepath.SplitList(pathValue) {
+			if !filepath.IsAbs(root) {
+				continue
+			}
+			paths = append(paths, filepath.Join(root, name))
+		}
+	} else if !filepath.IsAbs(name) {
+		return nil, fmt.Errorf("%w: secret wrapper path must be absolute or on the host PATH", exec.ErrNotFound)
+	}
+	for _, path := range paths {
+		candidates := []string{path}
+		if runtime.GOOS == "windows" && filepath.Ext(path) == "" {
+			candidates = append(candidates, path+".exe")
+		}
+		for _, candidate := range candidates {
+			info, err := os.Stat(candidate)
+			if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+				continue
+			}
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				continue
+			}
+			if untrustedWrapperPath(resolved, workDir) {
+				continue
+			}
+			return append([]string{resolved}, wrapper[1:]...), nil
+		}
+	}
+	return nil, fmt.Errorf("%w: %s is not a trusted executable on the host PATH", exec.ErrNotFound, name)
+}
+
+func wrapperRepoRoot(workDir string) (string, bool) {
+	for dir := workDir; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir, true
+		}
+		if filepath.Dir(dir) == dir {
+			return workDir, false
+		}
+	}
+}
+
+func untrustedWrapperPath(path, workDir string) bool {
+	if workDir == "" {
+		return false
+	}
+	root, isRepo := wrapperRepoRoot(workDir)
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	if !isRepo {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			userBin := filepath.Join(home, ".local", "bin")
+			binRel, err := filepath.Rel(userBin, path)
+			if err == nil && binRel != ".." && !strings.HasPrefix(binRel, ".."+string(os.PathSeparator)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// SecretProcessEnv gives env-secrets the execution host's AWS identity when
+// that identity is provided through environment variables. The fetched secret
+// values are still injected only into this session's child process.
+func SecretProcessEnv(childEnv, hostEnv []string, workDir ...string) []string {
+	allowed := map[string]bool{
+		"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true,
+		"AWS_SESSION_TOKEN": true, "AWS_SECURITY_TOKEN": true,
+		"AWS_PROFILE": true, "AWS_REGION": true, "AWS_DEFAULT_REGION": true,
+		"AWS_SHARED_CREDENTIALS_FILE": true, "AWS_CONFIG_FILE": true,
+		"AWS_WEB_IDENTITY_TOKEN_FILE": true, "AWS_ROLE_ARN": true,
+		"AWS_ROLE_SESSION_NAME":                  true,
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": true,
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI":     true,
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN":      true,
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": true,
+		"AWS_EC2_METADATA_DISABLED":              true,
+	}
+	result := make([]string, 0, len(childEnv)+len(hostEnv))
+	for _, entry := range childEnv {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || key == "PATH" || key == "HOME" || strings.HasPrefix(key, "AWS_") || unsafeWrapperEnvKey(key) {
+			continue
+		}
+		result = append(result, entry)
+	}
+	for _, entry := range hostEnv {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || !allowed[key] && key != "PATH" && key != "HOME" {
+			continue
+		}
+		if key == "PATH" && len(workDir) > 0 {
+			entry = "PATH=" + trustedWrapperPath(strings.TrimPrefix(entry, "PATH="), workDir[0])
+		}
+		prefix := key + "="
+		found := false
+		for i, current := range result {
+			if strings.HasPrefix(current, prefix) {
+				result[i] = entry
+				found = true
+				break
+			}
+		}
+		if !found {
+			result = append(result, entry)
+		}
+	}
+	return result
+}
+
+func trustedWrapperPath(pathValue, workDir string) string {
+	var trusted []string
+	for _, dir := range filepath.SplitList(pathValue) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		if untrustedWrapperPath(resolved, workDir) {
+			continue
+		}
+		trusted = append(trusted, resolved)
+	}
+	return strings.Join(trusted, string(os.PathListSeparator))
+}
+
+func unsafeWrapperEnvKey(key string) bool {
+	if strings.HasPrefix(key, "LD_") || strings.HasPrefix(key, "DYLD_") {
+		return true
+	}
+	switch key {
+	case "BASH_ENV", "ENV", "GODEBUG", "GOTOOLCHAIN", "NODE_OPTIONS", "PYTHONPATH", "RUBYOPT":
+		return true
+	}
+	return false
+}
 
 // Provider describes an interactive PTY-backed CLI provider.
 type Provider interface {
@@ -32,13 +196,52 @@ type RepoSetupRunner interface {
 	Prepare(ctx context.Context, repoPath string, baseEnv []string) ([]string, error)
 }
 
+// RepoSetupFingerprinter detects changed launch setup without rerunning scripts
+// when a caller resumes an existing session.
+type RepoSetupFingerprinter interface {
+	Fingerprint(repoPath string) (string, error)
+}
+
+type RepoSecretWrapper interface {
+	SecretWrapper(repoPath string) ([]string, error)
+}
+
+// RepoProjectSetup lets a coordinator select project-specific user settings
+// when multiple named projects share a directory or Git remote.
+type RepoProjectSetup interface {
+	PrepareProject(ctx context.Context, repoPath, projectID, projectAlias string, baseEnv []string) ([]string, error)
+	FingerprintProject(repoPath, projectID, projectAlias string) (string, error)
+	SecretWrapperProject(repoPath, projectID, projectAlias string) ([]string, error)
+}
+
+// RepoSetupSnapshot keeps one validated configuration for policy, setup,
+// secret wrapping and reuse identity throughout a single launch.
+type RepoSetupSnapshot interface {
+	Fingerprint() string
+	Prepare(ctx context.Context, baseEnv []string) ([]string, error)
+	SecretWrapper() []string
+	BridgeRequired() bool
+	BridgeURL() string
+}
+
+type RepoProjectSnapshotter interface {
+	SnapshotProject(repoPath, projectID, projectAlias string) (RepoSetupSnapshot, error)
+}
+
 // SessionConfig holds configuration for starting a new provider session.
 type SessionConfig struct {
-	ProjectID string
-	SessionID string
-	RepoPath  string
-	Options   map[string]string
-	Env       []string
+	ProjectID         string
+	ProjectAlias      string
+	SessionID         string
+	RepoPath          string
+	Options           map[string]string
+	Env               []string
+	SetupFingerprint  string
+	launchFingerprint string            // digest of caller options and environment before setup
+	SetupSnapshot     RepoSetupSnapshot // transient; never stored with session metadata
+	CheckBridgeReady  func() error      // transient execution-host readiness check
+	SecretWrapped     bool
+	SecretWrapper     []string // transient execution-host arguments; never secret values
 	// Fallbacks is an ordered list of provider IDs to try if the primary
 	// provider (Options["provider"]) is unavailable. At most 2 entries are
 	// meaningful; extras are silently ignored.

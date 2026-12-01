@@ -23,6 +23,33 @@ func TestMAR95ActivityPrivacyAndThreadBinding(t *testing.T) {
 		t.Fatal(string(raw))
 	}
 }
+
+func TestStructuredTurnOutcomeIsBoundedAndStatusAware(t *testing.T) {
+	for _, tc := range []struct{ status, wantKind, wantText string }{
+		{"completed", "result", "Finished"},
+		{"failed", "outcome", "failed"},
+		{"interrupted", "outcome", "interrupted"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			c := &ResponseClient{state: observerState{threadID: "owner"}}
+			c.observeActivityLocked(notif("turn/completed", map[string]any{"threadId": "other", "turn": map[string]any{"status": "completed", "items": []any{map[string]string{"type": "agentMessage", "phase": "final_answer", "text": "foreign"}}}}))
+			c.observeActivityLocked(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]any{"status": tc.status, "items": []any{map[string]string{"type": "agentMessage", "phase": "commentary", "text": "not final"}, map[string]string{"type": "agentMessage", "phase": "final_answer", "text": "Finished token=SECRET"}}}}))
+			window := c.Observe(0, 128, 32768)
+			if len(window.Events) == 0 || window.Events[0].Kind != tc.wantKind || !strings.Contains(window.Events[0].Summary, tc.wantText) {
+				t.Fatalf("%+v", window.Events)
+			}
+			raw, _ := json.Marshal(window)
+			if strings.Contains(string(raw), "token=SECRET") || strings.Contains(string(raw), "foreign") || strings.Contains(string(raw), "not final") {
+				t.Fatalf("unredacted or cross-thread output: %s", raw)
+			}
+		})
+	}
+	long := &ResponseClient{state: observerState{threadID: "owner"}}
+	long.observeActivityLocked(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]any{"status": "completed", "items": []any{map[string]string{"type": "agentMessage", "phase": "final_answer", "text": strings.Repeat("a", 1024)}}}}))
+	if got := long.Observe(0, 128, 32768).Events[0]; got.Kind != "result" || len(got.Summary) != 512 {
+		t.Fatalf("unbounded result: %+v", got)
+	}
+}
 func TestMAR95InstructionOwnerRPC(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(map[bool]string{false: "start", true: "steer"}[active], func(t *testing.T) {

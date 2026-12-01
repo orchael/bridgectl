@@ -28,7 +28,12 @@ On a headless machine or over SSH with no local browser, pass `--no-browser` to 
 bridgectl login https://bridge.orchael.com --no-browser
 ```
 
-The server name shown in Bridge for this installation comes from, in order: `--name`, the `name` field in the daemon's YAML config (`config/bridge.yaml`), then the OS hostname. Pass `--name` to set it explicitly for this login:
+The server name shown in Bridge for this installation comes from, in order:
+`--name`, `machine.name` in the user's
+`~/.config/bridgectl/projects.yaml` (or `$XDG_CONFIG_HOME/bridgectl/projects.yaml`),
+the `name` field in the daemon's YAML config (`config/bridge.yaml`), then the
+OS hostname. A stable user-configured name is useful when a hostname is
+temporary or ambiguous. Pass `--name` to set it explicitly for this login:
 
 ```sh
 bridgectl login https://bridge.orchael.com --name prod-worker-3
