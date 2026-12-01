@@ -11,6 +11,10 @@ title: Configuration Reference
 
 Flags override values from the config file.
 
+Repository-specific secret names live in `<repository>/.env-secrets.yaml` under
+`secrets`, with optional `region` and `profile`. They are fetched for each
+session using `env-secrets`. See [repository startup](../getting-started/repository-secrets.md).
+
 ## Minimal Local Config
 
 ```yaml

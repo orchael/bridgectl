@@ -4,6 +4,12 @@ title: CLI Reference
 
 The main CLI is `bridgectl`. Build it with `make build-cli`.
 
+`bridgectl configure [directory]` prompts for an AWS secret name, region, and
+profile, then writes the repository `.env-secrets.yaml`. Pass repeatable
+`--secret`, plus optional `--region` and `--profile`, for noninteractive use.
+`bridgectl setup-mcp` serves the same configuration operation as the MCP
+`configure_repository` tool over stdio. See [repository secrets](../getting-started/repository-secrets.md).
+
 ## Updates
 
 Update an apt or Homebrew installation with its package manager:

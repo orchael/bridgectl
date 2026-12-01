@@ -10,6 +10,10 @@ A standalone gRPC daemon and SDK that manages AI agent subprocess lifecycles and
 
 Supported providers: **Claude**, **Codex**, **OpenCode**, **Gemini**
 
+For a repository that needs its own AWS secret while keeping the usual startup
+defaults, run `bridgectl configure /path/to/repo` and then
+`bridgectl /path/to/repo`. See the [guided setup and MCP tool](docs/docs/getting-started/repository-secrets.md).
+
 Claude and Codex expose structured working, waiting, and idle status through
 `bridgectl session list` and the public Go/gRPC API. This works without a hosted
 service or telemetry. See [session status](docs/docs/guides/session-status.md)

@@ -23,6 +23,76 @@ func TestPrepareNoConfigReturnsBaseEnv(t *testing.T) {
 	}
 }
 
+func TestPrepareInjectsRepositorySecretsOnlyForSession(t *testing.T) {
+	repo := t.TempDir()
+	bin := t.TempDir()
+	program := filepath.Join(bin, "env-secrets")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nprintf 'PATH=/bin\\0OPENAI_API_KEY=private-value\\0'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".env-secrets.yaml"), []byte("provider: aws\nsecrets:\n  - name: team/repo\nregion: us-east-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	base := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "KEEP=yes"}
+	env, err := c.Prepare(context.Background(), repo, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := envValue(env, "OPENAI_API_KEY"); got != "private-value" {
+		t.Fatalf("secret missing: %q", got)
+	}
+	if got := envValue(base, "OPENAI_API_KEY"); got != "" {
+		t.Fatal("base environment changed")
+	}
+}
+
+func TestPrepareNativeEnvSecretsConfig(t *testing.T) {
+	repo := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "env-secrets"), []byte("#!/bin/sh\nprintf 'PATH=/bin\\0FROM_REPO=yes\\0'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".env-secrets.yaml"), []byte("provider: aws\nsecrets:\n  - name: team/repo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	env, err := c.Prepare(context.Background(), repo, []string{"PATH=" + os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := envValue(env, "FROM_REPO"); got != "yes" {
+		t.Fatalf("FROM_REPO = %q", got)
+	}
+}
+
+func TestPrepareSecretFailureDoesNotExposeOutput(t *testing.T) {
+	repo := t.TempDir()
+	bin := t.TempDir()
+	program := filepath.Join(bin, "env-secrets")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(program, []byte("#!/bin/sh\necho sensitive-value >&2\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".env-secrets.yaml"), []byte("provider: aws\nsecrets:\n  - name: team/repo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(Options{Enabled: true})
+	_, err := c.Prepare(context.Background(), repo, []string{"PATH=" + bin + ":" + os.Getenv("PATH")})
+	if err == nil || strings.Contains(err.Error(), "sensitive-value") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestParseNulEnvFiltersMachineAWSCredentials(t *testing.T) {
+	env := parseNulEnv([]byte("AWS_ACCESS_KEY_ID=machine\x00AWS_SECRET_ACCESS_KEY=machine\x00AWS_SESSION_TOKEN=machine\x00OPENAI_API_KEY=repo\x00"))
+	if len(env) != 1 || env[0] != "OPENAI_API_KEY=repo" {
+		t.Fatalf("unexpected provider environment: %v", env)
+	}
+}
+
 func TestRepoSetupAcceptsUpdateSettings(t *testing.T) {
 	repo := t.TempDir()
 	writeSetup(t, repo, "version: 1\nsetup:\n  - export FROM_SETUP=ready\nupdate:\n  login: true\n  doctor: true\n  bridge: https://bridge.orchael.com\n")

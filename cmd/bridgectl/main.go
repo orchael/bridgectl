@@ -53,6 +53,8 @@ Running bridgectl with no subcommand is shorthand for
 	addRemoteFlags(root, &bareRemote, &bareCert, &bareKey, &bareJWTKey, &bareServerName)
 
 	root.AddCommand(
+		newConfigureCmd(),
+		newSetupMCPCmd(),
 		newRunCmd(),
 		newSessionCmd(),
 		newServerCmd(),

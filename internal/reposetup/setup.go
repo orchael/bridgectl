@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -89,6 +90,11 @@ func (c *Coordinator) Prepare(ctx context.Context, repoPath string, baseEnv []st
 	}
 	if _, err := os.Stat(configPath); err != nil {
 		if os.IsNotExist(err) {
+			if hasRepoEnvSecrets(cleanRepo) {
+				setupCtx, cancel := context.WithTimeout(ctx, c.opts.DefaultTimeout)
+				defer cancel()
+				return injectAWSSecrets(setupCtx, cleanRepo, baseEnv)
+			}
 			return append([]string(nil), baseEnv...), nil
 		}
 		return nil, fmt.Errorf("%w: stat %s: %v", ErrSetupFailed, configPath, err)
@@ -146,7 +152,70 @@ func (c *Coordinator) prepareOnce(ctx context.Context, repoPath, configPath stri
 		return nil, fmt.Errorf("%w: %v", ErrSetupFailed, err)
 	}
 	c.opts.Logger.Info("repo setup succeeded", "repo_path", repoPath)
+	if hasRepoEnvSecrets(repoPath) {
+		return injectAWSSecrets(setupCtx, repoPath, captured)
+	}
 	return captured, nil
+}
+
+func hasRepoEnvSecrets(repoPath string) bool {
+	info, err := os.Stat(filepath.Join(repoPath, ".env-secrets.yaml"))
+	return err == nil && info.Mode().IsRegular()
+}
+
+// injectAWSSecrets runs env-secrets for this session only. The daemon itself
+// never acquires the repository credentials and no secret output is logged.
+func injectAWSSecrets(ctx context.Context, repoPath string, base []string) ([]string, error) {
+	args := []string{"aws"}
+	// Node is a provider runtime prerequisite. NUL framing preserves values
+	// containing newlines and avoids passing them through shell expansion.
+	args = append(args, "--no-shell", "--", "node", "-e", "process.stdout.write(Object.entries(process.env).map(([k,v]) => k+'='+v).join('\\0')+'\\0')")
+	cmd := exec.CommandContext(ctx, "env-secrets", args...)
+	cmd.Dir = repoPath
+	cmd.Env = append([]string(nil), base...)
+	// Provider filtering removes machine AWS credentials. Restore them only for
+	// this lookup process; discard them again before creating the provider.
+	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = setEnv(cmd.Env, key, value)
+		}
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &limitedWriter{w: &out, remaining: 1024 * 1024}
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%w: env-secrets failed for repository (check AWS identity, region and secret names): %v", ErrSetupFailed, err)
+	}
+	env := parseNulEnv(out.Bytes())
+	if len(env) == 0 {
+		return nil, fmt.Errorf("%w: env-secrets returned no environment", ErrSetupFailed)
+	}
+	return env, nil
+}
+
+type limitedWriter struct {
+	w         io.Writer
+	remaining int
+}
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	if len(p) > w.remaining {
+		return 0, fmt.Errorf("environment exceeds 1 MiB")
+	}
+	n, err := w.w.Write(p)
+	w.remaining -= n
+	return n, err
+}
+
+func parseNulEnv(raw []byte) []string {
+	var env []string
+	for _, part := range bytes.Split(raw, []byte{0}) {
+		key, _, ok := bytes.Cut(part, []byte("="))
+		if ok && validEnvKey(string(key)) && string(key) != "AWS_ACCESS_KEY_ID" && string(key) != "AWS_SECRET_ACCESS_KEY" && string(key) != "AWS_SESSION_TOKEN" {
+			env = append(env, string(part))
+		}
+	}
+	return env
 }
 
 func loadConfig(path string) (*fileConfig, error) {
