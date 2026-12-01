@@ -86,3 +86,27 @@ and revocation fence. Adoption-47 responses and their durable lookup need to
 be integrated and tested with those guarantees before a production backend
 can be enabled. The separate legacy key-reservation endpoint still expects
 UUID key IDs. Process containment and termination proof remain independent.
+
+## HOST-23 effect staging
+
+`EffectStore` records independently signed Desktops v2 effect intents in an
+explicitly provisioned durable journal. It serializes intent writes and rejects
+changed operation bindings, stale generations, conflicting effect IDs and a
+late activation after a staged revocation. Reopening the journal permits exact
+intent replay. `Stage` always returns pending: persistence is not effect
+consumption, and a restored older valid journal cannot be detected locally.
+Nothing in the daemon or local service registers this store as a backend.
+
+The v2 fence and host-receipt verifiers check the wire domains, exact binding,
+effect IDs, key separation and signatures. Receipt verification does not prove
+that its checkpoint is truthful; this code never signs an independent host
+receipt. The signer must be a separately protected verifier whose checkpoint is
+externally anchored against rollback and whose result is atomic with the
+current Desktops lease and effect. A signed historical fence is insufficient.
+
+The scoped cgroup launcher remains an unregistered primitive. Its real
+protected hierarchy and process-tree termination cannot be validated on this
+host because `/sys/fs/cgroup` is read-only. Do not use an accepted stop,
+missing session, restart, or offline state as termination evidence. Execution
+and readiness remain disabled until the host fence, rollback anchor and real
+protected containment are verified together.
