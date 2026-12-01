@@ -217,6 +217,9 @@ func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTim
 // keeps its original environment; callers never rerun setup on resume.
 
 func (s *Supervisor) StartOrReuse(ctx context.Context, cfg SessionConfig) (*SessionInfo, bool, error) {
+	if cfg.SessionID == "" || cfg.ProjectID == "" || cfg.RepoPath == "" {
+		return nil, false, fmt.Errorf("%w: session_id, project_id and repo_path are required", ErrInvalidArgument)
+	}
 	cfg.RepoPath = canonicalSessionDirectory(cfg.RepoPath)
 	cfg.launchFingerprint = launchFingerprint(cfg)
 	if err := s.SnapshotSetup(&cfg); err != nil {

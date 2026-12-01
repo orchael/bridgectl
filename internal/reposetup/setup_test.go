@@ -2,6 +2,7 @@ package reposetup
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -154,6 +155,48 @@ func TestCancelledSetupWaiterReturnsBeforeRepositoryLockRelease(t *testing.T) {
 	}
 	if err := <-firstDone; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCancelledSharedSetupCanBeRetriedByLiveCaller(t *testing.T) {
+	repo := t.TempDir()
+	writeSetup(t, repo, "version: 1\nsetup:\n  - export SETUP_RETRIED=yes\n")
+	c := NewCoordinator(Options{Enabled: true})
+	raw, err := c.SnapshotProject(repo, "project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := raw.(*projectSnapshot)
+	baseEnv := []string{"PATH=" + os.Getenv("PATH")}
+	envHash := sha256.Sum256([]byte(strings.Join(baseEnv, "\x00")))
+	key := snapshot.repoPath + "\x00" + snapshot.fingerprint + "\x00" + fmt.Sprintf("%x", envHash)
+	started, release := make(chan struct{}), make(chan struct{})
+	old := c.group.DoChan(key, func() (any, error) {
+		close(started)
+		<-release
+		return nil, fmt.Errorf("%w: %w", ErrSetupFailed, context.Canceled)
+	})
+	<-started
+	result := make(chan error, 1)
+	go func() {
+		env, err := snapshot.Prepare(context.Background(), baseEnv)
+		if err == nil && envValue(env, "SETUP_RETRIED") != "yes" {
+			err = errors.New("setup did not retry")
+		}
+		result <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if oldResult := <-old; !oldResult.Shared {
+		t.Fatal("live caller did not join the cancelled setup attempt")
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("live caller did not retry cancelled setup")
 	}
 }
 

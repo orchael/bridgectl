@@ -87,6 +87,8 @@ func SecretProcessEnv(childEnv, hostEnv []string, workDir ...string) []string {
 		"AWS_ROLE_SESSION_NAME":                  true,
 		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": true,
 		"AWS_CONTAINER_CREDENTIALS_FULL_URI":     true,
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN":      true,
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": true,
 		"AWS_EC2_METADATA_DISABLED":              true,
 	}
 	result := make([]string, 0, len(childEnv)+len(hostEnv))

@@ -111,21 +111,25 @@ func (s *projectSnapshot) Prepare(ctx context.Context, baseEnv []string) ([]stri
 	}
 	envHash := sha256.Sum256([]byte(strings.Join(baseEnv, "\x00")))
 	key := s.repoPath + "\x00" + s.fingerprint + "\x00" + fmt.Sprintf("%x", envHash)
-	result := s.coordinator.group.DoChan(key, func() (any, error) {
-		return s.coordinator.prepareConfigured(ctx, s.repoPath, s.repoRoot, s.configPath, s.config, baseEnv)
-	})
-	var value any
-	var err error
-	select {
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%w: setup cancelled: %v", ErrSetupFailed, ctx.Err())
-	case outcome := <-result:
-		value, err = outcome.Val, outcome.Err
+	for attempt := 0; attempt < 2; attempt++ {
+		result := s.coordinator.group.DoChan(key, func() (any, error) {
+			return s.coordinator.prepareConfigured(ctx, s.repoPath, s.repoRoot, s.configPath, s.config, baseEnv)
+		})
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: setup cancelled: %w", ErrSetupFailed, ctx.Err())
+		case outcome := <-result:
+			if outcome.Err == nil {
+				return append([]string(nil), outcome.Val.([]string)...), nil
+			}
+			if errors.Is(outcome.Err, context.Canceled) && ctx.Err() == nil && attempt == 0 {
+				s.coordinator.group.Forget(key)
+				continue
+			}
+			return nil, outcome.Err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return append([]string(nil), value.([]string)...), nil
+	return nil, fmt.Errorf("%w: setup cancelled; retry", ErrSetupFailed)
 }
 
 func (c *Coordinator) SnapshotProject(repoPath, projectID, projectAlias string) (bridge.RepoSetupSnapshot, error) {
@@ -261,7 +265,7 @@ func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, repoRoot,
 	defer cancel()
 	release, err := c.acquireRepoSetup(setupCtx, repoRoot)
 	if err != nil {
-		return nil, fmt.Errorf("%w: setup cancelled while waiting for repository: %v", ErrSetupFailed, err)
+		return nil, fmt.Errorf("%w: setup cancelled while waiting for repository: %w", ErrSetupFailed, err)
 	}
 	defer release()
 	env := mergeEnv(baseEnv, cfg.Env)
@@ -284,7 +288,7 @@ func (c *Coordinator) prepareConfigured(ctx context.Context, repoPath, repoRoot,
 	}
 	if setupCtx.Err() != nil {
 		killProcessGroup(cmd)
-		return nil, fmt.Errorf("%w: setup cancelled%s; agent not started", ErrSetupFailed, failedStep(out))
+		return nil, fmt.Errorf("%w: setup cancelled%s: %w; agent not started", ErrSetupFailed, failedStep(out), setupCtx.Err())
 	}
 	if runErr != nil {
 		killProcessGroup(cmd)

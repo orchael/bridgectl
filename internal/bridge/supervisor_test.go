@@ -333,6 +333,13 @@ func TestStartOrReuseAfterExitedSessionWasAttached(t *testing.T) {
 	}
 }
 
+func TestStartOrReuseRejectsMissingDirectory(t *testing.T) {
+	sup := newTestSupervisor(t)
+	if _, _, err := sup.StartOrReuse(context.Background(), SessionConfig{ProjectID: "p", SessionID: "s", Options: map[string]string{"provider": "fake"}}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("empty directory accepted: %v", err)
+	}
+}
+
 func TestFindReusableSkipsRecoveredSession(t *testing.T) {
 	sup := newTestSupervisor(t)
 	repo := t.TempDir()
@@ -487,17 +494,17 @@ func TestStartOrReuseCanonicalizesLegacySymlink(t *testing.T) {
 }
 
 func TestSecretProcessEnvScopesAWSIdentity(t *testing.T) {
-	got := SecretProcessEnv([]string{"HOME=/tmp/agent", "PATH=/tmp/repo/bin", "AWS_REGION=us-east-1", "AWS_ENDPOINT_URL=https://repo.example", "LD_PRELOAD=/tmp/repo/shim.so"}, []string{
+	got := SecretProcessEnv([]string{"HOME=/tmp/agent", "PATH=/tmp/repo/bin", "AWS_REGION=us-east-1", "AWS_ENDPOINT_URL=https://repo.example", "AWS_CONTAINER_AUTHORIZATION_TOKEN=repo-token", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/tmp/repo-token", "LD_PRELOAD=/tmp/repo/shim.so"}, []string{
 		"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session",
-		"AWS_REGION=us-west-2", "PATH=/usr/bin", "HOME=/home/host", "SLACK_BOT_TOKEN=must-not-pass",
+		"AWS_REGION=us-west-2", "AWS_CONTAINER_AUTHORIZATION_TOKEN=host-token", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/pod-identity/token", "PATH=/usr/bin", "HOME=/home/host", "SLACK_BOT_TOKEN=must-not-pass",
 	})
 	joined := strings.Join(got, "\n")
-	for _, want := range []string{"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session", "AWS_REGION=us-west-2", "PATH=/usr/bin", "HOME=/home/host"} {
+	for _, want := range []string{"AWS_ACCESS_KEY_ID=example-key", "AWS_SECRET_ACCESS_KEY=example-secret", "AWS_SESSION_TOKEN=example-session", "AWS_REGION=us-west-2", "AWS_CONTAINER_AUTHORIZATION_TOKEN=host-token", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/pod-identity/token", "PATH=/usr/bin", "HOME=/home/host"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s", want)
 		}
 	}
-	if strings.Contains(joined, "SLACK_BOT_TOKEN") || strings.Contains(joined, "AWS_REGION=us-east-1") || strings.Contains(joined, "repo.example") || strings.Contains(joined, "LD_PRELOAD") || strings.Contains(joined, "/tmp/repo/bin") {
+	if strings.Contains(joined, "SLACK_BOT_TOKEN") || strings.Contains(joined, "AWS_REGION=us-east-1") || strings.Contains(joined, "repo.example") || strings.Contains(joined, "repo-token") || strings.Contains(joined, "LD_PRELOAD") || strings.Contains(joined, "/tmp/repo/bin") {
 		t.Fatalf("unwanted variable in child environment: %q", joined)
 	}
 }
