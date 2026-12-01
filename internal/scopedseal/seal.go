@@ -142,7 +142,17 @@ func (p Protocol) Start(ctx context.Context, b Binding) error {
 		if err != nil {
 			return err
 		}
-		return p.Boundary.Launch(ctx, b, r.BoundaryID)
+		if err := p.Boundary.Launch(ctx, b, r.BoundaryID); err != nil {
+			return err
+		}
+		_, err = p.Store.Update(ctx, b, func(current *Record) (*Record, error) {
+			if current == nil || current.Binding != b || current.State != "launching" || current.BoundaryID != r.BoundaryID {
+				return nil, ErrPending
+			}
+			current.State = "running"
+			return current, nil
+		})
+		return err
 	})
 }
 
@@ -162,7 +172,7 @@ func (p Protocol) Seal(ctx context.Context, b Binding) (*Receipt, error) {
 			switch r.State {
 			case "prepared":
 				r.State = "sealed_never_started"
-			case "launching":
+			case "launching", "running":
 				r.State = "sealed_pending"
 			case "sealed_never_started", "sealed_pending":
 			default:
@@ -211,4 +221,37 @@ func (p Protocol) Seal(ctx context.Context, b Binding) (*Receipt, error) {
 		return nil, err
 	}
 	return receipt, nil
+}
+
+// Input serializes the actual input effect with Start and Seal. The callback
+// must perform the effect exactly once and must not be retried; an error can
+// mean that input was delivered. A valid local state is not a current-lease or
+// rollback fence: callers must independently hold an authoritative fence for
+// the entire callback. This disabled prototype is not wired to daemon input.
+func (p Protocol) Input(ctx context.Context, b Binding, effect func() error) error {
+	if p.Store == nil || !b.valid() || effect == nil {
+		return ErrBinding
+	}
+	return p.Store.WithLock(ctx, b, func() error {
+		_, err := p.Store.Update(ctx, b, func(r *Record) (*Record, error) {
+			if r == nil || r.Binding != b || r.BoundaryID == "" {
+				return nil, ErrPending
+			}
+			switch r.State {
+			case "running":
+				return r, nil
+			case "sealed_never_started", "sealed_pending":
+				return nil, ErrSealed
+			default:
+				return nil, ErrPending
+			}
+		})
+		if err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		return effect()
+	})
 }

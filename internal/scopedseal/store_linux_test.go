@@ -43,6 +43,14 @@ func TestFileStoreRecoveryAndLostLedger(t *testing.T) {
 	if err != nil || r.Outcome != "terminated" || !Verify(*r, b, pub) {
 		t.Fatalf("receipt: %+v %v", r, err)
 	}
+	store, err = OpenFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Store = store
+	if err := p.Input(ctx, b, func() error { t.Error("input after recovery"); return nil }); !errors.Is(err, ErrSealed) {
+		t.Fatalf("sealed input after recovery: %v", err)
+	}
 	changed := b
 	changed.WorkspaceID = "substitution"
 	if err := p.Prepare(ctx, changed, "boundary"); !errors.Is(err, ErrBinding) {

@@ -119,6 +119,9 @@ func TestAmbiguousStartRequiresFreshBoundaryEvidence(t *testing.T) {
 	if err := p.Start(ctx, b); err == nil {
 		t.Fatal("expected unknown launch")
 	}
+	if err := p.Input(ctx, b, func() error { t.Error("input on uncertain start"); return nil }); !errors.Is(err, ErrPending) {
+		t.Fatalf("uncertain input: %v", err)
+	}
 	if _, err := p.Seal(ctx, b); !errors.Is(err, ErrPending) {
 		t.Fatal(err)
 	}
@@ -223,5 +226,70 @@ func TestProtectedSignerIdentityAndFailure(t *testing.T) {
 	receipt.KeyID = "another-key"
 	if Verify(*receipt, b, pub) {
 		t.Fatal("accepted changed key ID")
+	}
+}
+
+func TestInputCannotPassSeal(t *testing.T) {
+	p, _, f, b, _ := fixture(t)
+	ctx := context.Background()
+	if err := p.Prepare(ctx, b, "boundary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	f.empty = true
+	if _, err := p.Seal(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	if err := p.Input(ctx, b, func() error { called = true; return nil }); !errors.Is(err, ErrSealed) || called {
+		t.Fatalf("late input: %v called=%v", err, called)
+	}
+	newer := b
+	newer.Generation++
+	newer.SessionID = "new-session"
+	newer.WorkspaceID = "new-workspace"
+	if err := p.Prepare(ctx, newer, "new-boundary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Input(ctx, newer, func() error { called = true; return nil }); err != nil || !called {
+		t.Fatalf("new generation input: %v", err)
+	}
+}
+func TestSealWaitsForInFlightInput(t *testing.T) {
+	p, _, f, b, _ := fixture(t)
+	ctx := context.Background()
+	f.empty = true
+	if err := p.Prepare(ctx, b, "boundary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	completed := make(chan error, 1)
+	go func() { completed <- p.Input(ctx, b, func() error { close(entered); <-release; return nil }) }()
+	<-entered
+	sealed := make(chan error, 1)
+	go func() { _, err := p.Seal(ctx, b); sealed <- err }()
+	select {
+	case err := <-sealed:
+		t.Fatalf("seal passed in-flight input: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-completed; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sealed; err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Input(ctx, b, func() error { t.Error("late input delivered"); return nil }); !errors.Is(err, ErrSealed) {
+		t.Fatal(err)
 	}
 }

@@ -127,3 +127,20 @@ Without the environment variable the test skips. On this development host the
 cgroup mount is read-only; do not remount it or change developer daemons. A
 separate disposable test host is needed for the real fixture and for a later
 protected hierarchy and termination-proof acceptance test.
+
+## FENCE-25 local input checkpoint
+
+The disabled `scopedseal.Protocol.Input` prototype serializes an input callback
+with launch and seal under the same binding lock. It accepts input only after a
+successful launch has been durably marked running, and rejects it after the
+seal tombstone. An interrupted or uncertain launch remains pending; a callback
+error can still mean input was delivered and must not trigger a blind retry.
+The scoped-seal store is not rollback protected, and this local lock is not a
+current-lease check. The caller would have to hold the authoritative Desktops
+fence through the effect before any production wiring. No independent
+protected termination signer or process-tree proof is enabled by this change.
+
+The cross-service consume/lookup proposal is in Bridge PR #72 at
+`docs/desktop-receipt-adoption-proposal.md` under FENCE-24. Until its authority
+and host rollback anchor are implemented and reconciled, the local service
+continues to return pending and runtime readiness remains disabled.
