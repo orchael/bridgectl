@@ -33,6 +33,10 @@ type LeaseSealRequest struct {
 	ExpiresAt      time.Time    `json:"expires_at"`
 }
 
+func (c *Client) canLeaseSeal() bool {
+	return c.cfg.ScopedStartFunc != nil && c.cfg.ScopedStopFunc != nil && c.cfg.CommandPath != ""
+}
+
 func validLeaseBinding(b LeaseBinding) bool {
 	for _, value := range []string{b.LeaseID, b.WorkspaceID} {
 		id, err := uuid.Parse(value)
@@ -179,7 +183,7 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 		return CommandResult{ID: p.ID, Status: "unknown", Code: "seal_unconfirmed"}
 	}
 	code := c.leaseFence(org, inst, p.SessionID, p.Lease, true)
-	if code == "" {
+	if code == "" && c.canLeaseSeal() {
 		code = c.sealSessionInput(org, inst, p.SessionID, p.Lease)
 	}
 	c.leaseMu.Unlock()
