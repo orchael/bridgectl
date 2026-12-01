@@ -5,9 +5,11 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 )
@@ -53,10 +55,37 @@ func TestDecisionJournal(t *testing.T) {
 	if err != nil || !Verify(*first, authority) {
 		t.Fatalf("first: %+v %v", first, err)
 	}
+	looked, err := j.Lookup(a, sig, authority)
+	if err != nil || !bytes.Equal(first.Signature, looked.Signature) {
+		t.Fatalf("lookup: %+v %v", looked, err)
+	}
+	wrongSig := append([]byte(nil), sig...)
+	wrongSig[0] ^= 1
+	if _, err := j.Lookup(a, wrongSig, authority); !errors.Is(err, ErrPending) {
+		t.Fatalf("unauthenticated lookup: %v", err)
+	}
 	// A lost response is reconciled from the committed journal after restart and expiry.
 	j, err = Open(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	request, err := json.Marshal(struct {
+		Authorization Authorization
+		Signature     []byte
+		Authority     []byte
+	}{a, sig, authority})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestLookupHelper$")
+	child.Env = append(os.Environ(), "ADOPTION_LOOKUP_DIR="+dir)
+	child.Stdin = bytes.NewReader(request)
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("cross-process lookup: %v %s", err, output)
+	}
+	looked, err = j.Lookup(a, sig, authority)
+	if err != nil || !bytes.Equal(first.Signature, looked.Signature) {
+		t.Fatalf("lookup after restart: %+v %v", looked, err)
 	}
 	replay, err := j.Decide(a, sig, authority, private, now.Add(time.Minute))
 	if err != nil || !bytes.Equal(first.Signature, replay.Signature) {
@@ -107,6 +136,9 @@ func TestDecisionJournal(t *testing.T) {
 	if _, err := j.Decide(newer, sign(newer), authority, private, now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := j.Lookup(a, sig, authority); !errors.Is(err, ErrStale) {
+		t.Fatalf("stale lookup: %v", err)
+	}
 	if _, err := j.Decide(a, sig, authority, private, now); !errors.Is(err, ErrStale) {
 		t.Fatalf("stale: %v", err)
 	}
@@ -124,5 +156,54 @@ func TestMissingJournalAndExpiredAuthorization(t *testing.T) {
 	}
 	if _, err := Create(dir); err == nil {
 		t.Fatal("recreated journal")
+	}
+}
+
+func TestLookupHelper(t *testing.T) {
+	dir := os.Getenv("ADOPTION_LOOKUP_DIR")
+	if dir == "" {
+		return
+	}
+	var req struct {
+		Authorization Authorization
+		Signature     []byte
+		Authority     []byte
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := journal.Lookup(req.Authorization, req.Signature, ed25519.PublicKey(req.Authority))
+	if err != nil || !Verify(*evidence, ed25519.PublicKey(req.Authority)) {
+		t.Fatalf("lookup: %v", err)
+	}
+}
+
+func TestLookupRejectsUnsafePermissions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("accepted shared journal directory")
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := dir + "/receipt-adoption.db"
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("accepted shared journal file")
 	}
 }

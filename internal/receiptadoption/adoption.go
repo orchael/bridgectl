@@ -290,3 +290,56 @@ func KeyID(public ed25519.PublicKey) string {
 	sum := sha256.Sum256(public)
 	return "ed25519-sha256:" + hex.EncodeToString(sum[:])
 }
+
+// Lookup returns only an already committed exact decision. It never creates a
+// record, signs, or considers absence evidence of an abort. The caller must
+// authenticate access, protect the journal against rollback, and revalidate
+// current Desktops authorization before using historical evidence.
+func (j *Journal) Lookup(a Authorization, authSig []byte, authority ed25519.PublicKey) (*Evidence, error) {
+	if a.Version != 1 || !valid(a.Binding) || len(authority) != ed25519.PublicKeySize || len(authSig) != ed25519.SignatureSize {
+		return nil, ErrPending
+	}
+	auth, err := AuthorizationBytes(a)
+	if err != nil || !ed25519.Verify(authority, auth, authSig) {
+		return nil, ErrPending
+	}
+	db, err := j.open()
+	if err != nil {
+		return nil, ErrPending
+	}
+	defer func() { _ = db.Close() }()
+	var result Evidence
+	err = db.View(func(tx *bolt.Tx) error {
+		ops, gens := tx.Bucket(operations), tx.Bucket(generations)
+		if ops == nil || gens == nil {
+			return ErrPending
+		}
+		var latest struct {
+			Generation  int64
+			OperationID string
+		}
+		generation := gens.Get(generationKey(a.Binding))
+		if generation == nil || json.Unmarshal(generation, &latest) != nil {
+			return ErrPending
+		}
+		if a.Binding.Generation < latest.Generation {
+			return ErrStale
+		}
+		data := ops.Get([]byte(a.Binding.OperationID))
+		if data == nil {
+			return ErrPending
+		}
+		if json.Unmarshal(data, &result) != nil || !Verify(result, authority) {
+			return ErrPending
+		}
+		previous, err := AuthorizationBytes(result.Authorization)
+		if err != nil || !bytes.Equal(previous, auth) || !bytes.Equal(result.AuthorizationSignature, authSig) {
+			return ErrConflict
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
