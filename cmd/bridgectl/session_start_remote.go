@@ -195,6 +195,7 @@ func runRemoteSession(dir, providerName, project, projectAlias string, timeout t
 			return nil
 		}
 	})
+	display.stopMouseReporting()
 	restore()
 	display.printDeferredNotices()
 	if !attached && !detached.Load() {

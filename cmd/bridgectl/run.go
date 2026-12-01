@@ -249,6 +249,7 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 			return nil
 		}
 	})
+	display.stopMouseReporting()
 	restore()
 	display.printDeferredNotices()
 	if !attached && !detached.Load() {
