@@ -183,6 +183,8 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge control on execution host: %v; agent not started", err)
 		}
 		sessionCfg.CheckBridgeReady = func() error { return s.requireBridgeControl(req.ExpectedBridgeUrl, hostBridgeURL) }
+	} else if req.ExpectedBridgeUrl != "" || hostBridgeURL != "" {
+		sessionCfg.CheckBridgeReady = func() error { return s.checkBridgeOrigins(req.ExpectedBridgeUrl, hostBridgeURL) }
 	}
 	var info *bridge.SessionInfo
 	var reused bool

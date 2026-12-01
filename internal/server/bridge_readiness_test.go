@@ -115,7 +115,7 @@ func (f bridgeSetupFunc) Prepare(ctx context.Context, repo string, env []string)
 }
 
 func TestStartSessionRechecksBridgeAfterSetup(t *testing.T) {
-	for _, change := range []string{"disconnect", "switch origin"} {
+	for _, change := range []string{"disconnect", "switch origin", "switch origin optional"} {
 		t.Run(change, func(t *testing.T) {
 			stateDir := t.TempDir()
 			metadata := []byte(`{"installation_id":"machine-a","control_endpoint":"wss://bridge.example/control","bridge_url":"https://bridge.example"}`)
@@ -149,7 +149,7 @@ func TestStartSessionRechecksBridgeAfterSetup(t *testing.T) {
 			s := New(supervisor, registry, nil, RateLimitConfig{}, "test", nil, nil, "", "")
 			s.SetDiagnoseStateDir(stateDir)
 			ctx := auth.ContextWithClaims(context.Background(), &auth.BridgeClaims{ProjectID: "project"})
-			_, err := s.StartSession(ctx, &bridgev1.StartSessionRequest{ProjectId: "project", SessionId: uuid.NewString(), RepoPath: t.TempDir(), Provider: "cat", RequireBridgeControl: true, ExpectedBridgeUrl: "https://bridge.example"})
+			_, err := s.StartSession(ctx, &bridgev1.StartSessionRequest{ProjectId: "project", SessionId: uuid.NewString(), RepoPath: t.TempDir(), Provider: "cat", RequireBridgeControl: change != "switch origin optional", ExpectedBridgeUrl: "https://bridge.example"})
 			if status.Code(err) != codes.FailedPrecondition {
 				t.Fatalf("Bridge %s during setup: %v", change, err)
 			}
