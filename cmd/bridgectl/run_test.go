@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/internal/localserver"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -85,6 +86,28 @@ func TestCodexAuthExpiredError(t *testing.T) {
 	}
 	if !strings.Contains(msg, "reload credentials") || strings.Contains(msg, "remove CODEX_AUTH") {
 		t.Fatalf("message should explain rotation of cached credentials, got: %s", msg)
+	}
+}
+
+func TestReusedSessionReplayDoesNotTriggerAuthExpiry(t *testing.T) {
+	var tail strings.Builder
+	replay := &bridgev1.AttachSessionEvent{Replay: true, Payload: []byte("token_")}
+	if err := codexAttachOutputAuthExpiredError("codex", &tail, replay, true); err != nil {
+		t.Fatal(err)
+	}
+	live := &bridgev1.AttachSessionEvent{Payload: []byte("expired")}
+	if err := codexAttachOutputAuthExpiredError("codex", &tail, live, true); err != nil {
+		t.Fatalf("replay contaminated live tail: %v", err)
+	}
+	if tail.String() != "expired" {
+		t.Fatalf("live tail = %q", tail.String())
+	}
+	replay.Payload = []byte("token_expired")
+	if err := codexAttachOutputAuthExpiredError("codex", &tail, replay, true); err != nil {
+		t.Fatalf("historical auth error aborted resume: %v", err)
+	}
+	if err := codexAttachOutputAuthExpiredError("codex", &tail, replay, false); err == nil {
+		t.Fatal("new session replay auth error was ignored")
 	}
 }
 

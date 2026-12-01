@@ -4,6 +4,19 @@ title: CLI Reference
 
 The main CLI is `bridgectl`. Build it with `make build-cli`.
 
+## Start an agent
+
+```bash
+bridgectl "$PWD"             # use effective settings for this directory
+bridgectl                    # use the current directory
+bridgectl --project crew     # use a named user project
+bridgectl --provider codex . # override the configured provider
+```
+
+See [agent launch configuration](configuration.md#agent-launch-configuration)
+for user defaults, directory settings, optional repository overrides, Bridge
+login, prelaunch scripts, and secret injection.
+
 ## Updates
 
 Update an apt or Homebrew installation with its package manager:

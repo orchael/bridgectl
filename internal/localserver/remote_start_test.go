@@ -31,7 +31,7 @@ func TestRemoteStartUsesSessionRPCOnIsolatedServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Stop()
-	start := newRemoteStartFunc(srv.supervisor, testLogger(), "test", server.RateLimitConfig{}, nil, nil)
+	start := newRemoteStartFunc(srv.supervisor, srv.stateDir, testLogger(), "test", server.RateLimitConfig{}, nil, nil)
 	id := uuid.NewString()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -45,8 +45,24 @@ func TestRemoteStartUsesSessionRPCOnIsolatedServer(t *testing.T) {
 	if err := srv.supervisor.Stop(id, true); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nbridge:\n  required: true\n  url: https://bridge.example\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srv.stateDir, "bridge-enrollment.json"), []byte(`{"installation_id":"machine-a","control_endpoint":"wss://bridge.example/control","bridge_url":"https://bridge.example"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridgecontrol.WriteStatus(filepath.Join(srv.stateDir, bridgecontrol.StatusFileName), bridgecontrol.Status{State: bridgecontrol.StateConnected, InstallationID: "machine-a", UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	requiredID := uuid.NewString()
+	if err := start(ctx, bridgecontrol.StartRequest{SessionID: requiredID, Directory: repo, Provider: "testprovider", ProjectID: "project"}); err != nil {
+		t.Fatalf("required Bridge control launch: %v", err)
+	}
+	if err := srv.supervisor.Stop(requiredID, true); err != nil {
+		t.Fatal(err)
+	}
 
-	limited := newRemoteStartFunc(srv.supervisor, testLogger(), "test", server.RateLimitConfig{StartSessionPerClientRPS: 0.0001, StartSessionPerClientBurst: 1}, nil, nil)
+	limited := newRemoteStartFunc(srv.supervisor, srv.stateDir, testLogger(), "test", server.RateLimitConfig{StartSessionPerClientRPS: 0.0001, StartSessionPerClientBurst: 1}, nil, nil)
 	firstUser, secondUser := uuid.NewString(), uuid.NewString()
 	request := bridgecontrol.StartRequest{UserID: firstUser, SessionID: uuid.NewString(), Directory: filepath.Join(home, "missing"), Provider: "testprovider", ProjectID: "project-a"}
 	if code := status.Code(limited(ctx, request)); code != codes.PermissionDenied {
@@ -66,7 +82,7 @@ func TestRemoteStartUsesSessionRPCOnIsolatedServer(t *testing.T) {
 	localRPC := server.New(srv.supervisor, nil, testLogger(), global, "", nil, nil, "", "test")
 	localRPC.SetRateLimiters(shared)
 	_, _ = localRPC.StartSession(context.Background(), &bridgev1.StartSessionRequest{})
-	remote := newRemoteStartFunc(srv.supervisor, testLogger(), "test", global, nil, shared)
+	remote := newRemoteStartFunc(srv.supervisor, srv.stateDir, testLogger(), "test", global, nil, shared)
 	if code := status.Code(remote(ctx, request)); code != codes.ResourceExhausted {
 		t.Fatalf("shared global budget: %s", code)
 	}
