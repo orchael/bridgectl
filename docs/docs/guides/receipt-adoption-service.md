@@ -35,3 +35,54 @@ key possession signatures do not enable key registration, dispatch, or a claim
 that the process tree terminated. Those require the separate generation fence
 and protected cgroup proof. No existing daemon or service is changed by this
 prototype.
+
+## FENCE-21 local transport and Desktops requirements
+
+`ServeLocal` is a root-only Unix listener handler. Startup requires a dedicated
+non-root daemon UID and a socket below root-owned directories that are not
+group- or world-writable. Both `ServeLocal` and `CallLocal` use `SO_PEERCRED`;
+the service checks the daemon UID and the client checks that the server is root.
+The daemon UID must not be available to workloads. Local request JSON has
+`action` (`decide` or `lookup`), `authorization`, and
+`authorization_signature`; responses are `pending` or `committed` with evidence.
+The current production service has no backend and always returns `pending`.
+It is not started by any daemon, has no readiness advertisement, and does not
+load keys or expose old journal evidence. The service and client APIs are
+independently testable, but not integrated into the running daemon.
+
+Desktops must provide durable reserve/authorize/commit and same-operation
+lookup, authenticated with a least-privilege service principal, for the exact
+operation ID and canonical binding digest. The binding must include tenant,
+provision and bind jobs, lease ID and generation, organization, installation,
+instance, image, device, key ID and public key. Changed replays must conflict.
+Commit must serialize with lease revocation, and a lost response must reconcile
+by operation ID and digest without a second effect. The service needs an
+externally anchored generation and durable decision so an old local journal
+snapshot cannot produce or return evidence after lease loss. Desktops must
+provide a fresh authenticated current-lease result at each use; a previously
+issued signature is historical and cannot be revoked retroactively. If the
+fence, status, or commit outcome is uncertain, both decide and lookup remain
+pending. Expiry and renewal must not silently change operation identity.
+
+Desktops PR #71 at `fec14576485f14eaeb0be1b0d732bf4047e17fdf`
+publishes `POST /api/machine/v1/bridge-key-adoptions` with `reserve`
+(`binding`, `workspace_id`), `authorize` and `release` (`operation_id`,
+`binding_digest`), and `commit` (those fields plus `evidence`). Reconciliation
+uses `GET /api/machine/v1/bridge-key-adoptions?operationId=<uuid>` with the
+`X-Bridge-Adoption-Binding-Digest` header. Reserve computes lowercase SHA-256 of
+`desktops-bridge-adoption-reservation-v1\n` plus compact Go JSON of the
+ordered `{"binding":...,"workspace_id":...}` object. Its signed authorization
+and evidence bytes match the v1 proposal and use `ed25519-sha256:` key IDs.
+Authentication uses the dedicated `desktops:bridge-key-reserve` principal and
+`ORCHAEL_BRIDGE_KEY_ADOPTION_SIGNER_FILE` signer. `evidence_recorded` records
+proof, not activation; release after authorization may require reconciliation.
+
+The signed authorization itself does not include workspace ID or the
+reservation digest, and no implemented atomic current-lease fence spans
+local journal decision and subsequent evidence use. Authenticated response
+transport and the reserved digest therefore cannot substitute for binding
+workspace in independently verifiable evidence, or for an external rollback
+and revocation fence. Adoption-47 responses and their durable lookup need to
+be integrated and tested with those guarantees before a production backend
+can be enabled. The separate legacy key-reservation endpoint still expects
+UUID key IDs. Process containment and termination proof remain independent.
