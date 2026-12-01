@@ -70,6 +70,33 @@ func (f setupRunnerFunc) Prepare(ctx context.Context, repoPath string, baseEnv [
 	return f(ctx, repoPath, baseEnv)
 }
 
+type snapshotProbe struct{ called bool }
+
+func (p *snapshotProbe) Prepare(_ context.Context, _ string, env []string) ([]string, error) {
+	return env, nil
+}
+
+func (p *snapshotProbe) SnapshotProject(_, _, _ string) (RepoSetupSnapshot, error) {
+	p.called = true
+	return nil, nil
+}
+
+func TestSnapshotSetupRejectsDeniedPathBeforeReadingConfig(t *testing.T) {
+	allowed, denied := t.TempDir(), t.TempDir()
+	policy := DefaultPolicy()
+	policy.AllowedPaths = []string{allowed}
+	probe := &snapshotProbe{}
+	sup := NewSupervisor(NewRegistry(), policy, 1024, time.Minute, WithRepoSetupRunner(probe))
+	defer sup.Close()
+	cfg := SessionConfig{RepoPath: denied, ProjectID: "project"}
+	if err := sup.SnapshotSetup(&cfg); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("denied path error = %v", err)
+	}
+	if probe.called {
+		t.Fatal("read configuration from denied path")
+	}
+}
+
 type fingerprintRunner struct{ value string }
 
 func (r *fingerprintRunner) Prepare(_ context.Context, _ string, env []string) ([]string, error) {

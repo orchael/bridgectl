@@ -898,6 +898,13 @@ func (s *Supervisor) setupFingerprint(cfg SessionConfig) (string, error) {
 }
 
 func (s *Supervisor) SnapshotSetup(cfg *SessionConfig) error {
+	if cfg.RepoPath == "" {
+		return fmt.Errorf("%w: repo_path is required", ErrInvalidArgument)
+	}
+	cfg.RepoPath = canonicalSessionDirectory(cfg.RepoPath)
+	if err := s.policy.ValidateRepoPath(cfg.RepoPath); err != nil {
+		return err
+	}
 	if cfg.SetupSnapshot != nil || s.repoSetup == nil {
 		return nil
 	}
