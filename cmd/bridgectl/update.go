@@ -309,7 +309,10 @@ func updateSelfWithManager(cmd *cobra.Command, manager, requested string) error 
 		}
 		out, err := updateOutput(ctx, "brew", "outdated", "--cask", "--quiet", "bridgectl")
 		if err != nil {
-			return err
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || out == "" {
+				return err
+			}
 		}
 		if out == "" {
 			if err := refreshLaunchAgentAfterBrew(cmd); err != nil {
