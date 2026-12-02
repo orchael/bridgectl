@@ -129,6 +129,9 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 			// No provider has been invoked, but a partial fence may exist.
 			return record.Result
 		}
+		if err := c.reserveSessionExecution(org, inst, p.SessionID, *p.Lease); err != nil {
+			return record.Result
+		}
 	}
 	c.startMu.Unlock()
 	locked = false

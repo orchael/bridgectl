@@ -285,3 +285,27 @@ protocol and checked against the same held gate before any input side effect.
 Until these operations and host resources are implemented and validated
 together, `ScopedStartFunc` and `ScopedStopFunc` must not be configured in
 production, and execution capability and termination receipts remain disabled.
+
+## INPUT-35 scoped instruction envelope
+
+The daemon control `instruct` command may carry an `execution` object with
+`tenant_id`, `lease` (`lease_id`, `generation`, `workspace_id`),
+`operation_id`, `effect_id`, `attempt_id`, `host_incarnation`,
+`binding_digest`, `checkpoint_sha256`, and `payload_sha256`. Organization,
+installation, session and `command_id` remain top-level fields.
+`payload_sha256` is lowercase SHA-256 over the UTF-8 instruction text. This
+wire shape requires Bridge agreement before enabling the producer. Session
+binding is durably reserved before a scoped start, and scoped input requires
+an exact match; unbound input cannot use the ordinary instruction callback for
+a recorded scoped session. A changed command or reused effect ID conflicts;
+an uncertain callback outcome is recorded as unknown and is not redispatched.
+
+The Desktops hold contract at PR #71 head
+`1181de7e40696b862d484d7888a8d67af63f76b3` uses the same operation, effect,
+attempt, host incarnation, checkpoint, session and payload identity. Its
+signed begin/lookup/finish endpoint does not itself implement the protected
+host gate. No production `ScopedInstructionFunc` is registered: a caller must
+hold independently verified current authority across the effect and compare
+all tenant and installation identities. The local journal is not rollback
+protected. Missing authority returns `execution_authority_unavailable`; neither
+this envelope nor a hold reservation enables execution or proves termination.

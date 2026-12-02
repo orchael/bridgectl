@@ -55,6 +55,10 @@ type Config struct {
 	CommandPath              string
 	ObserveFunc              func(string, uint64, int, int) (bridge.ActivityWindow, error)
 	InstructionFunc          func(context.Context, string, string, string) error
+	// ScopedInstructionFunc must hold independently verified current lease and
+	// rollback-resistant authority across input. No production implementation
+	// is registered; a reservation or status check is insufficient.
+	ScopedInstructionFunc func(context.Context, Command) error
 	// DiagnoseFunc returns the canonical schema-versioned diagnostic report
 	// for a session as JSON (see DiagnosticRequest). nil disables the
 	// diagnose_session capability.

@@ -275,3 +275,59 @@ func (c *Client) sessionInputSealed(org, inst, sid string) (bool, error) {
 	}
 	return true, nil
 }
+
+// sessionExecutionPath binds a session to a scoped start before its provider
+// is invoked. Ordinary session input must never bypass that binding.
+func (c *Client) sessionExecutionPath(org, inst, sid string) string {
+	raw, _ := json.Marshal([]string{org, inst, sid})
+	sum := sha256.Sum256(raw)
+	return filepath.Join(c.cfg.CommandPath, fmt.Sprintf("session-execution-%x.json", sum))
+}
+
+func (c *Client) executionFingerprint(org, inst, sid string, b LeaseBinding) string {
+	raw, _ := json.Marshal([]any{org, inst, sid, b.LeaseID, b.Generation, b.WorkspaceID})
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = mac.Write(raw)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (c *Client) reserveSessionExecution(org, inst, sid string, b LeaseBinding) error {
+	path := c.sessionExecutionPath(org, inst, sid)
+	fingerprint := c.executionFingerprint(org, inst, sid, b)
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var old commandRecord
+		if json.Unmarshal(raw, &old) != nil || old.Result.Status != "reserved" || old.Fingerprint != fingerprint {
+			return errors.New("session execution conflict")
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return writeCommandRecord(path, commandRecord{Fingerprint: fingerprint, Result: CommandResult{Status: "reserved"}}, true)
+}
+
+func (c *Client) sessionExecutionBound(org, inst, sid string) (bool, error) {
+	if c.cfg.CommandPath == "" {
+		return false, nil
+	}
+	raw, err := os.ReadFile(c.sessionExecutionPath(org, inst, sid))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var r commandRecord
+	if json.Unmarshal(raw, &r) != nil || r.Result.Status != "reserved" || r.Fingerprint == "" {
+		return false, errors.New("invalid session execution binding")
+	}
+	return true, nil
+}
+
+func (c *Client) sessionExecutionMatches(org, inst, sid string, b LeaseBinding) bool {
+	raw, err := os.ReadFile(c.sessionExecutionPath(org, inst, sid))
+	var r commandRecord
+	return err == nil && json.Unmarshal(raw, &r) == nil && r.Result.Status == "reserved" && hmac.Equal([]byte(r.Fingerprint), []byte(c.executionFingerprint(org, inst, sid, b)))
+}
