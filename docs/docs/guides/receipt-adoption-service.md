@@ -243,3 +243,45 @@ its transaction ends before a host effect. No start, input, seal receipt or
 runtime readiness is authorized by this client or journal. A protected
 monotonic gate, lease hold spanning the effect, and trusted termination proof
 remain mandatory.
+
+## HOLD-34 required authority and host protocol
+
+The Desktops `effects` POST at `d62667f` records an effect while holding its
+lease transaction; it releases that lock before the response and is not a
+session-long hold. GET returns reconciliation state, not permission to execute.
+The current daemon control `Command` has no lease or effect binding for input.
+No production scoped start/stop backend is registered. These facts prevent a
+safe runtime integration using the existing API alone.
+
+For Desktops to coordinate implementation, the minimum missing operation is an
+independently authenticated **acquire/renew/release/lookup execution hold** for
+one tenant, lease ID and generation, workspace, Bridge organization and
+installation, session, host incarnation, and immutable hold operation ID.
+Acquire must atomically check the current lease and existing effect binding,
+serialize with revocation, expiration, generation advancement and workspace
+reuse, and durably create a hold. Repeating an identical operation must return
+its original identity; changed bindings conflict. The hold must remain a reuse
+block through network loss, expiry, revocation and host uncertainty. Release or
+revocation must not permit reuse until an independent, exact-binding termination
+receipt has been verified. Lookup must distinguish held, revoking and released
+states after lost replies; an unknown or inaccessible result remains pending.
+A signed expiry alone is insufficient to prove the remote lease is still held.
+
+The host also needs a privileged gate with state anchored outside snapshots:
+a monotonic host incarnation and checkpoint bound to that hold, plus an atomic
+per-binding gate covering effect identity, launch/input, and durable sealing.
+The gate must stop admitting effects on lease loss and keep the isolated process
+contained until trusted tree-exit proof is produced. Recovery must compare its
+protected checkpoint to the authority before admitting effects; missing,
+rolled-back, conflicting or unverifiable state stays pending. The protected
+signer must independently verify the exact boundary and binding before issuing
+never-started or termination evidence. A separate root-protected hierarchy,
+process identity and key provisioning contract is required; the development
+host's read-only cgroup mount is not that resource.
+
+Input dispatch additionally needs the original effect ID, lease ID and
+generation, workspace and exact session binding delivered through the control
+protocol and checked against the same held gate before any input side effect.
+Until these operations and host resources are implemented and validated
+together, `ScopedStartFunc` and `ScopedStopFunc` must not be configured in
+production, and execution capability and termination receipts remain disabled.

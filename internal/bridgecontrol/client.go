@@ -43,7 +43,10 @@ var minIdleReadTimeout = 30 * time.Second
 type Config struct {
 	StartFunc func(context.Context, StartRequest) error
 	// ScopedStartFunc and ScopedStopFunc must operate on the exact lease binding
-	// using a protected containment boundary. Ordinary session callbacks do not.
+	// using protected containment and an authoritative session-long lease hold
+	// with rollback-resistant state. The Desktops effect reservation alone is
+	// not a hold. No production implementation currently supplies these
+	// guarantees; ordinary session callbacks do not provide them.
 	ScopedStartFunc    func(context.Context, StartRequest) error
 	ScopedStopFunc     func(context.Context, LeaseSealRequest) error
 	StopFunc           func(context.Context, StopRequest) error
