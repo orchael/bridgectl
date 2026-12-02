@@ -1,0 +1,209 @@
+package localserver
+
+import (
+	"crypto/x509"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/orchael/bridgectl/internal/pki"
+)
+
+// localClientFixture creates a local CA and returns PKIMaterial whose
+// local-client paths live in the same certs dir.
+func localClientFixture(t *testing.T) (*PKIMaterial, *x509.Certificate) {
+	t.Helper()
+	stateDir := t.TempDir()
+	mat := LoadPKIMaterial(stateDir)
+	certsDir := CertsDir(stateDir)
+	caCertPath, caKeyPath, err := pki.InitCA("bridgectl-local", certsDir)
+	require.NoError(t, err)
+	require.Equal(t, mat.CACertPath, caCertPath)
+	require.Equal(t, mat.CAKeyPath, caKeyPath)
+	caCert, _, err := pki.LoadCA(caCertPath, caKeyPath)
+	require.NoError(t, err)
+	return mat, caCert
+}
+
+// installLocalClient writes a local-client cert/key signed by the fixture CA
+// with the given validity, waiting for it to lapse when validity is tiny.
+func installLocalClient(t *testing.T, mat *PKIMaterial, validity time.Duration) *x509.Certificate {
+	t.Helper()
+	caCert, caKey, err := pki.LoadCA(mat.CACertPath, mat.CAKeyPath)
+	require.NoError(t, err)
+	certPath, keyPath, err := pki.IssueCert(caCert, caKey, pki.CertTypeClient, "local-client", nil, t.TempDir(), validity)
+	require.NoError(t, err)
+	if validity < time.Second {
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.NoError(t, os.Rename(certPath, mat.LocalClientCert))
+	require.NoError(t, os.Rename(keyPath, mat.LocalClientKey))
+	cert, err := pki.LoadCert(mat.LocalClientCert)
+	require.NoError(t, err)
+	return cert
+}
+
+func TestEnsureLocalClientCertFresh(t *testing.T) {
+	tests := []struct {
+		name        string
+		setup       func(t *testing.T, mat *PKIMaterial)
+		wantRenewed bool
+		wantErr     string
+	}{
+		{
+			name:        "fresh cert is kept",
+			setup:       func(t *testing.T, mat *PKIMaterial) { installLocalClient(t, mat, 90*24*time.Hour) },
+			wantRenewed: false,
+		},
+		{
+			name:        "expired cert is reissued",
+			setup:       func(t *testing.T, mat *PKIMaterial) { installLocalClient(t, mat, time.Nanosecond) },
+			wantRenewed: true,
+		},
+		{
+			name: "cert inside final third of lifetime is reissued",
+			setup: func(t *testing.T, mat *PKIMaterial) {
+				installLocalClient(t, mat, 3*time.Second)
+				time.Sleep(2100 * time.Millisecond)
+			},
+			wantRenewed: true,
+		},
+		{
+			name:        "missing cert is issued",
+			setup:       func(t *testing.T, mat *PKIMaterial) {},
+			wantRenewed: true,
+		},
+		{
+			name: "unreadable cert is reissued",
+			setup: func(t *testing.T, mat *PKIMaterial) {
+				require.NoError(t, os.WriteFile(mat.LocalClientCert, []byte("garbage"), 0o644))
+				require.NoError(t, os.WriteFile(mat.LocalClientKey, []byte("garbage"), 0o600))
+			},
+			wantRenewed: true,
+		},
+		{
+			name: "expired cert without local CA key fails",
+			setup: func(t *testing.T, mat *PKIMaterial) {
+				installLocalClient(t, mat, time.Nanosecond)
+				require.NoError(t, os.Remove(mat.CAKeyPath))
+			},
+			wantErr: "load local CA",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mat, caCert := localClientFixture(t)
+			tt.setup(t, mat)
+
+			renewed, err := EnsureLocalClientCertFresh(mat, testLogger())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.False(t, renewed)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRenewed, renewed)
+
+			cert, err := pki.LoadCert(mat.LocalClientCert)
+			require.NoError(t, err)
+			assert.Equal(t, "local-client", cert.Subject.CommonName)
+			assert.Greater(t, time.Until(cert.NotAfter), 24*time.Hour, "local-client cert should be valid after the check")
+			require.NoError(t, cert.CheckSignatureFrom(caCert), "local-client cert must stay signed by the local CA")
+			assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, cert.ExtKeyUsage)
+
+			entries, err := os.ReadDir(filepath.Dir(mat.LocalClientCert))
+			require.NoError(t, err)
+			for _, e := range entries {
+				assert.NotContains(t, e.Name(), ".local-client-", "scratch dir should be removed")
+			}
+		})
+	}
+}
+
+func TestEnsureLocalClientCertFreshEmptyPathsIsNoop(t *testing.T) {
+	renewed, err := EnsureLocalClientCertFresh(&PKIMaterial{}, testLogger())
+	require.NoError(t, err)
+	assert.False(t, renewed)
+}
+
+// TestEnsurePKI_ExpiredLocalClientRenewsAtStartup covers the reuse path:
+// restarting a secure server must replace an expired local-client cert, or
+// every same-machine command (including the health probe) fails mTLS.
+func TestEnsurePKI_ExpiredLocalClientRenewsAtStartup(t *testing.T) {
+	stateDir := t.TempDir()
+	sans := []string{"10.0.0.1"}
+
+	mat, err := EnsurePKI(stateDir, sans, testLogger(), nil, 0)
+	require.NoError(t, err)
+	expired := installLocalClient(t, mat, time.Nanosecond)
+
+	mat2, err := EnsurePKI(stateDir, sans, testLogger(), nil, 0)
+	require.NoError(t, err)
+
+	cert, err := pki.LoadCert(mat2.LocalClientCert)
+	require.NoError(t, err)
+	assert.NotEqual(t, expired.SerialNumber, cert.SerialNumber, "expired local-client cert should be reissued")
+	assert.Greater(t, time.Until(cert.NotAfter), 24*time.Hour)
+}
+
+func TestEnsureLocalManagementPKI_ExpiredLocalClientRenews(t *testing.T) {
+	stateDir := t.TempDir()
+	externalCAPath, _, err := pki.InitCA("external", filepath.Join(stateDir, "external"))
+	require.NoError(t, err)
+
+	mat, err := EnsureLocalManagementPKI(stateDir, externalCAPath, testLogger())
+	require.NoError(t, err)
+	expired := installLocalClient(t, mat, time.Nanosecond)
+
+	mat2, err := EnsureLocalManagementPKI(stateDir, externalCAPath, testLogger())
+	require.NoError(t, err)
+
+	cert, err := pki.LoadCert(mat2.LocalClientCert)
+	require.NoError(t, err)
+	assert.NotEqual(t, expired.SerialNumber, cert.SerialNumber)
+	assert.Greater(t, time.Until(cert.NotAfter), 24*time.Hour)
+}
+
+func TestCheckAndRenewRenewsExpiredLocalClient(t *testing.T) {
+	mat, _ := localClientFixture(t)
+	expired := installLocalClient(t, mat, time.Nanosecond)
+
+	srv := &Server{logger: testLogger(), pkiMat: mat}
+	srv.checkAndRenew() // server cert is absent: logged, must not block client renewal
+
+	cert, err := pki.LoadCert(mat.LocalClientCert)
+	require.NoError(t, err)
+	assert.NotEqual(t, expired.SerialNumber, cert.SerialNumber)
+	assert.Greater(t, time.Until(cert.NotAfter), 24*time.Hour)
+}
+
+func TestLocalClientCertExpired(t *testing.T) {
+	tests := []struct {
+		name     string
+		validity time.Duration // 0 means no cert installed
+		want     bool
+	}{
+		{name: "missing", validity: 0, want: false},
+		{name: "valid", validity: time.Hour, want: false},
+		{name: "expired", validity: time.Nanosecond, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mat, _ := localClientFixture(t)
+			if tt.validity > 0 {
+				installLocalClient(t, mat, tt.validity)
+			}
+			stateDir := filepath.Dir(filepath.Dir(mat.LocalClientCert))
+			got, notAfter := LocalClientCertExpired(stateDir)
+			assert.Equal(t, tt.want, got)
+			if tt.want {
+				assert.False(t, notAfter.IsZero())
+			}
+		})
+	}
+}

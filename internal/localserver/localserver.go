@@ -1388,8 +1388,9 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 // defaultCertRenewalCheckInterval is how often the renewal loop checks cert expiry.
 const defaultCertRenewalCheckInterval = 1 * time.Hour
 
-// certRenewalLoop periodically checks the server certificate's expiry and
-// renews it when less than 1/3 of the certificate's total lifetime remains.
+// certRenewalLoop periodically checks the server and local-client
+// certificates' expiry and renews each when less than 1/3 of its total
+// lifetime remains.
 // Renewed certs are written to the same file paths; the CertReloader in the
 // TLS config picks them up on the next handshake. Existing gRPC connections
 // are unaffected — only new TLS handshakes use the renewed cert.
@@ -1415,6 +1416,19 @@ func (s *Server) certRenewalLoop(ctx context.Context) {
 }
 
 func (s *Server) checkAndRenew() {
+	s.renewServerCertIfNeeded()
+	s.renewLocalClientCertIfNeeded()
+}
+
+// renewLocalClientCertIfNeeded keeps the local-client cert (used by
+// same-machine bridgectl commands) fresh for long-running servers.
+func (s *Server) renewLocalClientCertIfNeeded() {
+	if _, err := EnsureLocalClientCertFresh(s.pkiMat, s.logger); err != nil {
+		s.logger.Error("cert renewal: failed to renew local-client certificate", "error", err)
+	}
+}
+
+func (s *Server) renewServerCertIfNeeded() {
 	notBefore, notAfter, err := ServerCertExpiry(s.pkiMat.ServerCertPath)
 	if err != nil {
 		s.logger.Warn("cert renewal: failed to read server cert", "error", err)
