@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -78,6 +79,42 @@ func TestRelayForwardingAndPeerIsolation(t *testing.T) {
 	r.ServeHTTP(out, httptest.NewRequest("POST", "http://run/v1/responses", bytes.NewReader(make([]byte, maxRequest+1))))
 	if out.Code != 400 {
 		t.Fatalf("oversized request: %d", out.Code)
+	}
+}
+
+func TestRelayStreamsBeforeUpstreamCloses(t *testing.T) {
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	path := relayFixture(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: first\n\n"))
+		w.(http.Flusher).Flush()
+		<-release
+		_, _ = w.Write([]byte("data: second\n\n"))
+	}))
+	relay, err := newRelay(context.Background(), path, uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	client := &http.Client{Timeout: 2 * time.Second}
+	res, err := client.Post(server.URL+"/v1/responses", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("first event was not streamed: %v", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	first := make([]byte, len("data: first\n\n"))
+	if _, err := io.ReadFull(res.Body, first); err != nil || string(first) != "data: first\n\n" {
+		t.Fatalf("first event: %q, %v", first, err)
+	}
+	unblock()
+	remaining, err := io.ReadAll(res.Body)
+	if err != nil || string(remaining) != "data: second\n\n" {
+		t.Fatalf("remaining events: %q, %v", remaining, err)
 	}
 }
 func TestRelayCancellationAndNoCredentialErrors(t *testing.T) {

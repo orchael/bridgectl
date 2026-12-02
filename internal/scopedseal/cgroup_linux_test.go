@@ -49,16 +49,26 @@ func TestDelegatedCgroupIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create disposable cgroup: %v", err)
 	}
+	var group *cgroupHandle
 	t.Cleanup(func() {
+		if group != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if err := group.killAndConfirmEmpty(ctx); err != nil {
+				t.Errorf("drain disposable cgroup during cleanup: %v", err)
+			}
+			cancel()
+			if err := group.close(); err != nil {
+				t.Errorf("close disposable cgroup: %v", err)
+			}
+		}
 		if err := os.Remove(dir); err != nil {
 			t.Errorf("remove disposable cgroup: %v", err)
 		}
 	})
-	group, err := openCgroup(dir)
+	group, err = openCgroup(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = group.close() }()
 	// A new session and its child remain inside the cgroup; process groups alone
 	// would not contain this descendant. No existing processes are targeted.
 	if _, err := exec.LookPath("setsid"); err != nil {

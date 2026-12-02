@@ -16,6 +16,7 @@ import (
 
 var effectBucket = []byte("effects-v2")
 var effectGenerationBucket = []byte("effect-generations-v2")
+var effectOperationBucket = []byte("effect-operations-v2")
 
 // EffectStore records verified intents only. It has no activation backend and
 // cannot detect an old valid database snapshot; it is never a rollback anchor.
@@ -53,7 +54,10 @@ func CreateEffectStore(dir string) (*EffectStore, error) {
 		if _, err := tx.CreateBucket(effectBucket); err != nil {
 			return err
 		}
-		_, err := tx.CreateBucket(effectGenerationBucket)
+		if _, err := tx.CreateBucket(effectGenerationBucket); err != nil {
+			return err
+		}
+		_, err := tx.CreateBucket(effectOperationBucket)
 		return err
 	})
 	closeErr := db.Close()
@@ -89,7 +93,7 @@ func OpenEffectStore(dir string) (*EffectStore, error) {
 		return nil, err
 	}
 	err = db.View(func(tx *bolt.Tx) error {
-		if tx.Bucket(effectBucket) == nil || tx.Bucket(effectGenerationBucket) == nil {
+		if tx.Bucket(effectBucket) == nil || tx.Bucket(effectGenerationBucket) == nil || tx.Bucket(effectOperationBucket) == nil {
 			return ErrPending
 		}
 		return nil
@@ -114,8 +118,8 @@ func (s *EffectStore) Stage(f EffectFenceV2, sig []byte, authority ed25519.Publi
 	}
 	defer func() { _ = db.Close() }()
 	err = db.Update(func(tx *bolt.Tx) error {
-		effects, gens := tx.Bucket(effectBucket), tx.Bucket(effectGenerationBucket)
-		if effects == nil || gens == nil {
+		effects, gens, operations := tx.Bucket(effectBucket), tx.Bucket(effectGenerationBucket), tx.Bucket(effectOperationBucket)
+		if effects == nil || gens == nil || operations == nil {
 			return ErrPending
 		}
 		key := generationKey(expected.Binding)
@@ -129,6 +133,10 @@ func (s *EffectStore) Stage(f EffectFenceV2, sig []byte, authority ed25519.Publi
 		digest, err := DigestV2(expected)
 		if err != nil {
 			return ErrPending
+		}
+		operationKey := []byte(expected.OperationID)
+		if old := operations.Get(operationKey); old != nil && !bytes.Equal(old, []byte(digest)) {
+			return ErrConflict
 		}
 		if expected.Generation == current.Generation && (current.OperationID != expected.OperationID || current.BindingDigest != digest) {
 			return ErrConflict
@@ -158,6 +166,9 @@ func (s *EffectStore) Stage(f EffectFenceV2, sig []byte, authority ed25519.Publi
 			return ErrPending
 		}
 		if err = effects.Put(effectKey, value); err != nil {
+			return err
+		}
+		if err = operations.Put(operationKey, []byte(digest)); err != nil {
 			return err
 		}
 		return gens.Put(key, generation)

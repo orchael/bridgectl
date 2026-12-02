@@ -2377,6 +2377,72 @@ func (s *blockingTerminalStore) Save(info SessionInfo) error {
 	return s.SessionStore.Save(info)
 }
 
+type blockingInitialStore struct {
+	SessionStore
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingInitialStore) Save(info SessionInfo) error {
+	if info.State == SessionStateRunning {
+		s.once.Do(func() {
+			close(s.entered)
+			<-s.release
+		})
+	}
+	return s.SessionStore.Save(info)
+}
+
+func TestShutdownDeadlineWhileInitialStoreWriteBlocked(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	blocked := &blockingInitialStore{SessionStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(blocked.release) }) }
+	defer release()
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStore(blocked))
+	repo := t.TempDir()
+	startDone := make(chan error, 1)
+	go func() {
+		_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "project", SessionID: "blocked-initial-save", RepoPath: repo, Options: map[string]string{"provider": "fake"}})
+		startDone <- err
+	}()
+	select {
+	case <-blocked.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial store write did not start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- sup.Shutdown(ctx) }()
+	select {
+	case err := <-shutdownDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial store write blocked shutdown beyond its deadline")
+	}
+	release()
+	if err := <-startDone; err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	settleCtx, settleCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer settleCancel()
+	if err := sup.waitForAllSessions(settleCtx); err != nil {
+		t.Fatalf("terminal write after release: %v", err)
+	}
+}
+
 func TestShutdownWaitsForTerminalStoreWrite(t *testing.T) {
 	registry := NewRegistry()
 	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
