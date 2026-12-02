@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -32,6 +33,9 @@ type Relay struct {
 	peerUID   uint32
 	transport *http.Transport
 	lifetime  context.Context
+	closeDir  func()
+	dialMu    sync.RWMutex
+	closed    bool
 }
 
 // NewRelay requires the socket created by the protected desktopctl launcher.
@@ -51,7 +55,9 @@ func newRelay(ctx context.Context, socket string, peerUID uint32) (*Relay, error
 	return r, nil
 }
 func (r *Relay) dial(ctx context.Context, _, _ string) (net.Conn, error) {
-	if r.lifetime.Err() != nil {
+	r.dialMu.RLock()
+	defer r.dialMu.RUnlock()
+	if r.closed || r.lifetime.Err() != nil {
 		return nil, ErrUnavailable
 	}
 	d := net.Dialer{Timeout: 5 * time.Second}
@@ -77,7 +83,15 @@ func (r *Relay) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	}
 	return conn, nil
 }
-func (r *Relay) Close() { r.transport.CloseIdleConnections() }
+func (r *Relay) Close() {
+	r.dialMu.Lock()
+	defer r.dialMu.Unlock()
+	r.closed = true
+	r.transport.CloseIdleConnections()
+	if r.closeDir != nil {
+		r.closeDir()
+	}
+}
 func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if req.Method != http.MethodPost || req.URL.Path != "/v1/responses" || req.URL.RawQuery != "" || req.Host == "" {
