@@ -227,3 +227,19 @@ migration prevention, binding to a boot incarnation, an externally anchored
 ledger and a trusted signer still need to be established together. The
 in-memory test boundary models these guarantees; it does not supply them. No
 production boundary is registered and execution readiness remains disabled.
+
+## AUTHORITY-33 host-effect reconciliation
+
+Desktops commit `d62667f` adds `POST` and `GET`
+`/api/machine/v2/bridge-key-adoptions/effects` for `start` and `input`.
+The client signs the exact ordered effect, host incarnation, activation
+checkpoint, session and payload digest with the host key. It checks every
+returned lease generation, workspace, installation, session and payload field.
+`HostEffectStore` records the immutable request before POST and recovers the
+original fields for GET after an uncertain reply; changed replay is rejected.
+The store is not rollback protected and is not registered by the daemon.
+The server's `reserved` result is a durable reservation, not a held lease:
+its transaction ends before a host effect. No start, input, seal receipt or
+runtime readiness is authorized by this client or journal. A protected
+monotonic gate, lease hold spanning the effect, and trusted termination proof
+remain mandatory.
