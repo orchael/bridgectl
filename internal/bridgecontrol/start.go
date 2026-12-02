@@ -17,27 +17,21 @@ import (
 )
 
 type StartRequest struct {
-	ID             string    `json:"command_id"`
-	OrganizationID string    `json:"organization_id"`
-	InstallationID string    `json:"installation_id"`
-	UserID         string    `json:"user_id"`
-	SessionID      string    `json:"session_id"`
-	Directory      string    `json:"directory"`
-	Provider       string    `json:"provider"`
-	ProjectID      string    `json:"project_id"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	ID             string        `json:"command_id"`
+	OrganizationID string        `json:"organization_id"`
+	InstallationID string        `json:"installation_id"`
+	UserID         string        `json:"user_id"`
+	SessionID      string        `json:"session_id"`
+	Directory      string        `json:"directory"`
+	Provider       string        `json:"provider"`
+	ProjectID      string        `json:"project_id"`
+	ExpiresAt      time.Time     `json:"expires_at"`
+	Lease          *LeaseBinding `json:"lease,omitempty"`
 }
 
 // Persist the claim before starting a process. An interrupted or ambiguous
 // start is never replayed automatically, including after a daemon restart.
 func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult {
-	c.startMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			c.startMu.Unlock()
-		}
-	}()
 	result := CommandResult{ID: p.ID, Status: "rejected", Code: "invalid_request"}
 	for _, value := range []string{p.ID, p.OrganizationID, p.InstallationID, p.UserID, p.SessionID} {
 		if _, err := uuid.Parse(value); err != nil {
@@ -47,6 +41,21 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 	if p.Directory == "" || len(p.Directory) > 4096 || p.Provider == "" || len(p.Provider) > 128 || p.ProjectID == "" || len(p.ProjectID) > 256 {
 		return result
 	}
+	if p.Lease != nil {
+		c.leaseMu.Lock()
+		defer c.leaseMu.Unlock()
+		c.identityMu.Lock()
+		org, inst := c.organizationID, c.installationID
+		c.identityMu.Unlock()
+		if p.OrganizationID != org || p.InstallationID != inst {
+			result.Code = "wrong_installation"
+			return result
+		}
+		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false, false); code != "" {
+			result.Code = code
+			return result
+		}
+	}
 	c.identityMu.Lock()
 	org, inst := c.organizationID, c.installationID
 	c.identityMu.Unlock()
@@ -54,10 +63,25 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 		result.Code = "wrong_installation"
 		return result
 	}
-	if c.cfg.StartFunc == nil || c.cfg.CommandPath == "" {
+	startFunc := c.cfg.StartFunc
+	if p.Lease != nil {
+		startFunc = c.cfg.ScopedStartFunc
+		if !c.canLeaseSeal() {
+			result.Code = "containment_unavailable"
+			return result
+		}
+	}
+	if startFunc == nil || c.cfg.CommandPath == "" {
 		result.Code = "unsupported"
 		return result
 	}
+	c.startMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			c.startMu.Unlock()
+		}
+	}()
 	raw, _ := json.Marshal(p)
 	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
 	_, _ = mac.Write(raw)
@@ -99,13 +123,23 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 		result.Code = "ledger_unavailable"
 		return result
 	}
+	if p.Lease != nil {
+		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false, true); code != "" {
+			// The claim is durable, so an uncertain reservation cannot be retried.
+			// No provider has been invoked, but a partial fence may exist.
+			return record.Result
+		}
+		if err := c.reserveSessionExecution(org, inst, p.SessionID, *p.Lease); err != nil {
+			return record.Result
+		}
+	}
 	c.startMu.Unlock()
 	locked = false
 	deadline, cancel := context.WithDeadline(ctx, p.ExpiresAt)
 	if deadline.Err() != nil {
 		err = deadline.Err()
 	} else {
-		err = c.cfg.StartFunc(deadline, p)
+		err = startFunc(deadline, p)
 	}
 	cancel()
 	if err == nil {

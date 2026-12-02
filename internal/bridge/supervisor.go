@@ -159,22 +159,24 @@ func (s *Supervisor) acquireReuse(ctx context.Context, key string) (func(), erro
 }
 
 type managedSession struct {
-	mu           sync.Mutex
-	telemetryMu  sync.Mutex
-	info         SessionInfo
-	startConfig  SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
-	provider     Provider
-	cmd          *exec.Cmd
-	ptmx         *os.File       // non-nil for PTY-backed sessions
-	stdin        io.WriteCloser // non-nil for stream-JSON sessions
-	streamJSON   bool           // true when provider uses stream-JSON mode
-	buf          *ByteBuffer
-	cancel       context.CancelFunc
-	stopGrace    time.Duration
-	lastActivity time.Time
-	forceStop    bool
-	recovered    bool
-	readerDone   chan struct{}
+	mu             sync.Mutex
+	persistMu      sync.Mutex // orders initial and terminal store writes without blocking session state
+	telemetryMu    sync.Mutex
+	info           SessionInfo
+	startConfig    SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
+	provider       Provider
+	cmd            *exec.Cmd
+	ptmx           *os.File       // non-nil for PTY-backed sessions
+	stdin          io.WriteCloser // non-nil for stream-JSON sessions
+	streamJSON     bool           // true when provider uses stream-JSON mode
+	buf            *ByteBuffer
+	cancel         context.CancelFunc
+	stopGrace      time.Duration
+	lastActivity   time.Time
+	forceStop      bool
+	recovered      bool
+	readerDone     chan struct{}
+	terminalWrites int // protected by mu; shutdown waits for terminal writes
 
 	stripANSI bool // strip ANSI escape codes from PTY output before forwarding
 
@@ -405,8 +407,10 @@ func (s *Supervisor) monitorRecoveredProcess(ms *managedSession) {
 				ms.info.StoppedAt = nowUTC()
 				ms.info.ProcessID = 0
 			}
+			ms.terminalWrites++
+			info := ms.info
 			ms.mu.Unlock()
-			s.persistSession(ms.snapshotInfo())
+			s.persistTerminal(ms, info)
 			return
 		}
 	}
@@ -421,6 +425,17 @@ func (s *Supervisor) persistSession(info SessionInfo) {
 	if err := s.store.Save(info); err != nil {
 		slog.Warn("session store: failed to persist session", "session_id", info.SessionID, "error", err)
 	}
+}
+
+// persistTerminal marks completion separately from the in-memory state so
+// shutdown can wait with its context while a terminal store write is in flight.
+func (s *Supervisor) persistTerminal(ms *managedSession, info SessionInfo) {
+	ms.persistMu.Lock()
+	s.persistSession(info)
+	ms.persistMu.Unlock()
+	ms.mu.Lock()
+	ms.terminalWrites--
+	ms.mu.Unlock()
 }
 
 // persistChunk writes a single PTY output chunk to the store. Errors are
@@ -833,6 +848,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		s.observeSessionStarted(ms)
 		go s.readLoopStreamJSON(ms, stdoutPipe)
+		ms.persistMu.Lock()
 		go s.waitLoop(ms)
 	} else {
 		ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
@@ -864,12 +880,16 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		s.observeSessionStarted(ms)
 		go s.readLoop(ms)
+		ms.persistMu.Lock()
 		go s.waitLoop(ms)
 	}
 	s.startInteractionWatcher(sessionCtx, provider, ms, cfg)
 
-	info := ms.snapshotInfo()
+	ms.mu.Lock()
+	info := ms.info
+	ms.mu.Unlock()
 	s.persistSession(info)
+	ms.persistMu.Unlock()
 	return &info, nil
 }
 
@@ -1307,16 +1327,16 @@ func (s *Supervisor) waitLoop(ms *managedSession) {
 	}
 	tsession := telemetrySessionLocked(ms)
 	infoCopy := ms.info
+	ms.terminalWrites++
 	ms.telemetryMu.Lock()
 	ms.cancel()
 	ms.mu.Unlock()
+	s.persistTerminal(ms, infoCopy)
 	if s.telemetry != nil {
 		s.telemetry.SessionEnded(tsession)
 	}
 	ms.telemetryMu.Unlock()
 	s.notifyControl(infoCopy)
-
-	s.persistSession(ms.snapshotInfo())
 }
 
 func (s *Supervisor) Stop(sessionID string, force bool) error {
@@ -1358,8 +1378,9 @@ func (s *Supervisor) Stop(sessionID string, force bool) error {
 					ms.info.StoppedAt = nowUTC()
 					ms.info.ProcessID = 0
 					stoppedInfo := ms.info
+					ms.terminalWrites++
 					ms.mu.Unlock()
-					s.persistSession(ms.snapshotInfo())
+					s.persistTerminal(ms, stoppedInfo)
 					s.notifyControl(stoppedInfo)
 					return
 				}
@@ -1373,8 +1394,9 @@ func (s *Supervisor) Stop(sessionID string, force bool) error {
 			ms.info.StoppedAt = nowUTC()
 			ms.info.ProcessID = 0
 			stoppedInfo := ms.info
+			ms.terminalWrites++
 			ms.mu.Unlock()
-			s.persistSession(ms.snapshotInfo())
+			s.persistTerminal(ms, stoppedInfo)
 			s.notifyControl(stoppedInfo)
 		}()
 		return nil
@@ -1813,7 +1835,7 @@ func (s *Supervisor) waitForAllSessions(ctx context.Context) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if len(s.nonTerminalSessionIDs()) == 0 {
+		if s.allSessionsPersisted() {
 			return nil
 		}
 		select {
@@ -1822,6 +1844,20 @@ func (s *Supervisor) waitForAllSessions(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Supervisor) allSessionsPersisted() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ms := range s.sessions {
+		ms.mu.Lock()
+		done := (ms.info.State == SessionStateStopped || ms.info.State == SessionStateFailed) && ms.terminalWrites == 0
+		ms.mu.Unlock()
+		if !done {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Supervisor) Close() {

@@ -15,17 +15,32 @@ import (
 	"github.com/orchael/bridgectl/internal/bridge"
 )
 
+// ExecutionInput binds a structured instruction to one execution effect.
+// PayloadSHA256 is lowercase SHA-256 of the UTF-8 instruction text.
+type ExecutionInput struct {
+	TenantID        string       `json:"tenant_id"`
+	Lease           LeaseBinding `json:"lease"`
+	OperationID     string       `json:"operation_id"`
+	EffectID        string       `json:"effect_id"`
+	AttemptID       string       `json:"attempt_id"`
+	HostIncarnation string       `json:"host_incarnation"`
+	BindingDigest   string       `json:"binding_digest"`
+	Checkpoint      string       `json:"checkpoint_sha256"`
+	PayloadSHA256   string       `json:"payload_sha256"`
+}
+
 type Command struct {
-	ID               string    `json:"command_id"`
-	OrganizationID   string    `json:"organization_id"`
-	InstallationID   string    `json:"installation_id"`
-	SessionID        string    `json:"session_id"`
-	UserID           string    `json:"user_id"`
-	Action           string    `json:"action"`
-	PendingRequestID string    `json:"pending_request_id"`
-	ExpiresAt        time.Time `json:"expires_at"`
-	Text             string    `json:"text"`
-	Decision         string    `json:"decision,omitempty"`
+	ID               string          `json:"command_id"`
+	OrganizationID   string          `json:"organization_id"`
+	InstallationID   string          `json:"installation_id"`
+	SessionID        string          `json:"session_id"`
+	UserID           string          `json:"user_id"`
+	Action           string          `json:"action"`
+	PendingRequestID string          `json:"pending_request_id"`
+	ExpiresAt        time.Time       `json:"expires_at"`
+	Text             string          `json:"text"`
+	Decision         string          `json:"decision,omitempty"`
+	Execution        *ExecutionInput `json:"execution,omitempty"`
 }
 type CommandResult struct {
 	ID     string `json:"command_id"`
@@ -55,6 +70,38 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		result.Code = "wrong_installation"
 		return result
 	}
+	// A seal waits for in-flight input, and no later input can cross it.
+	c.leaseMu.Lock()
+	defer c.leaseMu.Unlock()
+	if c.cfg.CommandPath != "" {
+		sealed, err := c.sessionInputSealed(organizationID, installationID, cmd.SessionID)
+		if err != nil {
+			result.Code = "ledger_unavailable"
+			return result
+		}
+		if sealed {
+			result.Code = "lease_sealed"
+			return result
+		}
+	}
+	bound, err := c.sessionExecutionBound(organizationID, installationID, cmd.SessionID)
+	if err != nil {
+		result.Code = "ledger_unavailable"
+		return result
+	}
+	if cmd.Execution == nil && bound {
+		result.Code = "execution_binding_required"
+		return result
+	}
+	if cmd.Execution != nil {
+		if cmd.Action != "instruct" || !validExecutionInput(cmd) {
+			return result
+		}
+		if !bound || !c.sessionExecutionMatches(organizationID, installationID, cmd.SessionID, cmd.Execution.Lease) {
+			result.Code = "execution_binding_mismatch"
+			return result
+		}
+	}
 	dispatch := c.cfg.RespondFunc
 	value := cmd.Text
 	if cmd.Action == "instruct" {
@@ -64,7 +111,7 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		dispatch = c.cfg.ApprovalFunc
 		value = cmd.Decision
 	}
-	if dispatch == nil || c.cfg.CommandPath == "" {
+	if (dispatch == nil && cmd.Execution == nil) || c.cfg.CommandPath == "" {
 		result.Code = "unsupported"
 		return result
 	}
@@ -88,6 +135,10 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		result.Code = "ledger_unavailable"
 		return result
 	}
+	if cmd.Execution != nil && c.cfg.ScopedInstructionFunc == nil {
+		result.Code = "execution_authority_unavailable"
+		return result
+	}
 	if time.Now().After(cmd.ExpiresAt) || cmd.ExpiresAt.After(time.Now().Add(30*time.Second)) {
 		result.Code = "expired"
 		return result
@@ -106,13 +157,41 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		result.Code = "ledger_unavailable"
 		return result
 	}
+	if cmd.Execution != nil {
+		effectPath := filepath.Join(c.cfg.CommandPath, "input-effect-"+cmd.Execution.EffectID+".json")
+		if raw, err := os.ReadFile(effectPath); err == nil {
+			var prior commandRecord
+			if json.Unmarshal(raw, &prior) != nil || prior.Fingerprint != fingerprint {
+				result.Code = "idempotency_conflict"
+			} else {
+				result = record.Result
+			}
+			record.Result = result
+			_ = writeCommandRecord(path, record, false)
+			return result
+		} else if !errors.Is(err, os.ErrNotExist) || writeCommandRecord(effectPath, record, true) != nil {
+			return record.Result
+		}
+	}
 	deadline, cancel := context.WithDeadline(ctx, cmd.ExpiresAt)
-	err = dispatch(deadline, cmd.SessionID, cmd.PendingRequestID, value)
+	if deadline.Err() != nil {
+		err = deadline.Err()
+	} else if cmd.Execution != nil {
+		err = c.cfg.ScopedInstructionFunc(deadline, cmd)
+	} else {
+		err = dispatch(deadline, cmd.SessionID, cmd.PendingRequestID, value)
+	}
+	if cmd.Execution != nil && err == nil && deadline.Err() != nil {
+		err = deadline.Err()
+	}
 	cancel()
 	switch {
 	case err == nil:
 		result.Status = "accepted"
 		result.Code = ""
+	case cmd.Execution != nil:
+		// An error or loss of authority can occur after delivery; do not infer rejection.
+		result = record.Result
 	case errors.Is(err, bridge.ErrWriterConflict):
 		result.Code = "writer_conflict"
 	case errors.Is(err, bridge.ErrPendingRequestMismatch):
@@ -175,4 +254,25 @@ func validCommandPayload(cmd Command) bool {
 		return cmd.Decision == "" && bridge.ValidateResponse(cmd.Text) == nil
 	}
 	return cmd.Action == "approve" && cmd.Text == "" && (cmd.Decision == "accept" || cmd.Decision == "cancel")
+}
+
+func validExecutionInput(cmd Command) bool {
+	e := cmd.Execution
+	if e == nil || !validLeaseBinding(e.Lease) {
+		return false
+	}
+	for _, value := range []string{e.TenantID, e.OperationID, e.EffectID, e.AttemptID, e.HostIncarnation, cmd.OrganizationID, cmd.InstallationID, cmd.SessionID} {
+		id, err := uuid.Parse(value)
+		if err != nil || id.String() != value {
+			return false
+		}
+	}
+	for _, digest := range []string{e.BindingDigest, e.Checkpoint} {
+		decoded, err := hex.DecodeString(digest)
+		if err != nil || len(decoded) != sha256.Size || hex.EncodeToString(decoded) != digest {
+			return false
+		}
+	}
+	sum := sha256.Sum256([]byte(cmd.Text))
+	return e.PayloadSHA256 == hex.EncodeToString(sum[:])
 }

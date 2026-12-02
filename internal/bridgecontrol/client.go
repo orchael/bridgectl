@@ -41,11 +41,24 @@ var minIdleReadTimeout = 30 * time.Second
 // enrollment has no control endpoint/credential, per the "no Bridge
 // configuration means no control connection is attempted" invariant.
 type Config struct {
-	StartFunc          func(context.Context, StartRequest) error
-	TerminalSupervisor func() *bridge.Supervisor
-	CommandPath        string
-	ObserveFunc        func(string, uint64, int, int) (bridge.ActivityWindow, error)
-	InstructionFunc    func(context.Context, string, string, string) error
+	StartFunc func(context.Context, StartRequest) error
+	// Scoped callbacks require protected containment and an authoritative,
+	// session-long lease hold with rollback-resistant state. The Desktops effect
+	// reservation alone is not a hold. No production implementation currently
+	// supplies these guarantees. The match callback must verify the complete
+	// lease and session binding before input is sealed or stop is dispatched.
+	ScopedStartFunc          func(context.Context, StartRequest) error
+	ScopedStopFunc           func(context.Context, LeaseSealRequest) error
+	ScopedSessionMatchesFunc func(context.Context, LeaseSealRequest) (bool, error)
+	StopFunc                 func(context.Context, StopRequest) error
+	TerminalSupervisor       func() *bridge.Supervisor
+	CommandPath              string
+	ObserveFunc              func(string, uint64, int, int) (bridge.ActivityWindow, error)
+	InstructionFunc          func(context.Context, string, string, string) error
+	// ScopedInstructionFunc must hold independently verified current lease and
+	// rollback-resistant authority across input. No production implementation
+	// is registered; a reservation or status check is insufficient.
+	ScopedInstructionFunc func(context.Context, Command) error
 	// DiagnoseFunc returns the canonical schema-versioned diagnostic report
 	// for a session as JSON (see DiagnosticRequest). nil disables the
 	// diagnose_session capability.
@@ -106,6 +119,7 @@ type queuedNotification struct {
 type Client struct {
 	commandMu      sync.Mutex
 	startMu        sync.Mutex
+	leaseMu        sync.Mutex
 	workerMu       sync.Mutex
 	workerWG       sync.WaitGroup
 	workerStopping bool
@@ -521,6 +535,26 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 				// do not claim a definitive rejection while its outcome is unknown.
 				_ = c.writeEnvelope(ctx, conn, "start_session_result", CommandResult{ID: request.ID, Status: "unknown", Code: "delivery_unknown"})
 			}
+		case "lease_seal":
+			var request LeaseSealRequest
+			if json.Unmarshal(env.Payload, &request) != nil {
+				continue
+			}
+			if !c.launchStartWorker(func(workerCtx context.Context) {
+				_ = c.writeEnvelope(workerCtx, conn, "lease_seal_result", c.executeLeaseSeal(workerCtx, request))
+			}) {
+				_ = c.writeEnvelope(ctx, conn, "lease_seal_result", CommandResult{ID: request.ID, Status: "unknown", Code: "seal_unconfirmed"})
+			}
+		case "stop_session":
+			var request StopRequest
+			if json.Unmarshal(env.Payload, &request) != nil {
+				continue
+			}
+			if !c.launchStartWorker(func(workerCtx context.Context) {
+				_ = c.writeEnvelope(workerCtx, conn, "stop_session_result", c.executeStop(workerCtx, request))
+			}) {
+				_ = c.writeEnvelope(ctx, conn, "stop_session_result", CommandResult{ID: request.ID, Status: "unknown", Code: "delivery_unknown"})
+			}
 		case "terminal_cancel":
 			var request struct {
 				ID string `json:"request_id"`
@@ -709,7 +743,7 @@ func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
 	if len(version) > maxBridgectlVersion {
 		version = version[:maxBridgectlVersion]
 	}
-	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "codex_turn_result": c.cfg.ObserveFunc != nil})
+	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.cfg.StopFunc != nil && c.cfg.CommandPath != "", "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
 	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{BridgectlVersion: version, Capabilities: caps})
 }
 
