@@ -235,16 +235,18 @@ func TestUpdateSelfBrewComparesInstalledAndTapVersions(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, requested, installed, available, outdated, wantCalls string
+		outdatedExit, wantErr                                      bool
 	}{
-		{"latest already installed", "", "1.5.0", "1.5.0", "", "update\ninfo --json=v2 --cask orchael/bridgectl/bridgectl\n"},
-		{"requested already installed", "v1.5.0", "1.5.0", "1.6.0", "", "update\ninfo --json=v2 --cask orchael/bridgectl/bridgectl\n"},
-		{"newer in tap", "", "1.5.0", "1.6.0", "bridgectl", "update\ninfo --json=v2 --cask orchael/bridgectl/bridgectl\noutdated --cask --quiet bridgectl\nupgrade --cask orchael/bridgectl/bridgectl\n"},
+		{"latest already installed", "", "1.5.0", "1.5.0", "", "update\ninfo --json=v2 --cask orchael/bridgectl/bridgectl\n", false, false},
+		{"requested already installed", "v1.5.0", "1.5.0", "1.6.0", "", "update\ninfo --json=v2 --cask orchael/bridgectl/bridgectl\n", false, false},
+		{"newer in tap", "", "1.5.0", "1.6.0", "bridgectl", "update\ninfo --json=v2 --cask orchael/bridgectl/bridgectl\noutdated --cask --quiet bridgectl\nupgrade --cask orchael/bridgectl/bridgectl\n", true, false},
+		{"outdated check error", "", "1.5.0", "1.6.0", "", "update\ninfo --json=v2 --cask orchael/bridgectl/bridgectl\noutdated --cask --quiet bridgectl\n", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			logPath := filepath.Join(root, "brew.log")
 			info := fmt.Sprintf(`{"casks":[{"version":%q,"installed":%q}]}`, tc.available, tc.installed)
-			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + logPath + "'\ncase \"$1\" in\n  info) printf '%s\\n' '" + info + "' ;;\n  outdated) printf '%s\\n' '" + tc.outdated + "' ;;\nesac\n"
+			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + logPath + "'\ncase \"$1\" in\n  info) printf '%s\\n' '" + info + "' ;;\n  outdated) printf '%s\\n' '" + tc.outdated + "'; if [ " + fmt.Sprint(tc.outdatedExit) + " = true ]; then exit 1; fi ;;\nesac\n"
 			if err := os.WriteFile(filepath.Join(root, "brew"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -252,8 +254,9 @@ func TestUpdateSelfBrewComparesInstalledAndTapVersions(t *testing.T) {
 			t.Setenv("HOME", root)
 			cmd := &cobra.Command{}
 			cmd.SetContext(context.Background())
-			if err := updateSelfWithManager(cmd, "brew", tc.requested); err != nil {
-				t.Fatal(err)
+			err := updateSelfWithManager(cmd, "brew", tc.requested)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("update error = %v, wantErr %t", err, tc.wantErr)
 			}
 			calls, err := os.ReadFile(logPath)
 			if err != nil || string(calls) != tc.wantCalls {
