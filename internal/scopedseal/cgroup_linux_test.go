@@ -52,25 +52,11 @@ func TestDelegatedCgroupIntegration(t *testing.T) {
 	var group *cgroupHandle
 	t.Cleanup(func() {
 		if group != nil {
-			if err := group.kill(); err != nil {
-				t.Errorf("kill disposable cgroup during cleanup: %v", err)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if err := group.killAndConfirmEmpty(ctx); err != nil {
+				t.Errorf("drain disposable cgroup during cleanup: %v", err)
 			}
-			deadline := time.Now().Add(3 * time.Second)
-			for {
-				populated, err := group.populated()
-				if err != nil {
-					t.Errorf("inspect disposable cgroup during cleanup: %v", err)
-					break
-				}
-				if !populated {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Error("disposable cgroup remained populated during cleanup")
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			cancel()
 			if err := group.close(); err != nil {
 				t.Errorf("close disposable cgroup: %v", err)
 			}
