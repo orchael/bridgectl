@@ -205,3 +205,15 @@ authoritative session-long lease fence are not present or registered. The
 existing shared-loopback Codex provider cannot supply that isolation. The
 protected cgroup termination receipt and trusted gate are also still missing;
 therefore no capability or runtime readiness is enabled by this package.
+
+## LAUNCH-31 socket validation checkpoint
+
+`NewOwnedRelay` validates the desktopctl socket contract for an explicitly
+supplied non-root run UID: a `0600` socket owned by that UID inside a
+root-owned `0711` directory. It resolves the directory without symlinks,
+pins its file descriptor across path renames, checks the Unix peer UID on
+each connection, and fails closed if those checks are unavailable. This is
+an unregistered relay building block, not a launcher or held lease fence.
+The dedicated identity and network namespace, protected cgroup, current
+lease authority spanning preflight through cleanup, rollback anchor, and
+independent termination proof are still required before execution readiness.

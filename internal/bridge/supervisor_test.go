@@ -2359,3 +2359,61 @@ func (p *exitImmediateTestProvider) BuildCommand(ctx context.Context, cfg Sessio
 	}
 	return exec.CommandContext(ctx, truePath), nil
 }
+
+type blockingTerminalStore struct {
+	SessionStore
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingTerminalStore) Save(info SessionInfo) error {
+	if info.State == SessionStateStopped || info.State == SessionStateFailed {
+		s.once.Do(func() {
+			close(s.entered)
+			<-s.release
+		})
+	}
+	return s.SessionStore.Save(info)
+}
+
+func TestShutdownWaitsForTerminalStoreWrite(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	blocked := &blockingTerminalStore{SessionStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStore(blocked))
+	if _, err := sup.Start(context.Background(), SessionConfig{ProjectID: "project", SessionID: "persist-before-return", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sup.Shutdown(ctx) }()
+	select {
+	case <-blocked.entered:
+	case <-ctx.Done():
+		close(blocked.release)
+		t.Fatal("terminal write did not start")
+	}
+	select {
+	case err := <-done:
+		close(blocked.release)
+		t.Fatalf("shutdown returned before terminal write: %v", err)
+	case <-time.After(75 * time.Millisecond):
+	}
+	close(blocked.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	infos, err := store.LoadAll()
+	if err != nil || len(infos) != 1 || infos[0].State != SessionStateStopped || !infos[0].ExitRecorded {
+		t.Fatalf("terminal state not persisted: %+v, %v", infos, err)
+	}
+}
