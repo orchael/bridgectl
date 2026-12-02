@@ -42,15 +42,17 @@ var minIdleReadTimeout = 30 * time.Second
 // configuration means no control connection is attempted" invariant.
 type Config struct {
 	StartFunc func(context.Context, StartRequest) error
-	// ScopedStartFunc and ScopedStopFunc must operate on the exact lease binding
-	// using a protected containment boundary. Ordinary session callbacks do not.
-	ScopedStartFunc    func(context.Context, StartRequest) error
-	ScopedStopFunc     func(context.Context, LeaseSealRequest) error
-	StopFunc           func(context.Context, StopRequest) error
-	TerminalSupervisor func() *bridge.Supervisor
-	CommandPath        string
-	ObserveFunc        func(string, uint64, int, int) (bridge.ActivityWindow, error)
-	InstructionFunc    func(context.Context, string, string, string) error
+	// Scoped callbacks operate on a protected containment boundary. The match
+	// callback must verify the complete lease and session binding against the
+	// backend before input is sealed or a scoped stop is dispatched.
+	ScopedStartFunc          func(context.Context, StartRequest) error
+	ScopedStopFunc           func(context.Context, LeaseSealRequest) error
+	ScopedSessionMatchesFunc func(context.Context, LeaseSealRequest) (bool, error)
+	StopFunc                 func(context.Context, StopRequest) error
+	TerminalSupervisor       func() *bridge.Supervisor
+	CommandPath              string
+	ObserveFunc              func(string, uint64, int, int) (bridge.ActivityWindow, error)
+	InstructionFunc          func(context.Context, string, string, string) error
 	// DiagnoseFunc returns the canonical schema-versioned diagnostic report
 	// for a session as JSON (see DiagnosticRequest). nil disables the
 	// diagnose_session capability.

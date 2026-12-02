@@ -34,7 +34,7 @@ type LeaseSealRequest struct {
 }
 
 func (c *Client) canLeaseSeal() bool {
-	return c.cfg.ScopedStartFunc != nil && c.cfg.ScopedStopFunc != nil && c.cfg.CommandPath != ""
+	return c.cfg.ScopedStartFunc != nil && c.cfg.ScopedStopFunc != nil && c.cfg.ScopedSessionMatchesFunc != nil && c.cfg.CommandPath != ""
 }
 
 func validLeaseBinding(b LeaseBinding) bool {
@@ -77,6 +77,26 @@ func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal, reserve
 			return "ledger_unavailable"
 		}
 	}
+	// Check an existing lease before reserving a workspace: a conflicting
+	// seal must not quarantine a workspace belonging to another run.
+	scope, _ := json.Marshal([]any{org, inst, b.LeaseID, b.Generation})
+	nameHash := sha256.Sum256(scope)
+	path := filepath.Join(c.cfg.CommandPath, fmt.Sprintf("lease-%x.json", nameHash))
+	binding, _ := json.Marshal([]any{org, inst, b.LeaseID, b.Generation, b.WorkspaceID, sid})
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = mac.Write(binding)
+	fingerprint := hex.EncodeToString(mac.Sum(nil))
+	if raw, err := os.ReadFile(path); err == nil {
+		var old commandRecord
+		if json.Unmarshal(raw, &old) != nil || (old.Result.Status != "open" && old.Result.Status != "sealed") {
+			return "ledger_unavailable"
+		}
+		if old.Fingerprint != fingerprint {
+			return "lease_binding_conflict"
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "ledger_unavailable"
+	}
 	// Until a trustworthy termination proof exists, a workspace remains bound
 	// to its original run across generations and daemon restarts.
 	workspaceScope, _ := json.Marshal([]any{org, inst, b.WorkspaceID})
@@ -109,13 +129,6 @@ func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal, reserve
 	} else if !errors.Is(workspaceErr, os.ErrNotExist) {
 		return "ledger_unavailable"
 	}
-	scope, _ := json.Marshal([]any{org, inst, b.LeaseID, b.Generation})
-	nameHash := sha256.Sum256(scope)
-	path := filepath.Join(c.cfg.CommandPath, fmt.Sprintf("lease-%x.json", nameHash))
-	binding, _ := json.Marshal([]any{org, inst, b.LeaseID, b.Generation, b.WorkspaceID, sid})
-	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
-	_, _ = mac.Write(binding)
-	fingerprint := hex.EncodeToString(mac.Sum(nil))
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		var old commandRecord
@@ -188,8 +201,15 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 		return CommandResult{ID: p.ID, Status: "unknown", Code: "seal_unconfirmed"}
 	}
 	code := c.leaseFence(org, inst, p.SessionID, p.Lease, true, true)
+	matched := false
 	if code == "" && c.canLeaseSeal() {
-		code = c.sealSessionInput(org, inst, p.SessionID, p.Lease)
+		var err error
+		matched, err = c.cfg.ScopedSessionMatchesFunc(ctx, p)
+		if err == nil && matched {
+			code = c.sealSessionInput(org, inst, p.SessionID, p.Lease)
+		} else {
+			matched = false
+		}
 	}
 	c.leaseMu.Unlock()
 	if code != "" {
@@ -199,7 +219,7 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 	// An ordinary session stop is not authorized by a lease binding: it might
 	// target an unrelated session or an uncontained process. The scoped stop
 	// implementation must verify the complete binding before acting.
-	if c.cfg.ScopedStopFunc != nil {
+	if matched {
 		_ = c.executeStopWith(ctx, StopRequest{ID: p.ID, OrganizationID: org, InstallationID: inst, UserID: p.UserID, SessionID: p.SessionID, ExpiresAt: p.ExpiresAt}, func(ctx context.Context, _ StopRequest) error {
 			return c.cfg.ScopedStopFunc(ctx, p)
 		})

@@ -17,6 +17,7 @@ func TestLeaseSealRejectsDelayedStartAfterRestart(t *testing.T) {
 	cfg := Config{Credential: "test-credential", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { starts.Add(1); return nil }, StopFunc: func(context.Context, StopRequest) error { stops.Add(1); return nil }}
 	cfg.ScopedStartFunc = cfg.StartFunc
 	cfg.ScopedStopFunc = func(ctx context.Context, p LeaseSealRequest) error { return cfg.StopFunc(ctx, StopRequest{}) }
+	cfg.ScopedSessionMatchesFunc = func(context.Context, LeaseSealRequest) (bool, error) { return true, nil }
 	c := New(cfg)
 	c.organizationID, c.installationID = org, inst
 	expires := time.Now().Add(20 * time.Second)
@@ -85,6 +86,52 @@ func TestLeaseSealWithoutScopedStopLeavesSessionInputOpen(t *testing.T) {
 	}
 }
 
+func TestConflictingLeaseSealDoesNotReserveDifferentWorkspace(t *testing.T) {
+	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(), ScopedStartFunc: func(context.Context, StartRequest) error { return nil }, ScopedStopFunc: func(context.Context, LeaseSealRequest) error { return nil }})
+	c.organizationID, c.installationID = org, inst
+	original := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	if code := c.leaseFence(org, inst, sid, original, false, true); code != "" {
+		t.Fatalf("original lease: %s", code)
+	}
+	other := original
+	other.WorkspaceID = uuid.NewString()
+	seal := LeaseSealRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: sid, Lease: other, ExpiresAt: time.Now().Add(20 * time.Second)}
+	if result := c.executeLeaseSeal(context.Background(), seal); result.Code != "lease_binding_conflict" {
+		t.Fatalf("conflicting seal: %+v", result)
+	}
+	fresh := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: other.WorkspaceID}
+	if code := c.leaseFence(org, inst, uuid.NewString(), fresh, false, true); code != "" {
+		t.Fatalf("unrelated workspace reserved: %s", code)
+	}
+}
+
+func TestUnmatchedLeaseSealLeavesSessionInputOpen(t *testing.T) {
+	org, inst, sid, uid := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	var stops, inputs atomic.Int32
+	c := New(Config{
+		Credential: "test", CommandPath: t.TempDir(),
+		ScopedStartFunc:          func(context.Context, StartRequest) error { return nil },
+		ScopedStopFunc:           func(context.Context, LeaseSealRequest) error { stops.Add(1); return nil },
+		ScopedSessionMatchesFunc: func(context.Context, LeaseSealRequest) (bool, error) { return false, nil },
+		InstructionFunc:          func(context.Context, string, string, string) error { inputs.Add(1); return nil },
+	})
+	c.organizationID, c.installationID = org, inst
+	expires := time.Now().Add(20 * time.Second)
+	seal := LeaseSealRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Lease: LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}, ExpiresAt: expires}
+	if result := c.executeLeaseSeal(context.Background(), seal); result.Status != "pending" || result.Code != "termination_unverified" {
+		t.Fatalf("unmatched seal: %+v", result)
+	}
+	sealed, err := c.sessionInputSealed(org, inst, sid)
+	if err != nil || sealed || stops.Load() != 0 {
+		t.Fatalf("unmatched seal affected session: sealed=%t err=%v stops=%d", sealed, err, stops.Load())
+	}
+	command := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Action: "instruct", Text: "hello", ExpiresAt: expires}
+	if result := c.executeCommand(context.Background(), command); result.Status != "accepted" || inputs.Load() != 1 {
+		t.Fatalf("session input blocked: %+v inputs=%d", result, inputs.Load())
+	}
+}
+
 func TestRejectedScopedStartDoesNotReserveWorkspace(t *testing.T) {
 	for _, reason := range []string{"unsupported", "expired", "cancelled", "idempotency_conflict"} {
 		t.Run(reason, func(t *testing.T) {
@@ -140,6 +187,7 @@ func TestLeaseSealWaitsForInFlightStartAndNeverClaimsProof(t *testing.T) {
 	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { close(entered); <-release; return errors.New("unknown") }, StopFunc: func(context.Context, StopRequest) error { return errors.New("unknown") }})
 	c.cfg.ScopedStartFunc = c.cfg.StartFunc
 	c.cfg.ScopedStopFunc = func(context.Context, LeaseSealRequest) error { return errors.New("unknown") }
+	c.cfg.ScopedSessionMatchesFunc = func(context.Context, LeaseSealRequest) (bool, error) { return true, nil }
 	c.organizationID, c.installationID = org, inst
 	expiry := time.Now().Add(20 * time.Second)
 	uid := uuid.NewString()
@@ -185,6 +233,7 @@ func TestLeaseSealFencesInputAcrossRestart(t *testing.T) {
 	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { return nil }, StopFunc: func(context.Context, StopRequest) error { return nil }, InstructionFunc: func(context.Context, string, string, string) error { inputs.Add(1); return nil }}
 	cfg.ScopedStartFunc = cfg.StartFunc
 	cfg.ScopedStopFunc = func(context.Context, LeaseSealRequest) error { return nil }
+	cfg.ScopedSessionMatchesFunc = func(context.Context, LeaseSealRequest) (bool, error) { return true, nil }
 	c := New(cfg)
 	c.organizationID, c.installationID = org, inst
 	expires := time.Now().Add(20 * time.Second)
@@ -216,6 +265,7 @@ func TestLeaseSealWaitsForInflightInput(t *testing.T) {
 	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { return nil }, StopFunc: func(context.Context, StopRequest) error { return nil }, InstructionFunc: func(context.Context, string, string, string) error { close(entered); <-release; return nil }})
 	c.cfg.ScopedStartFunc = c.cfg.StartFunc
 	c.cfg.ScopedStopFunc = func(context.Context, LeaseSealRequest) error { return nil }
+	c.cfg.ScopedSessionMatchesFunc = func(context.Context, LeaseSealRequest) (bool, error) { return true, nil }
 	c.organizationID, c.installationID = org, inst
 	expires := time.Now().Add(20 * time.Second)
 	cmd := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Action: "instruct", Text: "hello", ExpiresAt: expires}
