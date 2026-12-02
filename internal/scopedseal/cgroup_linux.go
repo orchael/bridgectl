@@ -3,6 +3,7 @@
 package scopedseal
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -108,4 +110,71 @@ func parsePopulated(data string) (bool, error) {
 		return false, errors.New("missing populated event")
 	}
 	return value, nil
+}
+
+// killAndConfirmEmpty is a low-level, unregistered lifecycle primitive. It
+// does not establish trusted hierarchy ownership, boot continuity or a receipt.
+// Missing, disconnected or unreadable state remains an error.
+//
+//nolint:unused // Kept unwired until the protected runtime is verified.
+func (c *cgroupHandle) killAndConfirmEmpty(ctx context.Context) error {
+	if ctx == nil {
+		return ErrPending
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.checkLinked(); err != nil {
+		return err
+	}
+	if err := c.kill(); err != nil {
+		return err
+	}
+	return waitCgroupEmpty(ctx, func() (bool, error) {
+		if err := c.checkLinked(); err != nil {
+			return false, err
+		}
+		populated, err := c.populated()
+		if err != nil {
+			return false, err
+		}
+		if err := c.checkLinked(); err != nil {
+			return false, err
+		}
+		return populated, nil
+	})
+}
+
+func (c *cgroupHandle) checkLinked() error {
+	var st unix.Stat_t
+	var fs unix.Statfs_t
+	if unix.Fstat(c.fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Nlink == 0 || unix.Fstatfs(c.fd, &fs) != nil || uint64(fs.Type) != uint64(unix.CGROUP2_SUPER_MAGIC) {
+		return ErrPending
+	}
+	return nil
+}
+
+func waitCgroupEmpty(ctx context.Context, populated func() (bool, error)) error {
+	if ctx == nil || populated == nil {
+		return ErrPending
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		active, err := populated()
+		if err != nil {
+			return err
+		}
+		if !active {
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
