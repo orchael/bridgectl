@@ -42,9 +42,11 @@ var minIdleReadTimeout = 30 * time.Second
 // configuration means no control connection is attempted" invariant.
 type Config struct {
 	StartFunc func(context.Context, StartRequest) error
-	// Scoped callbacks operate on a protected containment boundary. The match
-	// callback must verify the complete lease and session binding against the
-	// backend before input is sealed or a scoped stop is dispatched.
+	// Scoped callbacks require protected containment and an authoritative,
+	// session-long lease hold with rollback-resistant state. The Desktops effect
+	// reservation alone is not a hold. No production implementation currently
+	// supplies these guarantees. The match callback must verify the complete
+	// lease and session binding before input is sealed or stop is dispatched.
 	ScopedStartFunc          func(context.Context, StartRequest) error
 	ScopedStopFunc           func(context.Context, LeaseSealRequest) error
 	ScopedSessionMatchesFunc func(context.Context, LeaseSealRequest) (bool, error)
