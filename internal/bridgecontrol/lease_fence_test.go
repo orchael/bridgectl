@@ -139,6 +139,7 @@ func TestRejectedScopedStartDoesNotReserveWorkspace(t *testing.T) {
 			cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { return nil }, StopFunc: func(context.Context, StopRequest) error { return nil }}
 			cfg.ScopedStartFunc = cfg.StartFunc
 			cfg.ScopedStopFunc = func(context.Context, LeaseSealRequest) error { return nil }
+			cfg.ScopedSessionMatchesFunc = func(context.Context, LeaseSealRequest) (bool, error) { return true, nil }
 			c := New(cfg)
 			c.organizationID, c.installationID = org, inst
 			request := StartRequest{
@@ -177,6 +178,21 @@ func TestRejectedScopedStartDoesNotReserveWorkspace(t *testing.T) {
 				t.Fatalf("rejected request reserved workspace: %+v", result)
 			}
 		})
+	}
+}
+
+func TestScopedStartWithoutBindingMatcherIsRejected(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	starts := 0
+	c := New(Config{
+		Credential: "test", CommandPath: t.TempDir(),
+		ScopedStartFunc: func(context.Context, StartRequest) error { starts++; return nil },
+		ScopedStopFunc:  func(context.Context, LeaseSealRequest) error { return nil },
+	})
+	c.organizationID, c.installationID = org, inst
+	request := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), Directory: "/workspace", Provider: "test", ProjectID: "project", ExpiresAt: time.Now().Add(20 * time.Second), Lease: &LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}}
+	if result := c.executeStart(context.Background(), request); result.Code != "containment_unavailable" || starts != 0 {
+		t.Fatalf("incomplete scoped start: %+v starts=%d", result, starts)
 	}
 }
 

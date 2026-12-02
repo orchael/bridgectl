@@ -66,7 +66,7 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 	startFunc := c.cfg.StartFunc
 	if p.Lease != nil {
 		startFunc = c.cfg.ScopedStartFunc
-		if startFunc == nil || c.cfg.ScopedStopFunc == nil {
+		if !c.canLeaseSeal() {
 			result.Code = "containment_unavailable"
 			return result
 		}

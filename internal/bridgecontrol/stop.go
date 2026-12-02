@@ -81,11 +81,8 @@ func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc fu
 		result.Code = "ledger_unavailable"
 		return result
 	}
-	entries, err := os.ReadDir(c.cfg.CommandPath)
-	if err != nil || len(entries) >= 10000 {
-		result.Code = "ledger_full"
-		return result
-	}
+	// Stops must remain available when ordinary commands exhaust their
+	// admission quota. Their durable claims are exempt from that limit.
 	record := commandRecord{Fingerprint: fingerprint, Result: CommandResult{ID: p.ID, Status: "unknown", Code: "delivery_unknown"}}
 	if ctx.Err() != nil {
 		return CommandResult{ID: p.ID, Status: "rejected", Code: "server_or_provider_unavailable"}
@@ -97,6 +94,7 @@ func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc fu
 	c.startMu.Unlock()
 	locked = false
 	deadline, cancel := context.WithDeadline(ctx, p.ExpiresAt)
+	var err error
 	if deadline.Err() != nil {
 		err = deadline.Err()
 	} else {
