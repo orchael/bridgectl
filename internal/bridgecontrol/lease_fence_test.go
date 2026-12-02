@@ -60,6 +60,31 @@ func TestLeaseSealRejectsDelayedStartAfterRestart(t *testing.T) {
 	}
 }
 
+func TestLeaseSealWithoutScopedStopLeavesSessionInputOpen(t *testing.T) {
+	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	commandPath := t.TempDir()
+	c := New(Config{
+		Credential:  "test",
+		CommandPath: commandPath,
+		StartFunc:   func(context.Context, StartRequest) error { return nil },
+		StopFunc:    func(context.Context, StopRequest) error { return nil },
+	})
+	c.organizationID, c.installationID = org, inst
+	request := LeaseSealRequest{
+		ID: uuid.NewString(), OrganizationID: org, InstallationID: inst,
+		UserID: uuid.NewString(), SessionID: sid,
+		Lease:     LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()},
+		ExpiresAt: time.Now().Add(20 * time.Second),
+	}
+	if result := c.executeLeaseSeal(context.Background(), request); result.Status != "pending" || result.Code != "termination_unverified" {
+		t.Fatalf("unsupported seal: %+v", result)
+	}
+	sealed, err := c.sessionInputSealed(org, inst, sid)
+	if err != nil || sealed {
+		t.Fatalf("session input sealed without scoped stop: sealed=%t err=%v", sealed, err)
+	}
+}
+
 func TestLeaseSealWaitsForInFlightStartAndNeverClaimsProof(t *testing.T) {
 	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -110,6 +135,8 @@ func TestLeaseSealFencesInputAcrossRestart(t *testing.T) {
 	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
 	var inputs atomic.Int32
 	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { return nil }, StopFunc: func(context.Context, StopRequest) error { return nil }, InstructionFunc: func(context.Context, string, string, string) error { inputs.Add(1); return nil }}
+	cfg.ScopedStartFunc = cfg.StartFunc
+	cfg.ScopedStopFunc = func(context.Context, LeaseSealRequest) error { return nil }
 	c := New(cfg)
 	c.organizationID, c.installationID = org, inst
 	expires := time.Now().Add(20 * time.Second)
@@ -139,6 +166,8 @@ func TestLeaseSealWaitsForInflightInput(t *testing.T) {
 	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
 	entered, release := make(chan struct{}), make(chan struct{})
 	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { return nil }, StopFunc: func(context.Context, StopRequest) error { return nil }, InstructionFunc: func(context.Context, string, string, string) error { close(entered); <-release; return nil }})
+	c.cfg.ScopedStartFunc = c.cfg.StartFunc
+	c.cfg.ScopedStopFunc = func(context.Context, LeaseSealRequest) error { return nil }
 	c.organizationID, c.installationID = org, inst
 	expires := time.Now().Add(20 * time.Second)
 	cmd := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uid, SessionID: sid, Action: "instruct", Text: "hello", ExpiresAt: expires}

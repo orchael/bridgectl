@@ -120,6 +120,9 @@ func TestConnectAndServe_ValidCredential_HandshakeAndNonEmptySnapshot(t *testing
 	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot {
 		return []SessionSnapshot{{SessionID: "s1", Provider: "codex", ProjectID: "p1", Status: StatusRunning, CreatedAt: time.Now()}}
 	})
+	c.cfg.StartFunc = func(context.Context, StartRequest) error { return nil }
+	c.cfg.StopFunc = func(context.Context, StopRequest) error { return nil }
+	c.cfg.CommandPath = t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	_ = c.connectAndServe(ctx)
@@ -139,6 +142,13 @@ func TestConnectAndServe_ValidCredential_HandshakeAndNonEmptySnapshot(t *testing
 	}
 	if hp.BridgectlVersion != "test-version" {
 		t.Fatalf("bridgectl_version = %q, want test-version", hp.BridgectlVersion)
+	}
+	var capabilities map[string]bool
+	if err := json.Unmarshal(hp.Capabilities, &capabilities); err != nil {
+		t.Fatalf("decode capabilities: %v", err)
+	}
+	if !capabilities["stop_session"] || capabilities["lease_seal"] {
+		t.Fatalf("unexpected stop capabilities: %+v", capabilities)
 	}
 	if snapshotEnv.Type != msgSessionSnapshot {
 		t.Fatalf("expected session_snapshot, got %q", snapshotEnv.Type)

@@ -735,7 +735,7 @@ func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
 	if len(version) > maxBridgectlVersion {
 		version = version[:maxBridgectlVersion]
 	}
-	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.cfg.StopFunc != nil && c.cfg.CommandPath != "", "lease_seal": c.cfg.StartFunc != nil && c.cfg.StopFunc != nil && c.cfg.CommandPath != "", "codex_turn_result": c.cfg.ObserveFunc != nil})
+	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.cfg.StopFunc != nil && c.cfg.CommandPath != "", "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
 	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{BridgectlVersion: version, Capabilities: caps})
 }
 
