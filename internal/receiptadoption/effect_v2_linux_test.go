@@ -63,6 +63,20 @@ func TestV2EffectStagingAndReceiptIntegrity(t *testing.T) {
 	if err := store.Stage(modified, sign(modified), authority, b, now); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflict: %v", err)
 	}
+	for _, change := range []struct {
+		name    string
+		binding BindingV2
+	}{
+		{name: "different lease", binding: func() BindingV2 { next := b; next.LeaseID = "another-lease"; return next }()},
+		{name: "higher generation", binding: func() BindingV2 { next := b; next.Generation++; return next }()},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			conflicting := EffectFenceV2{Version: 2, Binding: change.binding, Action: "revoke", EffectID: modifiedID, ActivationID: &id}
+			if err := store.Stage(conflicting, sign(conflicting), authority, change.binding, now); !errors.Is(err, ErrConflict) {
+				t.Fatalf("cross-action binding conflict: %v", err)
+			}
+		})
+	}
 	revoke := EffectFenceV2{Version: 2, Binding: b, Action: "revoke", EffectID: modifiedID, ActivationID: &id}
 	if err := store.Stage(revoke, sign(revoke), authority, b, now); !errors.Is(err, ErrPending) {
 		t.Fatalf("revoke: %v", err)

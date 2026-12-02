@@ -51,7 +51,7 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 			result.Code = "wrong_installation"
 			return result
 		}
-		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false); code != "" {
+		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false, false); code != "" {
 			result.Code = code
 			return result
 		}
@@ -122,6 +122,13 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 	if writeCommandRecord(path, record, true) != nil {
 		result.Code = "ledger_unavailable"
 		return result
+	}
+	if p.Lease != nil {
+		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false, true); code != "" {
+			// The claim is durable, so an uncertain reservation cannot be retried.
+			// No provider has been invoked, but a partial fence may exist.
+			return record.Result
+		}
 	}
 	c.startMu.Unlock()
 	locked = false

@@ -85,6 +85,54 @@ func TestLeaseSealWithoutScopedStopLeavesSessionInputOpen(t *testing.T) {
 	}
 }
 
+func TestRejectedScopedStartDoesNotReserveWorkspace(t *testing.T) {
+	for _, reason := range []string{"unsupported", "expired", "cancelled", "idempotency_conflict"} {
+		t.Run(reason, func(t *testing.T) {
+			org, inst := uuid.NewString(), uuid.NewString()
+			cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { return nil }, StopFunc: func(context.Context, StopRequest) error { return nil }}
+			cfg.ScopedStartFunc = cfg.StartFunc
+			cfg.ScopedStopFunc = func(context.Context, LeaseSealRequest) error { return nil }
+			c := New(cfg)
+			c.organizationID, c.installationID = org, inst
+			request := StartRequest{
+				ID: uuid.NewString(), OrganizationID: org, InstallationID: inst,
+				UserID: uuid.NewString(), SessionID: uuid.NewString(), Directory: "/workspace",
+				Provider: "test", ProjectID: "project", ExpiresAt: time.Now().Add(20 * time.Second),
+				Lease: &LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()},
+			}
+			ctx := context.Background()
+			switch reason {
+			case "unsupported":
+				c.cfg.ScopedStartFunc = nil
+			case "expired":
+				request.ExpiresAt = time.Now().Add(-time.Second)
+			case "cancelled":
+				cancelled, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = cancelled
+			case "idempotency_conflict":
+				previous := request
+				previous.Lease = nil
+				previous.SessionID = uuid.NewString()
+				if result := c.executeStart(ctx, previous); result.Status != "accepted" {
+					t.Fatalf("previous start: %+v", result)
+				}
+			}
+			if result := c.executeStart(ctx, request); result.Status != "rejected" {
+				t.Fatalf("rejected start: %+v", result)
+			}
+			c.cfg.ScopedStartFunc = cfg.ScopedStartFunc
+			request.ID = uuid.NewString()
+			request.SessionID = uuid.NewString()
+			request.Lease = &LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: request.Lease.WorkspaceID}
+			request.ExpiresAt = time.Now().Add(20 * time.Second)
+			if result := c.executeStart(context.Background(), request); result.Status != "accepted" {
+				t.Fatalf("rejected request reserved workspace: %+v", result)
+			}
+		})
+	}
+}
+
 func TestLeaseSealWaitsForInFlightStartAndNeverClaimsProof(t *testing.T) {
 	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	entered, release := make(chan struct{}), make(chan struct{})

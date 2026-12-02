@@ -128,13 +128,48 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
-	if err != nil || len(data) > maxResponse || ctx.Err() != nil {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
 		http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	_, _ = w.Write(data)
+	remaining := maxResponse
+	started := false
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := response.Body.Read(buf)
+		if n > 0 {
+			if n > remaining || ctx.Err() != nil {
+				if !started {
+					http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
+				}
+				return
+			}
+			if !started {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				started = true
+			}
+			if _, err := w.Write(buf[:n]); err != nil {
+				return
+			}
+			flusher.Flush()
+			remaining -= n
+		}
+		if readErr == io.EOF {
+			if !started {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+			}
+			return
+		}
+		if readErr != nil {
+			if !started {
+				http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
+			}
+			return
+		}
+	}
 }
 
 // OwnedWork must establish a private per-run network namespace and dedicated

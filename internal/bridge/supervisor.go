@@ -160,6 +160,7 @@ func (s *Supervisor) acquireReuse(ctx context.Context, key string) (func(), erro
 
 type managedSession struct {
 	mu             sync.Mutex
+	persistMu      sync.Mutex // orders initial and terminal store writes without blocking session state
 	telemetryMu    sync.Mutex
 	info           SessionInfo
 	startConfig    SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
@@ -429,7 +430,9 @@ func (s *Supervisor) persistSession(info SessionInfo) {
 // persistTerminal marks completion separately from the in-memory state so
 // shutdown can wait with its context while a terminal store write is in flight.
 func (s *Supervisor) persistTerminal(ms *managedSession, info SessionInfo) {
+	ms.persistMu.Lock()
 	s.persistSession(info)
+	ms.persistMu.Unlock()
 	ms.mu.Lock()
 	ms.terminalWrites--
 	ms.mu.Unlock()
@@ -845,6 +848,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		s.observeSessionStarted(ms)
 		go s.readLoopStreamJSON(ms, stdoutPipe)
+		ms.persistMu.Lock()
 		go s.waitLoop(ms)
 	} else {
 		ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
@@ -876,14 +880,16 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		s.observeSessionStarted(ms)
 		go s.readLoop(ms)
+		ms.persistMu.Lock()
 		go s.waitLoop(ms)
 	}
 	s.startInteractionWatcher(sessionCtx, provider, ms, cfg)
 
 	ms.mu.Lock()
 	info := ms.info
-	s.persistSession(info)
 	ms.mu.Unlock()
+	s.persistSession(info)
+	ms.persistMu.Unlock()
 	return &info, nil
 }
 

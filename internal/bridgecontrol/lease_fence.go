@@ -49,7 +49,7 @@ func validLeaseBinding(b LeaseBinding) bool {
 
 // leaseFence is called with leaseMu held. Its durable tombstone prevents a
 // previously delayed start from passing after sealing, including on restart.
-func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal bool) string {
+func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal, reserve bool) string {
 	if c.cfg.CommandPath == "" || !validLeaseBinding(b) {
 		return "invalid_request"
 	}
@@ -59,21 +59,23 @@ func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal bool) st
 			return "invalid_request"
 		}
 	}
-	if err := os.MkdirAll(c.cfg.CommandPath, 0700); err != nil {
-		return "ledger_unavailable"
-	}
-	// A synced entry inside a newly created directory is not sufficient if
-	// the parent directory entry itself is lost after a crash.
-	parent, err := os.Open(filepath.Dir(c.cfg.CommandPath))
-	if err != nil {
-		return "ledger_unavailable"
-	}
-	if err = parent.Sync(); err != nil {
-		_ = parent.Close()
-		return "ledger_unavailable"
-	}
-	if err = parent.Close(); err != nil {
-		return "ledger_unavailable"
+	if reserve {
+		if err := os.MkdirAll(c.cfg.CommandPath, 0700); err != nil {
+			return "ledger_unavailable"
+		}
+		// A synced entry inside a newly created directory is not sufficient if
+		// the parent directory entry itself is lost after a crash.
+		parent, err := os.Open(filepath.Dir(c.cfg.CommandPath))
+		if err != nil {
+			return "ledger_unavailable"
+		}
+		if err = parent.Sync(); err != nil {
+			_ = parent.Close()
+			return "ledger_unavailable"
+		}
+		if err = parent.Close(); err != nil {
+			return "ledger_unavailable"
+		}
 	}
 	// Until a trustworthy termination proof exists, a workspace remains bound
 	// to its original run across generations and daemon restarts.
@@ -93,7 +95,7 @@ func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal bool) st
 		if old.Fingerprint != workspaceFingerprint {
 			return "workspace_quarantined"
 		}
-	} else if errors.Is(workspaceErr, os.ErrNotExist) {
+	} else if errors.Is(workspaceErr, os.ErrNotExist) && reserve {
 		entries, err := os.ReadDir(c.cfg.CommandPath)
 		if err != nil {
 			return "ledger_unavailable"
@@ -104,7 +106,7 @@ func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal bool) st
 		if writeCommandRecord(workspacePath, commandRecord{Fingerprint: workspaceFingerprint, Result: CommandResult{Status: "reserved"}}, true) != nil {
 			return "ledger_unavailable"
 		}
-	} else {
+	} else if !errors.Is(workspaceErr, os.ErrNotExist) {
 		return "ledger_unavailable"
 	}
 	scope, _ := json.Marshal([]any{org, inst, b.LeaseID, b.Generation})
@@ -139,6 +141,9 @@ func (c *Client) leaseFence(org, inst, sid string, b LeaseBinding, seal bool) st
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return "ledger_unavailable"
+	}
+	if !reserve {
+		return ""
 	}
 	entries, err := os.ReadDir(c.cfg.CommandPath)
 	if err != nil {
@@ -182,7 +187,7 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 		c.leaseMu.Unlock()
 		return CommandResult{ID: p.ID, Status: "unknown", Code: "seal_unconfirmed"}
 	}
-	code := c.leaseFence(org, inst, p.SessionID, p.Lease, true)
+	code := c.leaseFence(org, inst, p.SessionID, p.Lease, true, true)
 	if code == "" && c.canLeaseSeal() {
 		code = c.sealSessionInput(org, inst, p.SessionID, p.Lease)
 	}
