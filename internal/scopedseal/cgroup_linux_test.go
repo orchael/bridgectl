@@ -3,6 +3,8 @@
 package scopedseal
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,21 +98,60 @@ func TestDelegatedCgroupIntegration(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := group.kill(); err != nil {
-		t.Fatalf("kill disposable cgroup: %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := group.killAndConfirmEmpty(ctx); err != nil {
+		t.Fatalf("kill and confirm disposable cgroup: %v", err)
 	}
-	deadline = time.Now().Add(3 * time.Second)
-	for {
-		populated, err := group.populated()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !populated {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("disposable cgroup remained populated")
-		}
-		time.Sleep(10 * time.Millisecond)
+}
+
+func TestWaitCgroupEmptyRequiresFreshUnambiguousObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		observations   []bool
+		observationErr error
+		wantErr        bool
+	}{
+		{name: "empty", observations: []bool{false}},
+		{name: "draining", observations: []bool{true, false}},
+		{name: "missing telemetry", observationErr: errors.New("missing cgroup events"), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			err := waitCgroupEmpty(context.Background(), func() (bool, error) {
+				if tc.observationErr != nil {
+					return false, tc.observationErr
+				}
+				value := tc.observations[calls]
+				calls++
+				return value, nil
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("wait: %v", err)
+			}
+			if !tc.wantErr && calls != len(tc.observations) {
+				t.Fatalf("observations: %d", calls)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := waitCgroupEmpty(ctx, func() (bool, error) { t.Error("observed after cancellation"); return false, nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled: %v", err)
+	}
+	if err := waitCgroupEmpty(context.Background(), nil); !errors.Is(err, ErrPending) {
+		t.Fatalf("missing observer: %v", err)
+	}
+}
+
+func TestKillAndConfirmRejectsMissingAndCanceledBoundary(t *testing.T) {
+	missing := &cgroupHandle{fd: -1}
+	if err := missing.killAndConfirmEmpty(context.Background()); !errors.Is(err, ErrPending) {
+		t.Fatalf("missing boundary: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := missing.killAndConfirmEmpty(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled boundary: %v", err)
 	}
 }

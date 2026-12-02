@@ -217,3 +217,13 @@ an unregistered relay building block, not a launcher or held lease fence.
 The dedicated identity and network namespace, protected cgroup, current
 lease authority spanning preflight through cleanup, rollback anchor, and
 independent termination proof are still required before execution readiness.
+
+## BOUNDARY-32 cgroup lifecycle checkpoint
+
+The unregistered cgroup primitive can kill a disposable subtree and poll for a
+fresh `populated 0`, rejecting canceled, unreadable and disconnected state.
+This observation is not a termination receipt: secure cgroup ownership and
+migration prevention, binding to a boot incarnation, an externally anchored
+ledger and a trusted signer still need to be established together. The
+in-memory test boundary models these guarantees; it does not supply them. No
+production boundary is registered and execution readiness remains disabled.
