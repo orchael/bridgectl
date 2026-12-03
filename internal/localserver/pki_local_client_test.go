@@ -329,3 +329,55 @@ func TestReissueLocalClientCertRestoresKeyWhenCertInstallFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, oldKey, gotKey, "previous key should be restored")
 }
+
+// TestReissueLocalClientCertKeepsUsableKey: with a usable key, renewal must
+// replace only the certificate, so the key file never changes under readers.
+func TestReissueLocalClientCertKeepsUsableKey(t *testing.T) {
+	mat, _ := localClientFixture(t)
+	old := installLocalClient(t, mat, time.Nanosecond)
+	keyBefore, err := os.ReadFile(mat.LocalClientKey)
+	require.NoError(t, err)
+
+	renewed, err := EnsureLocalClientCertFresh(mat, testLogger())
+	require.NoError(t, err)
+	require.True(t, renewed)
+
+	keyAfter, err := os.ReadFile(mat.LocalClientKey)
+	require.NoError(t, err)
+	assert.Equal(t, keyBefore, keyAfter, "usable key should be kept")
+	pair, err := tls.LoadX509KeyPair(mat.LocalClientCert, mat.LocalClientKey)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(pair.Certificate[0])
+	require.NoError(t, err)
+	assert.NotEqual(t, old.SerialNumber, cert.SerialNumber)
+}
+
+// TestLocalClientReadersNeverSeeMismatchedPair loads the pair without the
+// renewal lock, as local commands and the health probe do, while renewals
+// run, and requires every load to succeed.
+func TestLocalClientReadersNeverSeeMismatchedPair(t *testing.T) {
+	mat, _ := localClientFixture(t)
+	installLocalClient(t, mat, time.Nanosecond)
+
+	stop := make(chan struct{})
+	readErr := make(chan error, 1)
+	go func() {
+		defer close(readErr)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := tls.LoadX509KeyPair(mat.LocalClientCert, mat.LocalClientKey); err != nil {
+				readErr <- err
+				return
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		require.NoError(t, reissueLocalClientCert(mat))
+	}
+	close(stop)
+	require.NoError(t, <-readErr, "a reader saw a mismatched or partial pair")
+}

@@ -1,6 +1,7 @@
 package localserver
 
 import (
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -1045,11 +1046,13 @@ func lockLocalClientRenewal(certsDir string) (func(), error) {
 	}, nil
 }
 
-// reissueLocalClientCert signs a new local-client cert/key with the local CA.
-// The pair is written to a scratch directory first and renamed into place so
-// a reader never sees a half-written file. If the certificate cannot be
-// installed after the key was, the previous key is restored so the old pair
-// keeps working. Callers must hold the local-client renewal lock.
+// reissueLocalClientCert signs a new local-client certificate with the local
+// CA. When the existing key is usable it is kept and only the certificate
+// file is replaced, with a single rename, so concurrent readers see either
+// the old matching pair or the new one, never a mix. Without a usable key a
+// new pair is installed, key first; if the certificate then fails to
+// install, the previous key is restored. Callers must hold the local-client
+// renewal lock.
 func reissueLocalClientCert(mat *PKIMaterial) error {
 	caCert, caKey, err := pki.LoadCA(mat.CACertPath, mat.CAKeyPath)
 	if err != nil {
@@ -1065,6 +1068,17 @@ func reissueLocalClientCert(mat *PKIMaterial) error {
 		return fmt.Errorf("reissue local-client cert: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	if existingKey, err := loadECPrivateKey(mat.LocalClientKey); err == nil {
+		newCert, _, err := pki.IssueCertForKey(caCert, caKey, existingKey, pki.CertTypeClient, "local-client", nil, tmpDir, 0)
+		if err != nil {
+			return fmt.Errorf("reissue local-client cert: %w", err)
+		}
+		if err := os.Rename(newCert, mat.LocalClientCert); err != nil {
+			return fmt.Errorf("reissue local-client cert: install cert: %w", err)
+		}
+		return nil
+	}
 
 	newCert, newKey, err := pki.IssueCert(caCert, caKey, pki.CertTypeClient, "local-client", nil, tmpDir, 0)
 	if err != nil {
@@ -1092,6 +1106,19 @@ func reissueLocalClientCert(mat *PKIMaterial) error {
 		return installErr
 	}
 	return nil
+}
+
+// loadECPrivateKey reads a PEM "EC PRIVATE KEY" file, as written by pki.
+func loadECPrivateKey(path string) (*ecdsa.PrivateKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "EC PRIVATE KEY" {
+		return nil, fmt.Errorf("%s: no EC PRIVATE KEY block", path)
+	}
+	return x509.ParseECPrivateKey(block.Bytes)
 }
 
 // LocalClientCertExpired reports whether the local-client certificate exists

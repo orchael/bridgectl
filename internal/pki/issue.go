@@ -29,7 +29,14 @@ func IssueCert(caCert *x509.Certificate, caKey *ecdsa.PrivateKey, ct CertType, c
 	if err != nil {
 		return "", "", fmt.Errorf("generate key: %w", err)
 	}
+	return IssueCertForKey(caCert, caKey, priv, ct, cn, sans, outDir, validity)
+}
 
+// IssueCertForKey is IssueCert for an existing private key: it signs a new
+// certificate for priv's public key. Renewing with the same key lets callers
+// replace only the certificate file, so readers never see a cert paired with
+// a key it does not match.
+func IssueCertForKey(caCert *x509.Certificate, caKey, priv *ecdsa.PrivateKey, ct CertType, cn string, sans []string, outDir string, validity time.Duration) (certPath, keyPath string, err error) {
 	serial, err := randomSerial()
 	if err != nil {
 		return "", "", err
