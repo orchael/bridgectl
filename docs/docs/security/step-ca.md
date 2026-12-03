@@ -120,7 +120,7 @@ Manual renewal:
 bridgectl server renew-cert
 ```
 
-The server certificate is the only one Step CA issues. The `local-client` certificate used by same-machine bridgectl commands comes from a local CA, and bridgectl renews it on the same schedule. See [Certificate rotation](certificate-rotation.md#local-client-certificate).
+This renews the server certificate. Remote clients enrolled through Step CA have their own Step CA certificates and renew them with `bridgectl client renew`. The `local-client` certificate used by same-machine bridgectl commands is different: it comes from a local CA, not Step CA, and the server renews it automatically. See [Certificate rotation](certificate-rotation.md#local-client-certificate).
 
 ## Troubleshooting
 

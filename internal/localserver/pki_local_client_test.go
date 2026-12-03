@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -176,8 +177,10 @@ func TestCheckAndRenewRenewsExpiredLocalClient(t *testing.T) {
 	mat, _ := localClientFixture(t)
 	expired := installLocalClient(t, mat, time.Nanosecond)
 
-	srv := &Server{logger: testLogger(), pkiMat: mat}
-	srv.checkAndRenew() // server cert is absent: logged, must not block client renewal
+	// manageServerCert makes server renewal run and fail on the missing
+	// server cert; that failure must not block local-client renewal.
+	srv := &Server{logger: testLogger(), pkiMat: mat, manageServerCert: true}
+	srv.checkAndRenew()
 
 	cert, err := pki.LoadCert(mat.LocalClientCert)
 	require.NoError(t, err)
@@ -215,6 +218,9 @@ func TestLocalClientCertExpired(t *testing.T) {
 // server cert comes from an external issuer: bridgectl must not touch that
 // cert, but it must still keep the local-client cert fresh in the background.
 func TestStartExplicitTLSWithoutStepCARenewsOnlyLocalClient(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("secure-mode server start is not supported on Windows")
+	}
 	dir := t.TempDir()
 	tlsDir := filepath.Join(dir, "external-tls")
 	caCertPath, caKeyPath, err := pki.InitCA("external", tlsDir)
@@ -231,9 +237,7 @@ func TestStartExplicitTLSWithoutStepCARenewsOnlyLocalClient(t *testing.T) {
 		TLSCertPath:  serverCertPath,
 		TLSKeyPath:   serverKeyPath,
 	})
-	if err != nil {
-		t.Skipf("secure mode start failed: %v", err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { srv.Stop() })
 
 	require.NotNil(t, srv.renewCancel, "renewal loop must run for explicit certs")
@@ -311,11 +315,14 @@ func TestEnsureLocalClientCertFreshConcurrent(t *testing.T) {
 	require.NoError(t, err, "cert and key must still match")
 }
 
-// TestReissueLocalClientCertRestoresKeyWhenCertInstallFails: if the new key is
-// installed but the cert is not, the previous key must be put back.
+// TestReissueLocalClientCertRestoresKeyWhenCertInstallFails: with an unusable
+// key a new pair is installed key first; if the cert then fails to install,
+// the previous key file must be put back.
 func TestReissueLocalClientCertRestoresKeyWhenCertInstallFails(t *testing.T) {
 	mat, _ := localClientFixture(t)
 	installLocalClient(t, mat, 90*24*time.Hour)
+	// An unusable key forces the new-pair path, where rollback applies.
+	require.NoError(t, os.WriteFile(mat.LocalClientKey, []byte("not a key"), 0o600))
 	oldKey, err := os.ReadFile(mat.LocalClientKey)
 	require.NoError(t, err)
 
