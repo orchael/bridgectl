@@ -286,17 +286,26 @@ func TestServerRenewCertRefusesExternalCertWithoutStepCA(t *testing.T) {
 		name   string
 		config func(certPath, keyPath string) string
 		mode   string // .pki-mode contents; "" leaves the auto-PKI value
+		want   string
 	}{
 		{
 			name: "tls cert in config",
 			config: func(certPath, keyPath string) string {
 				return "tls:\n  cert: " + certPath + "\n  key: " + keyPath + "\n"
 			},
+			want: "managed outside bridgectl",
 		},
 		{
 			name:   "filesystem pki mode",
 			config: func(string, string) string { return "server:\n  san: [localhost]\n" },
 			mode:   "tls",
+			want:   "managed outside bridgectl",
+		},
+		{
+			name:   "step-ca pki mode without step_ca settings",
+			config: func(string, string) string { return "server:\n  san: [localhost]\n" },
+			mode:   "step-ca",
+			want:   "no Step CA settings",
 		},
 	}
 	for _, tt := range tests {
@@ -326,7 +335,7 @@ func TestServerRenewCertRefusesExternalCertWithoutStepCA(t *testing.T) {
 			cmd.SetOut(nil)
 			cmd.SetErr(nil)
 			err = cmd.Execute()
-			if err == nil || !strings.Contains(err.Error(), "managed outside bridgectl") {
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("Execute() error = %v, want refusal", err)
 			}
 			after, err := os.ReadFile(mat.ServerCertPath)

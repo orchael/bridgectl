@@ -555,6 +555,14 @@ for interactive authentication. The 'step' CLI must be on PATH.`,
 	return cmd
 }
 
+// defaultConfigHint names the config file renew-cert read, or the default.
+func defaultConfigHint(configPath string) string {
+	if configPath != "" {
+		return configPath
+	}
+	return "bridge.yaml"
+}
+
 func newServerRenewCertCmd() *cobra.Command {
 	var (
 		configPath                    string
@@ -661,10 +669,16 @@ immediate renewal (e.g. when the cert has already expired).`,
 			}
 
 			// Without Step CA settings, renewal re-issues from the local CA.
-			// Never do that to an externally issued certificate: remote
-			// clients trust the external issuer, not the local CA.
-			if stepCA == nil && (explicitTLS || readPKIModeForIdentity(localserver.CertsDir(stateDir)) == "filesystem") {
-				return fmt.Errorf("the server certificate is managed outside bridgectl; renew it with its issuer, or configure step_ca to let bridgectl renew it")
+			// Only do that for auto-generated PKI: remote clients of a Step CA
+			// or externally issued certificate trust that issuer, not the
+			// local CA.
+			if stepCA == nil {
+				switch mode := readPKIModeForIdentity(localserver.CertsDir(stateDir)); {
+				case mode == "stepca":
+					return fmt.Errorf("the server certificate was issued by Step CA, but no Step CA settings were found; set step_ca in %s or pass --step-ca-url and --step-ca-root", defaultConfigHint(configPath))
+				case explicitTLS || mode != "auto":
+					return fmt.Errorf("the server certificate is managed outside bridgectl; renew it with its issuer, or configure step_ca to let bridgectl renew it")
+				}
 			}
 
 			if err := localserver.RenewServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity); err != nil {
