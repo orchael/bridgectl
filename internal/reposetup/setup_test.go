@@ -895,3 +895,33 @@ func envValue(env []string, key string) string {
 	}
 	return ""
 }
+
+func TestUserSetupMatchesRepoThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixture")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	repo, link := filepath.Join(home, "repo"), filepath.Join(home, "repo-link")
+	configDir := filepath.Join(home, ".config", "bridgectl")
+	for _, dir := range []string{repo, configDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	user := "projects:\n  crew:\n    path: " + repo + "\n    id: crew\n    env: {SELECTED: project}\ndirectories:\n  " + repo + ":\n    env: {DIR: matched}\n"
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadUserSetupConfigFor(link, "crew", "")
+	if err != nil || cfg.Env["SELECTED"] != "project" || cfg.Env["DIR"] != "matched" {
+		t.Fatalf("setup via symlinked repo = %+v, %v", cfg, err)
+	}
+}

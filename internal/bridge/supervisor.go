@@ -948,15 +948,29 @@ func (s *Supervisor) BridgeURL(cfg SessionConfig) (string, error) {
 	return "", nil
 }
 
+// canonicalSessionDirectory returns the absolute path with symlinks resolved.
+// When the path does not exist yet, the deepest existing ancestor is resolved
+// and the missing components are appended, so a path under a symlinked root
+// (e.g. /tmp -> /private/tmp on macOS) still compares equal to the resolved
+// root.
 func canonicalSessionDirectory(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = filepath.Clean(path)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved)
+	var missing []string
+	for dir := abs; ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		if filepath.Dir(dir) == dir {
+			return filepath.Clean(abs)
+		}
+		missing = append(missing, filepath.Base(dir))
 	}
-	return filepath.Clean(abs)
 }
 
 func verifySecretWrapper(parent context.Context, wrapper []string, dir string, env []string) error {
