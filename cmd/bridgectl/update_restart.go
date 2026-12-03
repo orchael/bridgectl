@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,8 +27,8 @@ import (
 // bridge.service; managed hosts such as ai-desktop supply bridgectl.service.
 var updateSystemdUnits = []string{"bridge.service", "bridgectl.service"}
 
-// serverService names whatever supervises the running server, so `update`
-// can restart it on the new binary.
+// serverService names the supervisor that owns the running server process,
+// so `update` can restart it on the new binary with its own configuration.
 type serverService struct {
 	kind string // "systemd", "launchd", or "" when nothing supervises it
 	name string // systemd unit name or launch agent plist path
@@ -36,20 +41,29 @@ func (s serverService) String() string {
 	case "launchd":
 		return "launch agent " + launchAgentLabel
 	default:
-		return "bridgectl server stop/start"
+		return "no service"
 	}
+}
+
+// serverSnapshot is what `update` knows about the local server at one moment.
+type serverSnapshot struct {
+	running    bool   // a server process exists (responding or not)
+	responding bool   // it answered a health check
+	version    string // reported version when responding ("" for dev builds)
+	pid        int    // from the server PID file, 0 when unknown
 }
 
 // Hooks the update flow uses to reach the local server and its supervisor.
 // Tests replace them; production code uses the defaults below.
 var (
+	updateProbeServer       = probeLocalServer
 	updateListSessions      = listLocalSessions
-	updateServerVersion     = localServerVersion
-	updateInstalledVersion  = installedBridgectlVersion
-	updateDetectService     = detectServerService
+	updateInstalledVersion  = binaryVersion
+	updateServiceForPID     = serviceForPID
 	updateRestartService    = restartServerService
 	updateRestartWait       = 60 * time.Second
 	updateRestartPollPeriod = 500 * time.Millisecond
+	updateProcRoot          = "/proc"
 )
 
 func isActiveSessionStatus(s bridgev1.SessionStatus) bool {
@@ -63,12 +77,57 @@ func isActiveSessionStatus(s bridgev1.SessionStatus) bool {
 	return false
 }
 
-// listLocalSessions returns every session the local server knows about, across
-// all projects. A server that is not running has no sessions.
-func listLocalSessions(ctx context.Context) ([]*bridgev1.GetSessionResponse, error) {
-	if target, _ := localserver.DiscoverTarget(""); target == "" {
-		return nil, nil
+func readServerPID() int {
+	data, err := os.ReadFile(localserver.PIDPath())
+	if err != nil {
+		return 0
 	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+func processAlive(pid int) bool {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return proc.Signal(syscall.Signal(0)) == nil
+}
+
+// probeLocalServer reports whether a local server exists and what version it
+// runs. A server process that is alive but does not answer is an error, not
+// an absent server: treating it as absent would skip the session check.
+func probeLocalServer(ctx context.Context) (serverSnapshot, error) {
+	pid := readServerPID()
+	if target, _ := localserver.DiscoverTarget(""); target == "" {
+		if pid > 0 && processAlive(pid) {
+			return serverSnapshot{running: true, pid: pid}, fmt.Errorf("bridgectl server (pid %d) is running but not responding", pid)
+		}
+		return serverSnapshot{}, nil
+	}
+	snap := serverSnapshot{running: true, pid: pid}
+	cli, err := connectClient("", 3*time.Second)
+	if err != nil {
+		return snap, fmt.Errorf("connect to bridgectl server: %w", err)
+	}
+	defer func() { _ = cli.Close() }()
+	healthCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	resp, err := cli.Health(healthCtx)
+	if err != nil {
+		return snap, fmt.Errorf("bridgectl server health check: %w", err)
+	}
+	snap.responding = true
+	snap.version = resp.GetServerVersion()
+	return snap, nil
+}
+
+// listLocalSessions returns every session the responding local server knows
+// about, across all projects.
+func listLocalSessions(ctx context.Context) ([]*bridgev1.GetSessionResponse, error) {
 	cli, err := connectClient("", 5*time.Second)
 	if err != nil {
 		return nil, err
@@ -83,17 +142,10 @@ func listLocalSessions(ctx context.Context) ([]*bridgev1.GetSessionResponse, err
 	return resp.GetSessions(), nil
 }
 
-// checkActiveSessionsBeforeUpdate refuses to update while sessions are active,
-// because the update restarts the server and that ends them. force overrides.
-func checkActiveSessionsBeforeUpdate(cmd *cobra.Command, force bool) error {
-	out := cmd.OutOrStdout()
-	sessions, err := updateListSessions(cmd.Context())
+func activeSessions(ctx context.Context) ([]*bridgev1.GetSessionResponse, error) {
+	sessions, err := updateListSessions(ctx)
 	if err != nil {
-		if force {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not list sessions (%v); continuing because of --force\n", err)
-			return nil
-		}
-		return fmt.Errorf("check active sessions before update: %w (rerun with --force to update and restart the server anyway)", err)
+		return nil, err
 	}
 	var active []*bridgev1.GetSessionResponse
 	for _, s := range sessions {
@@ -101,55 +153,100 @@ func checkActiveSessionsBeforeUpdate(cmd *cobra.Command, force bool) error {
 			active = append(active, s)
 		}
 	}
-	if len(active) == 0 {
-		return nil
-	}
+	return active, nil
+}
+
+func printActiveSessions(out io.Writer, active []*bridgev1.GetSessionResponse) {
 	_, _ = fmt.Fprintf(out, "Active sessions:\n")
 	for _, s := range active {
 		_, _ = fmt.Fprintf(out, "  %s  %-10s  %-10s  %s\n", s.GetSessionId(), s.GetProvider(), sessionStatusString(s.GetStatus()), s.GetProjectId())
 	}
-	if force {
-		_, _ = fmt.Fprintf(out, "Continuing because of --force; restarting the server will end %d active session(s).\n", len(active))
-		return nil
-	}
-	return fmt.Errorf("%d active session(s); the update restarts the server, which ends them. Finish them first or rerun with --force", len(active))
 }
 
-// localServerVersion reports the version of the running local server, and
-// whether one is running at all.
-func localServerVersion(ctx context.Context) (string, bool) {
-	if target, _ := localserver.DiscoverTarget(""); target == "" {
-		return "", false
-	}
-	cli, err := connectClient("", 3*time.Second)
-	if err != nil {
-		return "", false
-	}
-	defer func() { _ = cli.Close() }()
-	healthCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	resp, err := cli.Health(healthCtx)
-	if err != nil {
-		return "", false
-	}
-	return resp.GetServerVersion(), true
+// updatePlan is the server state captured before the package changes, so the
+// restart can restore a server the package manager stopped.
+type updatePlan struct {
+	before  serverSnapshot
+	service serverService
 }
 
-// installedBridgectlBinary resolves the bridgectl on PATH, which after a
-// package upgrade is the new binary rather than this running process.
-func installedBridgectlBinary() (string, error) {
-	path, err := exec.LookPath("bridgectl")
+// prepareUpdate refuses to update while sessions are active, because the
+// update restarts the server and that ends them. force overrides. It also
+// records which service owns the server before the package manager runs.
+func prepareUpdate(cmd *cobra.Command, force bool) (updatePlan, error) {
+	ctx := cmd.Context()
+	out := cmd.OutOrStdout()
+	var plan updatePlan
+	snap, err := updateProbeServer(ctx)
+	plan.before = snap
 	if err != nil {
-		return "", err
+		if !force {
+			return plan, fmt.Errorf("check active sessions before update: %w (rerun with --force to update and restart the server anyway)", err)
+		}
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; continuing because of --force\n", err)
 	}
-	return filepath.EvalSymlinks(path)
+	if snap.responding {
+		active, err := activeSessions(ctx)
+		switch {
+		case err != nil && !force:
+			return plan, fmt.Errorf("check active sessions before update: %w (rerun with --force to update and restart the server anyway)", err)
+		case err != nil:
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not list sessions (%v); continuing because of --force\n", err)
+		case len(active) > 0:
+			printActiveSessions(out, active)
+			if !force {
+				return plan, fmt.Errorf("%d active session(s); the update restarts the server, which ends them. Finish them first or rerun with --force", len(active))
+			}
+			_, _ = fmt.Fprintf(out, "Continuing because of --force; restarting the server will end %d active session(s).\n", len(active))
+		}
+	}
+	if snap.running && snap.pid > 0 {
+		svc, err := updateServiceForPID(ctx, snap.pid)
+		if err != nil {
+			return plan, err
+		}
+		plan.service = svc
+	}
+	return plan, nil
 }
 
-func installedBridgectlVersion(ctx context.Context) (string, error) {
-	binary, err := installedBridgectlBinary()
-	if err != nil {
-		return "", err
+// packageBinary returns the bridgectl executable the package manager owns
+// after the upgrade. It is used for the version check, login, and doctor so a
+// different bridgectl earlier on PATH cannot stand in for the package.
+func packageBinary(ctx context.Context, manager string) (string, error) {
+	switch manager {
+	case "apt":
+		exe, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		resolved, err := filepath.EvalSymlinks(exe)
+		if err != nil {
+			return "", err
+		}
+		out, err := updateOutput(ctx, "dpkg-query", "-S", resolved)
+		if err != nil || !aptOwnsBinary(out) {
+			return "", fmt.Errorf("updated bridgectl is not owned by the apt package: %s", resolved)
+		}
+		return resolved, nil
+	case "brew":
+		prefix, err := updateOutput(ctx, "brew", "--prefix")
+		if err != nil {
+			return "", err
+		}
+		resolved, err := filepath.EvalSymlinks(filepath.Join(prefix, "bin", "bridgectl"))
+		if err != nil {
+			return "", err
+		}
+		if !brewOwnsBinary(prefix, resolved) {
+			return "", fmt.Errorf("updated bridgectl is not in the Homebrew Caskroom: %s", resolved)
+		}
+		return resolved, nil
 	}
+	return "", fmt.Errorf("unsupported package manager %q", manager)
+}
+
+func binaryVersion(ctx context.Context, binary string) (string, error) {
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(probe, binary, "--version").Output()
@@ -168,40 +265,71 @@ func parseVersionOutput(out string) (string, error) {
 	return strings.TrimPrefix(fields[len(fields)-1], "v"), nil
 }
 
-func detectServerService(ctx context.Context) (serverService, error) {
+// serviceForPID finds the supervisor that owns pid: the systemd user unit
+// whose cgroup holds it on Linux, or the launch agent whose job runs it on
+// macOS. A server owned by neither yields an empty serverService.
+func serviceForPID(ctx context.Context, pid int) (serverService, error) {
 	switch runtime.GOOS {
 	case "linux":
-		if _, err := exec.LookPath("systemctl"); err != nil {
-			return serverService{}, nil
-		}
-		var active []string
-		for _, unit := range updateSystemdUnits {
-			probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err := exec.CommandContext(probe, "systemctl", "--user", "is-active", "--quiet", unit).Run()
-			cancel()
-			if err == nil {
-				active = append(active, unit)
-			}
-		}
-		switch len(active) {
-		case 0:
-			return serverService{}, nil
-		case 1:
-			return serverService{kind: "systemd", name: active[0]}, nil
-		default:
-			return serverService{}, fmt.Errorf("both %s are active; disable one before updating", strings.Join(active, " and "))
-		}
+		return systemdUnitForPID(pid)
 	case "darwin":
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return serverService{}, err
 		}
 		plist := launchAgentPlistPath(home)
-		if info, err := os.Stat(plist); err == nil && info.Mode().IsRegular() {
+		if info, err := os.Stat(plist); err != nil || !info.Mode().IsRegular() {
+			return serverService{}, nil
+		}
+		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(probe, "launchctl", "print", launchctlDomain()+"/"+launchAgentLabel).Output()
+		if err != nil {
+			return serverService{}, nil // agent not loaded
+		}
+		if launchdJobPID(string(out)) == pid {
 			return serverService{kind: "launchd", name: plist}, nil
 		}
 	}
 	return serverService{}, nil
+}
+
+func systemdUnitForPID(pid int) (serverService, error) {
+	f, err := os.Open(filepath.Join(updateProcRoot, strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return serverService{}, nil
+		}
+		return serverService{}, err
+	}
+	defer func() { _ = f.Close() }()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		// hierarchy-ID:controllers:path, e.g.
+		// 0::/user.slice/user-1000.slice/user@1000.service/app.slice/bridge.service
+		parts := strings.SplitN(scanner.Text(), ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		unit := path.Base(parts[2])
+		for _, known := range updateSystemdUnits {
+			if unit == known {
+				return serverService{kind: "systemd", name: unit}, nil
+			}
+		}
+	}
+	return serverService{}, scanner.Err()
+}
+
+var launchdPIDPattern = regexp.MustCompile(`(?m)^\s*pid = (\d+)\s*$`)
+
+func launchdJobPID(printOutput string) int {
+	m := launchdPIDPattern.FindStringSubmatch(printOutput)
+	if m == nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(m[1])
+	return pid
 }
 
 func restartServerService(cmd *cobra.Command, svc serverService) error {
@@ -216,6 +344,7 @@ func restartServerService(cmd *cobra.Command, svc serverService) error {
 	case "launchd":
 		// bootout/bootstrap rather than kickstart: the plist's program path
 		// changes on a Homebrew upgrade and only a fresh bootstrap reads it.
+		// The cask's uninstall step may already have booted it out.
 		_ = bootoutLaunchAgent()
 		var err error
 		for i := 0; i < 20; i++ {
@@ -225,45 +354,65 @@ func restartServerService(cmd *cobra.Command, svc serverService) error {
 			time.Sleep(250 * time.Millisecond)
 		}
 		return err
-	default:
-		binary, err := installedBridgectlBinary()
-		if err != nil {
-			return err
-		}
-		if localserver.IsSecureMode(localserver.DiscoverMode(localserver.StateDir())) {
-			return errors.New("the running server is in secure mode and not managed by a service; restart it with the same bridgectl server start flags you used originally")
-		}
-		if _, err := runUpdateCommand(ctx, cmd, binary, "server", "stop"); err != nil {
-			return err
-		}
-		return spawnLocalServer(binary)
 	}
+	return fmt.Errorf("unsupported service kind %q", svc.kind)
 }
 
 // restartServerAfterUpdate restarts the server onto the newly installed
-// binary when the running server reports a different version, then waits for
-// it to come back healthy on that version.
-func restartServerAfterUpdate(cmd *cobra.Command) error {
+// binary when it runs a different version, or brings back a supervised server
+// the package manager stopped, then waits for it to report the new version.
+func restartServerAfterUpdate(cmd *cobra.Command, plan updatePlan, binary string, force bool) error {
 	ctx := cmd.Context()
 	out := cmd.OutOrStdout()
-	want, err := updateInstalledVersion(ctx)
+	want, err := updateInstalledVersion(ctx, binary)
 	if err != nil {
 		return fmt.Errorf("read installed bridgectl version: %w", err)
 	}
-	current, running := updateServerVersion(ctx)
-	if !running {
+	after, err := updateProbeServer(ctx)
+	if err != nil {
+		return fmt.Errorf("after updating to %s: %w", want, err)
+	}
+	if !plan.before.running && !after.running {
 		_, _ = fmt.Fprintf(out, "No bridgectl server is running; it will start on %s.\n", want)
 		return nil
 	}
-	if current == want {
+	if after.responding && after.version == want {
 		_, _ = fmt.Fprintf(out, "bridgectl server is already running %s.\n", want)
 		return nil
 	}
-	svc, err := updateDetectService(ctx)
-	if err != nil {
-		return err
+	svc := plan.service
+	if after.running && after.pid > 0 {
+		current, err := updateServiceForPID(ctx, after.pid)
+		if err != nil {
+			return err
+		}
+		if current.kind != "" {
+			svc = current
+		}
 	}
-	_, _ = fmt.Fprintf(out, "Restarting bridgectl server %s -> %s (%s).\n", displayVersion(current), want, svc)
+	if svc.kind == "" {
+		pid := after.pid
+		if pid == 0 {
+			pid = plan.before.pid
+		}
+		return fmt.Errorf("bridgectl was updated to %s, but the running server (pid %d) is not run by %s or the launch agent, so update cannot restart it with its original settings. After active sessions finish, stop it with bridgectl server stop and start it the way you started it before", want, pid, strings.Join(updateSystemdUnits, ", "))
+	}
+	if after.responding {
+		// Sessions may have started while the package manager ran.
+		active, err := activeSessions(ctx)
+		switch {
+		case err != nil && !force:
+			return fmt.Errorf("bridgectl was updated to %s, but checking sessions before the restart failed: %w. Rerun bridgectl update to restart the server", want, err)
+		case len(active) > 0 && !force:
+			printActiveSessions(out, active)
+			return fmt.Errorf("bridgectl was updated to %s, but %d session(s) started during the update, so the server still runs %s. Rerun bridgectl update after they finish, or with --force", want, len(active), displayVersion(after.version))
+		}
+	}
+	from := displayVersion(after.version)
+	if !after.running {
+		from = "stopped during the package update"
+	}
+	_, _ = fmt.Fprintf(out, "Restarting bridgectl server (%s) on %s via %s.\n", from, want, svc)
 	if err := updateRestartService(cmd, svc); err != nil {
 		return fmt.Errorf("restart server: %w", err)
 	}
@@ -274,9 +423,9 @@ func waitForServerVersion(ctx context.Context, out io.Writer, want string) error
 	deadline := time.Now().Add(updateRestartWait)
 	last := ""
 	for {
-		if v, ok := updateServerVersion(ctx); ok {
-			last = v
-			if v == want {
+		if snap, err := updateProbeServer(ctx); err == nil && snap.responding {
+			last = snap.version
+			if snap.version == want {
 				_, _ = fmt.Fprintf(out, "bridgectl server is running %s.\n", want)
 				return nil
 			}

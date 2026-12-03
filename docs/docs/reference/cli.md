@@ -33,8 +33,10 @@ bridgectl update --force           # update even with active sessions (ends them
 1. **Session check.** It lists the local server's sessions across all projects.
    If any are starting, running, attached, or stopping, it prints them and
    exits without changing anything, because restarting the server ends them.
-   `--force` continues anyway. If the server cannot be queried, `update` also
-   stops unless `--force` is given.
+   `--force` continues anyway. A server process that is alive but does not
+   answer, or whose sessions cannot be listed, also stops the update unless
+   `--force` is given. `update` also records which service owns the server
+   process at this point.
 2. **Package upgrade.** The command verifies that the running binary belongs to
    the `bridgectl` apt package or Homebrew cask before changing anything. Apt
    refreshes package lists and installs the latest available package, or the
@@ -48,24 +50,29 @@ bridgectl update --force           # update even with active sessions (ends them
    an existing launch agent plist is updated to the new Caskroom binary path
    while keeping its environment. Manual and source builds are not
    self-updated.
-3. **Server restart.** When a server is running and reports a different
-   version from the installed `bridgectl`, `update` restarts it through
-   whatever owns it, then waits up to 60 seconds for it to report the new
-   version:
-   - Linux: the active systemd user unit, `bridge.service` (package) or
-     `bridgectl.service` (ai-desktop), with `systemctl --user daemon-reload`
-     and `systemctl --user restart`. If both units are active, `update` stops
-     and asks you to disable one.
-   - macOS: the `bridgectl server install-agent` launch agent, with
-     `launchctl bootout` and `launchctl bootstrap`.
-   - Otherwise: `bridgectl server stop`, then a local-mode `server start` on the
-     new binary. A secure-mode server without a service must be restarted by
-     hand with its original flags.
+3. **Server restart.** The version check, restart, login, and doctor all use
+   the package-owned binary (`/usr/bin/bridgectl` for apt, the Caskroom binary
+   for Homebrew), not whichever `bridgectl` is first on `PATH`. When the server
+   reports a different version from that binary, or the package manager
+   stopped it, `update` restarts it through the service that owns the server
+   process, then waits up to 60 seconds for it to report the new version:
+   - Linux: the systemd user unit whose cgroup contains the server process,
+     `bridge.service` (package) or `bridgectl.service` (ai-desktop), with
+     `systemctl --user daemon-reload` and `systemctl --user restart`.
+   - macOS: the `bridgectl server install-agent` launch agent, when its job
+     runs the server process, with `launchctl bootout` and `launchctl
+     bootstrap`. The Homebrew cask's uninstall step boots the agent out during
+     an upgrade; `update` bootstraps it again.
 
-   A server that already runs the installed version is left alone, so
-   rerunning `update` after an earlier package-only upgrade just restarts the
-   stale server.
-4. **Doctor.** `bridgectl doctor` runs on the new binary and shows the
+   Before restarting it lists sessions again; if any started while the package
+   manager ran, it stops (unless `--force`) and leaves the old server running,
+   so rerun `bridgectl update` once they finish. A server no service owns, such
+   as one started by hand or auto-started by a session, is not restarted,
+   because its original flags cannot be reconstructed; `update` exits with an
+   error that says how to restart it. A server that already runs the installed
+   version is left alone, so rerunning `update` after an earlier package-only
+   upgrade just restarts the stale server.
+4. **Doctor.** `doctor` runs on the package-owned binary and shows the
    installed and server versions. Skip it with `--doctor=false`.
 
 To also run Bridge login after updating, or to change the doctor default, add

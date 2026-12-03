@@ -166,7 +166,8 @@ ends them. Pass --force to update and restart anyway.
 
 The server is restarted through whatever supervises it: the active systemd user
 unit on Linux (bridge.service or bridgectl.service), the launch agent on macOS,
-or a stop and local-mode start when no service owns it.`,
+A server that no service owns is not restarted, because its original
+settings cannot be reconstructed; update reports how to restart it by hand.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadUpdateConfig(configPath)
@@ -187,25 +188,37 @@ or a stop and local-mode start when no service owns it.`,
 				return err
 			}
 			cfg.Bridge = origin
-			if err := checkActiveSessionsBeforeUpdate(cmd, forceFlag); err != nil {
+			if versionFlag != "" && !updateVersionPattern.MatchString(versionFlag) {
+				return fmt.Errorf("invalid version %q", versionFlag)
+			}
+			manager, err := installedPackageManager(cmd.Context())
+			if err != nil {
 				return err
 			}
-			if err := updateSelf(cmd, versionFlag); err != nil {
+			plan, err := prepareUpdate(cmd, forceFlag)
+			if err != nil {
 				return err
 			}
-			if err := restartServerAfterUpdate(cmd); err != nil {
+			if err := updateSelfWithManager(cmd, manager, versionFlag); err != nil {
+				return err
+			}
+			binary, err := packageBinary(cmd.Context(), manager)
+			if err != nil {
+				return err
+			}
+			if err := restartServerAfterUpdate(cmd, plan, binary, forceFlag); err != nil {
 				return err
 			}
 			if cfg.Login {
 				if enrollment, err := readEnrollmentMetadata(); err == nil && strings.TrimRight(enrollment.BridgeURL, "/") != strings.TrimRight(cfg.Bridge, "/") {
 					return fmt.Errorf("already enrolled with %s; use bridgectl login %s --force to change Bridge", enrollment.BridgeURL, cfg.Bridge)
 				}
-				if _, err := runUpdateCommand(cmd.Context(), cmd, "bridgectl", "login", cfg.Bridge); err != nil {
+				if _, err := runUpdateCommand(cmd.Context(), cmd, binary, "login", cfg.Bridge); err != nil {
 					return fmt.Errorf("bridge login: %w", err)
 				}
 			}
 			if cfg.Doctor {
-				if _, err := runUpdateCommand(cmd.Context(), cmd, "bridgectl", "doctor"); err != nil {
+				if _, err := runUpdateCommand(cmd.Context(), cmd, binary, "doctor"); err != nil {
 					return err
 				}
 			}

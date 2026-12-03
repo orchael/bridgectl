@@ -49,8 +49,20 @@ active sessions finish:
 bridgectl session list
 systemctl --user status bridge.service bridgectl.service
 systemctl --user daemon-reload
-systemctl --user restart bridge.service      # standalone package
-systemctl --user restart bridgectl.service   # ai-desktop custom unit
+```
+
+Then restart only the unit that is active. For a standalone package
+installation:
+
+```bash
+systemctl --user restart bridge.service
+bridgectl doctor
+```
+
+For an ai-desktop with its custom user unit:
+
+```bash
+systemctl --user restart bridgectl.service
 bridgectl doctor
 ```
 
