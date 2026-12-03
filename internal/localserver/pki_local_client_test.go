@@ -207,3 +207,50 @@ func TestLocalClientCertExpired(t *testing.T) {
 		})
 	}
 }
+
+// TestStartExplicitTLSWithoutStepCARenewsOnlyLocalClient covers servers whose
+// server cert comes from an external issuer: bridgectl must not touch that
+// cert, but it must still keep the local-client cert fresh in the background.
+func TestStartExplicitTLSWithoutStepCARenewsOnlyLocalClient(t *testing.T) {
+	dir := t.TempDir()
+	tlsDir := filepath.Join(dir, "external-tls")
+	caCertPath, caKeyPath, err := pki.InitCA("external", tlsDir)
+	require.NoError(t, err)
+	caCert, caKey, err := pki.LoadCA(caCertPath, caKeyPath)
+	require.NoError(t, err)
+	serverCertPath, serverKeyPath, err := pki.IssueCert(caCert, caKey, pki.CertTypeServer, "bridge-host", []string{"bridge-host", "127.0.0.1"}, tlsDir, 0)
+	require.NoError(t, err)
+
+	srv, err := Start(Config{
+		StateDir:     dir,
+		ListenAddr:   "127.0.0.1:0",
+		CABundlePath: caCertPath,
+		TLSCertPath:  serverCertPath,
+		TLSKeyPath:   serverKeyPath,
+	})
+	if err != nil {
+		t.Skipf("secure mode start failed: %v", err)
+	}
+	t.Cleanup(func() { srv.Stop() })
+
+	require.NotNil(t, srv.renewCancel, "renewal loop must run for explicit certs")
+	assert.False(t, srv.manageServerCert, "explicit certs without Step CA are not bridgectl's to renew")
+
+	// Age the server cert into its renewal window and expire the local-client.
+	nearExpiry, _, err := pki.IssueCert(caCert, caKey, pki.CertTypeServer, "bridge-host", []string{"bridge-host"}, t.TempDir(), time.Nanosecond)
+	require.NoError(t, err)
+	time.Sleep(10 * time.Millisecond)
+	nearData, err := os.ReadFile(nearExpiry)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(serverCertPath, nearData, 0o644))
+	expired := installLocalClient(t, srv.pkiMat, time.Nanosecond)
+
+	srv.checkAndRenew()
+
+	after, err := os.ReadFile(serverCertPath)
+	require.NoError(t, err)
+	assert.Equal(t, nearData, after, "externally issued server cert must not be replaced")
+	cert, err := pki.LoadCert(srv.pkiMat.LocalClientCert)
+	require.NoError(t, err)
+	assert.NotEqual(t, expired.SerialNumber, cert.SerialNumber, "local-client cert should be reissued")
+}

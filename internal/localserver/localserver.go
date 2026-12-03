@@ -159,6 +159,7 @@ type Server struct {
 	stepCA                   *StepCAConfig                    // nil for auto-PKI mode (legacy)
 	certProvider             certprovider.CertificateProvider // v1.1 provider (may be nil during transition)
 	pkiMat                   *PKIMaterial                     // paths to cert/key files
+	manageServerCert         bool                             // false for explicit certs bridgectl cannot renew
 	certValidity             time.Duration                    // server cert validity for auto-PKI renewal
 	certRenewalCheckInterval time.Duration                    // how often to check cert expiry
 }
@@ -985,10 +986,12 @@ func Start(cfg Config) (*Server, error) {
 		}
 	}
 
-	// Start background certificate renewal for managed PKI. Explicit certs are
-	// normally externally managed, but when Step CA settings are also present
-	// we can safely renew the configured cert/key paths in-place.
-	if IsSecureMode(mode) && (!explicitCerts || renewExplicitCerts) {
+	// Start background certificate renewal in every secure mode: the
+	// local-client cert always comes from the local CA and must stay fresh.
+	// Explicit server certs are normally externally managed, so the loop
+	// renews them only when Step CA settings are also present.
+	if IsSecureMode(mode) && pkiMat != nil {
+		s.manageServerCert = !explicitCerts || renewExplicitCerts
 		s.serverSANs = serverSANs
 		s.stepCA = stepCAConfig
 		s.pkiMat = pkiMat
@@ -1429,6 +1432,9 @@ func (s *Server) renewLocalClientCertIfNeeded() {
 }
 
 func (s *Server) renewServerCertIfNeeded() {
+	if !s.manageServerCert {
+		return
+	}
 	notBefore, notAfter, err := ServerCertExpiry(s.pkiMat.ServerCertPath)
 	if err != nil {
 		s.logger.Warn("cert renewal: failed to read server cert", "error", err)
