@@ -284,8 +284,13 @@ func ensureServer() error {
 	if err != nil {
 		return fmt.Errorf("find executable: %w", err)
 	}
+	return spawnLocalServer(self)
+}
 
-	cmd := exec.Command(self, "server", "start")
+// spawnLocalServer starts "<binary> server start" detached in local mode and
+// waits for it to become healthy.
+func spawnLocalServer(binary string) error {
+	cmd := exec.Command(binary, "server", "start")
 	cmd.Env = withoutMachineCredentials(os.Environ())
 	setDetachedProcess(cmd)
 	cmd.Stdout = nil
@@ -300,8 +305,7 @@ func ensureServer() error {
 	// Poll until the server is healthy.
 	for i := 0; i < 50; i++ {
 		time.Sleep(100 * time.Millisecond)
-		target, _ = localserver.DiscoverTarget("")
-		if target != "" {
+		if target, _ := localserver.DiscoverTarget(""); target != "" {
 			return nil
 		}
 	}

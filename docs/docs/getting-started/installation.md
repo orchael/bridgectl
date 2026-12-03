@@ -27,35 +27,30 @@ ai-desktop's `bridgectl.service`, use that unit instead and do not enable both.
 
 ## Upgrade a running server
 
-Installing a newer package replaces `/usr/bin/bridgectl`, but an already
-running server keeps using the old executable until its owning user service
-restarts. Check sessions before restarting because the restart ends them:
+As the bridge login user, run:
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y bridgectl
-bridgectl session list
-bridgectl doctor
+bridgectl update
 ```
 
-After active sessions finish, restart the unit your host already uses:
+`update` stops without changing anything if sessions are active, because the
+server restart ends them; `bridgectl update --force` continues anyway. It then
+upgrades the package (using `sudo` for apt), restarts the active
+`bridge.service` or `bridgectl.service` user unit on the new binary, and ends
+with `bridgectl doctor` so you can confirm the server runs the new version. See
+the [CLI update reference](../reference/cli.md#updates).
+
+If you upgrade with apt directly, the already running server keeps using the
+old executable until its owning user service restarts. Running `bridgectl
+update` afterward restarts it, or restart the unit your host uses by hand after
+active sessions finish:
 
 ```bash
+bridgectl session list
 systemctl --user status bridge.service bridgectl.service
 systemctl --user daemon-reload
-```
-
-For a standalone package installation:
-
-```bash
-systemctl --user restart bridge.service
-bridgectl doctor
-```
-
-For an ai-desktop with its custom user unit:
-
-```bash
-systemctl --user restart bridgectl.service
+systemctl --user restart bridge.service      # standalone package
+systemctl --user restart bridgectl.service   # ai-desktop custom unit
 bridgectl doctor
 ```
 

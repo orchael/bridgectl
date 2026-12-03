@@ -19,32 +19,58 @@ login, prelaunch scripts, and secret injection.
 
 ## Updates
 
-Update an apt or Homebrew installation with its package manager:
+Update an apt or Homebrew installation, restart the server on the new
+version, and check the result:
 
 ```bash
 bridgectl update
 bridgectl update --version 1.5.0
+bridgectl update --force           # update even with active sessions (ends them)
 ```
 
-The command verifies that the running binary belongs to the `bridgectl` apt
-package or Homebrew cask before changing anything. Apt refreshes package lists
-and installs the latest available package, or the exact requested version if
-it exists in a configured repository; an explicit version may downgrade the
-package. After refreshing apt metadata, it compares the installed version with
-the selected repository version and skips installation when they match or the
-installed version is newer.
-Homebrew refreshes its tap, compares the installed cask with the tap version,
-and skips installation when the selected version is already installed. For an exact
-Homebrew version, bridgectl creates a temporary cask
-from that release's archive and checksum, then installs it through Homebrew.
-Manual and source builds are not self-updated. Finish active sessions before
-updating: the package manager may unload an installed service. Restart the
-service afterward. On macOS, an existing launch agent plist is updated to the
-new Caskroom binary path while keeping its environment; the command prints
-the `launchctl` commands to reload it after sessions finish.
+`update` runs in four steps:
 
-To run Bridge login and doctor after updating, add an `update` section to the
-same repository `.bridgectl.yaml` file used for pre-agent `setup` scripts:
+1. **Session check.** It lists the local server's sessions across all projects.
+   If any are starting, running, attached, or stopping, it prints them and
+   exits without changing anything, because restarting the server ends them.
+   `--force` continues anyway. If the server cannot be queried, `update` also
+   stops unless `--force` is given.
+2. **Package upgrade.** The command verifies that the running binary belongs to
+   the `bridgectl` apt package or Homebrew cask before changing anything. Apt
+   refreshes package lists and installs the latest available package, or the
+   exact requested version if it exists in a configured repository; an explicit
+   version may downgrade the package. It skips installation when the installed
+   version matches the selected repository version or is newer. Homebrew
+   refreshes its tap, compares the installed cask with the tap version, and
+   skips installation when the selected version is already installed. For an
+   exact Homebrew version, bridgectl creates a temporary cask from that
+   release's archive and checksum, then installs it through Homebrew. On macOS,
+   an existing launch agent plist is updated to the new Caskroom binary path
+   while keeping its environment. Manual and source builds are not
+   self-updated.
+3. **Server restart.** When a server is running and reports a different
+   version from the installed `bridgectl`, `update` restarts it through
+   whatever owns it, then waits up to 60 seconds for it to report the new
+   version:
+   - Linux: the active systemd user unit, `bridge.service` (package) or
+     `bridgectl.service` (ai-desktop), with `systemctl --user daemon-reload`
+     and `systemctl --user restart`. If both units are active, `update` stops
+     and asks you to disable one.
+   - macOS: the `bridgectl server install-agent` launch agent, with
+     `launchctl bootout` and `launchctl bootstrap`.
+   - Otherwise: `bridgectl server stop`, then a local-mode `server start` on the
+     new binary. A secure-mode server without a service must be restarted by
+     hand with its original flags.
+
+   A server that already runs the installed version is left alone, so
+   rerunning `update` after an earlier package-only upgrade just restarts the
+   stale server.
+4. **Doctor.** `bridgectl doctor` runs on the new binary and shows the
+   installed and server versions. Skip it with `--doctor=false`.
+
+To also run Bridge login after updating, or to change the doctor default, add
+an `update` section to the same repository `.bridgectl.yaml` file used for
+pre-agent `setup` scripts:
 
 ```yaml
 version: 1
@@ -56,12 +82,12 @@ update:
   bridge: https://bridge.orchael.com
 ```
 
-Both checks default to `false`, and the Bridge origin defaults to
-`https://bridge.orchael.com`. Use `--config <path>` for another repository setup file,
-or override individual settings with `--login`, `--doctor`, and `--bridge`.
-Login uses the existing enrollment unless you explicitly re-enroll with
-`bridgectl login --force`. Doctor checks the installed CLI and current local
-enrollment. A failing login or doctor check makes `update` exit with an error.
+`login` defaults to `false`, `doctor` defaults to `true`, and the Bridge origin
+defaults to `https://bridge.orchael.com`. Use `--config <path>` for another
+repository setup file, or override individual settings with `--login`,
+`--doctor`, and `--bridge`. Login runs after the restart and uses the existing
+enrollment unless you explicitly re-enroll with `bridgectl login --force`. A
+failing restart, login, or doctor check makes `update` exit with an error.
 
 Update the npm agent CLIs in the user provider runtime:
 
