@@ -199,6 +199,7 @@ settings cannot be reconstructed; update reports how to restart it by hand.`,
 			if err != nil {
 				return err
 			}
+			defer plan.release()
 			if err := updateSelfWithManager(cmd, manager, versionFlag); err != nil {
 				return err
 			}

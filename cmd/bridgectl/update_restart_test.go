@@ -37,13 +37,14 @@ type fakeUpdateServer struct {
 
 func (f *fakeUpdateServer) install(t *testing.T) {
 	t.Helper()
-	probe, list, version, service, restart := updateProbeServer, updateListSessions, updateInstalledVersion, updateServiceForPID, updateRestartService
+	probe, acquire, list, version, service, restart := updateProbeServer, updateAcquireLease, updateListSessions, updateInstalledVersion, updateServiceForPID, updateRestartService
 	wait, poll := updateRestartWait, updateRestartPollPeriod
 	t.Cleanup(func() {
-		updateProbeServer, updateListSessions, updateInstalledVersion, updateServiceForPID, updateRestartService = probe, list, version, service, restart
+		updateProbeServer, updateAcquireLease, updateListSessions, updateInstalledVersion, updateServiceForPID, updateRestartService = probe, acquire, list, version, service, restart
 		updateRestartWait, updateRestartPollPeriod = wait, poll
 	})
 	updateProbeServer = func(context.Context) (serverSnapshot, error) { return f.state, f.probeErr }
+	updateAcquireLease = func() (func(), error) { return func() {}, nil }
 	updateListSessions = func(context.Context) ([]*bridgev1.GetSessionResponse, error) { return f.sessions, f.listErr }
 	updateInstalledVersion = func(context.Context, string) (string, error) { return f.installed, nil }
 	updateServiceForPID = func(_ context.Context, pid int) (serverService, error) { return f.services[pid], f.serviceErr }
@@ -53,6 +54,7 @@ func (f *fakeUpdateServer) install(t *testing.T) {
 			return f.restartErr
 		}
 		f.state = f.comesBackAs
+		f.probeErr = nil
 		return nil
 	}
 	updateRestartWait = 50 * time.Millisecond
@@ -114,6 +116,9 @@ func TestPrepareUpdate(t *testing.T) {
 			srv.install(t)
 			cmd, out := testUpdateCommand()
 			plan, err := prepareUpdate(cmd, tt.force)
+			if plan.release != nil {
+				defer plan.release()
+			}
 			if tt.wantErr == "" && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -144,6 +149,7 @@ func TestRestartServerAfterUpdate(t *testing.T) {
 	}{
 		{name: "no server running", srv: fakeUpdateServer{installed: "1.8.0"}, wantOut: "No bridgectl server is running"},
 		{name: "already on new version", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.8.0", 10)}, wantOut: "already running 1.8.0"},
+		{name: "force restarts verified service when health probe fails", srv: fakeUpdateServer{installed: "1.8.0", state: serverSnapshot{running: true, pid: 10}, probeErr: errors.New("probe failed"), services: map[int]serverService{10: systemd}, comesBackAs: running("1.8.0", 11)}, force: true, wantRestart: []serverService{systemd}, wantOut: "Restarting bridgectl server"},
 		{name: "restarts owning unit", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: systemd}, comesBackAs: running("1.8.0", 11)}, wantRestart: []serverService{systemd}, wantOut: "is running 1.8.0"},
 		{name: "restores server the package manager stopped", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: launchd}, afterInstall: &stopped, comesBackAs: running("1.8.0", 11)}, wantRestart: []serverService{launchd}, wantOut: "stopped during the package update"},
 		{name: "unmanaged server is not restarted", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10)}, wantErr: "pid 10) is not run by"},

@@ -94,6 +94,13 @@ func WithRepoSetupRunner(runner RepoSetupRunner) SupervisorOption {
 	}
 }
 
+// WithStartGate rejects a session launch while a local maintenance operation
+// holds its lease. It is checked under the same lock that records pending
+// launches, so session listing cannot miss a launch racing with the gate.
+func WithStartGate(gate func() error) SupervisorOption {
+	return func(s *Supervisor) { s.startGate = gate }
+}
+
 // Supervisor manages the lifecycle of PTY-backed provider sessions.
 type Supervisor struct {
 	registry        *Registry
@@ -114,6 +121,7 @@ type Supervisor struct {
 
 	store     SessionStore
 	repoSetup RepoSetupRunner
+	startGate func() error
 	histMu    sync.RWMutex
 	history   map[string]SessionInfo
 	telemetry TelemetryObserver
@@ -601,6 +609,12 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if s.shuttingDown {
 		s.mu.Unlock()
 		return nil, ErrSupervisorShuttingDown
+	}
+	if s.startGate != nil {
+		if err := s.startGate(); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
 	}
 	if _, exists := s.sessions[cfg.SessionID]; exists {
 		s.mu.Unlock()
@@ -1748,6 +1762,15 @@ func (s *Supervisor) List(projectID string) []SessionInfo {
 			continue
 		}
 		out = append(out, info)
+	}
+	for id, startingProject := range s.starting {
+		if _, exists := s.sessions[id]; exists {
+			continue
+		}
+		if projectID != "" && startingProject != projectID {
+			continue
+		}
+		out = append(out, SessionInfo{SessionID: id, ProjectID: startingProject, State: SessionStateStarting})
 	}
 	s.mu.RUnlock()
 

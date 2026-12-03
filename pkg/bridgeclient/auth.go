@@ -89,3 +89,14 @@ func buildTransportCredentials(cfg *MTLSConfig) (credentials.TransportCredential
 	}
 	return credentials.NewTLS(tlsCfg), nil
 }
+
+func buildTLSOnlyTransportCredentials(cfg *TLSOnlyConfig) (credentials.TransportCredentials, error) {
+	tlsCfg, err := auth.ClientTLSOnlyConfig(auth.TLSConfig{
+		CABundlePath: cfg.CABundlePath,
+		ServerName:   cfg.ServerName,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return credentials.NewTLS(tlsCfg), nil
+}

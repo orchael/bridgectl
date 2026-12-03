@@ -22,6 +22,22 @@ type testProvider struct {
 	healthErr error
 }
 
+type blockedBuildProvider struct {
+	testProvider
+	entered chan struct{}
+	release <-chan struct{}
+}
+
+func (p *blockedBuildProvider) BuildCommand(ctx context.Context, cfg SessionConfig) (*exec.Cmd, error) {
+	close(p.entered)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-p.release:
+		return p.testProvider.BuildCommand(ctx, cfg)
+	}
+}
+
 func (p *testProvider) ID() string                            { return p.id }
 func (p *testProvider) Binary() string                        { return "/bin/cat" }
 func (p *testProvider) PromptPattern() *regexp.Regexp         { return nil }
@@ -953,6 +969,42 @@ func TestSupervisorStartValidationAndLimits(t *testing.T) {
 		Options:   map[string]string{"provider": "fake"},
 	}); !errors.Is(err, ErrSessionLimitReached) {
 		t.Fatalf("Start limit error=%v want %v", err, ErrSessionLimitReached)
+	}
+}
+
+func TestSupervisorStartGateAndListIncludesPendingLaunch(t *testing.T) {
+	registry := NewRegistry()
+	entered, release := make(chan struct{}), make(chan struct{})
+	provider := &blockedBuildProvider{testProvider: testProvider{id: "fake"}, entered: entered, release: release}
+	if err := registry.Register(provider); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStartGate(func() error { return ErrServerUpdating }))
+	_, err := blocked.Start(context.Background(), SessionConfig{SessionID: "blocked", ProjectID: "p", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+	if !errors.Is(err, ErrServerUpdating) {
+		t.Fatalf("Start during update = %v, want %v", err, ErrServerUpdating)
+	}
+	blocked.Close()
+
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
+	defer sup.Close()
+	startDone := make(chan error, 1)
+	go func() {
+		_, startErr := sup.Start(context.Background(), SessionConfig{SessionID: "pending", ProjectID: "p", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+		startDone <- startErr
+	}()
+	<-entered
+	items := sup.List("")
+	if len(items) != 1 || items[0].SessionID != "pending" || items[0].State != SessionStateStarting {
+		t.Fatalf("List during blocked launch = %+v, want pending STARTING entry", items)
+	}
+	close(release)
+	if err := <-startDone; err != nil {
+		t.Fatalf("Start after setup release: %v", err)
+	}
+	if err := sup.Stop("pending", true); err != nil {
+		t.Fatalf("Stop pending test session: %v", err)
 	}
 }
 

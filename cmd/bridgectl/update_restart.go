@@ -57,6 +57,7 @@ type serverSnapshot struct {
 // Tests replace them; production code uses the defaults below.
 var (
 	updateProbeServer       = probeLocalServer
+	updateAcquireLease      = func() (func(), error) { return localserver.AcquireUpdateLease(localserver.StateDir()) }
 	updateListSessions      = listLocalSessions
 	updateInstalledVersion  = binaryVersion
 	updateServiceForPID     = serviceForPID
@@ -168,15 +169,26 @@ func printActiveSessions(out io.Writer, active []*bridgev1.GetSessionResponse) {
 type updatePlan struct {
 	before  serverSnapshot
 	service serverService
+	release func()
 }
 
 // prepareUpdate refuses to update while sessions are active, because the
 // update restarts the server and that ends them. force overrides. It also
 // records which service owns the server before the package manager runs.
-func prepareUpdate(cmd *cobra.Command, force bool) (updatePlan, error) {
+func prepareUpdate(cmd *cobra.Command, force bool) (plan updatePlan, retErr error) {
 	ctx := cmd.Context()
 	out := cmd.OutOrStdout()
-	var plan updatePlan
+	release, err := updateAcquireLease()
+	if err != nil {
+		return plan, fmt.Errorf("begin update maintenance: %w", err)
+	}
+	plan.release = release
+	keepLease := false
+	defer func() {
+		if !keepLease {
+			release()
+		}
+	}()
 	snap, err := updateProbeServer(ctx)
 	plan.before = snap
 	if err != nil {
@@ -207,6 +219,7 @@ func prepareUpdate(cmd *cobra.Command, force bool) (updatePlan, error) {
 		}
 		plan.service = svc
 	}
+	keepLease = true
 	return plan, nil
 }
 
@@ -370,7 +383,11 @@ func restartServerAfterUpdate(cmd *cobra.Command, plan updatePlan, binary string
 	}
 	after, err := updateProbeServer(ctx)
 	if err != nil {
-		return fmt.Errorf("after updating to %s: %w", want, err)
+		if !force || !plan.before.running || plan.service.kind == "" {
+			return fmt.Errorf("after updating to %s: %w", want, err)
+		}
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: server is still unresponsive after update (%v); restarting verified service %s because --force was used\n", err, plan.service)
+		after = serverSnapshot{running: true, pid: plan.before.pid}
 	}
 	if !plan.before.running && !after.running {
 		_, _ = fmt.Fprintf(out, "No bridgectl server is running; it will start on %s.\n", want)
