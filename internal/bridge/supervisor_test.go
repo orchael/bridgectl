@@ -399,7 +399,7 @@ func TestResolveSecretWrapperRejectsRepositoryExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapper, err := ResolveSecretWrapper([]string{"env-secrets", "aws", "--"}, []string{"PATH=" + repo + string(os.PathListSeparator) + hostDir}, filepath.Join(repo, "child"))
-	if err != nil || len(wrapper) != 3 || wrapper[0] != trusted {
+	if err != nil || len(wrapper) != 3 || wrapper[0] != evalSymlinks(t, trusted) {
 		t.Fatalf("trusted host wrapper = %v, %v", wrapper, err)
 	}
 	if _, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=" + repo}, filepath.Join(repo, "child")); !errors.Is(err, exec.ErrNotFound) {
@@ -426,11 +426,11 @@ func TestResolveSecretWrapperAllowsUserBinWithoutRepository(t *testing.T) {
 	}
 	path := home + string(os.PathListSeparator) + userBin
 	wrapper, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=" + path}, home)
-	if err != nil || len(wrapper) != 1 || wrapper[0] != trusted {
+	if err != nil || len(wrapper) != 1 || wrapper[0] != evalSymlinks(t, trusted) {
 		t.Fatalf("host user wrapper = %v, %v", wrapper, err)
 	}
 	got := SecretProcessEnv(nil, []string{"PATH=" + path}, home)
-	if strings.Join(got, "\n") != "PATH="+userBin {
+	if strings.Join(got, "\n") != "PATH="+evalSymlinks(t, userBin) {
 		t.Fatalf("trusted PATH = %v", got)
 	}
 	if err := os.Mkdir(filepath.Join(home, ".git"), 0o700); err != nil {
@@ -574,9 +574,21 @@ func TestSecretProcessEnvRemovesRepositoryFromHostPath(t *testing.T) {
 	}
 	trusted := t.TempDir()
 	got := SecretProcessEnv([]string{"PATH=" + repo}, []string{"PATH=" + repo + string(os.PathListSeparator) + trusted}, repo)
-	if strings.Join(got, "\n") != "PATH="+trusted {
+	if strings.Join(got, "\n") != "PATH="+evalSymlinks(t, trusted) {
 		t.Fatalf("unsafe wrapper PATH: %v", got)
 	}
+}
+
+// evalSymlinks returns path with symlinks resolved. Wrapper resolution returns
+// resolved paths, and temp dirs sit behind symlinks on macOS (/var and /tmp
+// point into /private), so expectations must be resolved too.
+func evalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }
 
 func TestSecretPreflightFailureDoesNotStartProvider(t *testing.T) {

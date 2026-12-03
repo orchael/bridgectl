@@ -137,8 +137,19 @@ func aptOwnsBinary(output string) bool {
 	return false
 }
 
+// brewOwnsBinary reports whether binary lives in the bridgectl Caskroom under
+// prefix. Callers pass a symlink-resolved binary, so the prefix is resolved
+// too in case `brew --prefix` reports a path that goes through a symlink.
 func brewOwnsBinary(prefix, binary string) bool {
-	return prefix != "" && strings.HasPrefix(binary, filepath.Join(prefix, "Caskroom", "bridgectl")+string(os.PathSeparator))
+	if prefix == "" {
+		return false
+	}
+	for _, p := range []string{prefix, canonicalLaunchPath(prefix)} {
+		if strings.HasPrefix(binary, filepath.Join(p, "Caskroom", "bridgectl")+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func newUpdateCmd() *cobra.Command {

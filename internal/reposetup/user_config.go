@@ -190,7 +190,8 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 				continue
 			}
 			root = canonicalSetupPath(root)
-			if pathApplies(root, repoPath) {
+			// root is symlink-resolved; compare against the resolved repo path.
+			if pathApplies(root, canonicalSetupPath(repoPath)) {
 				identity := entry.ID
 				if identity == "" {
 					identity = name
@@ -253,7 +254,7 @@ func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConf
 			return nil, fmt.Errorf("directory keys %q and %q resolve to the same path", previous, key)
 		}
 		seenDirs[root] = key
-		if pathApplies(root, repoPath) && len(root) > bestDir {
+		if pathApplies(root, canonicalSetupPath(repoPath)) && len(root) > bestDir {
 			selected, bestDir = entry, len(root)
 		}
 	}

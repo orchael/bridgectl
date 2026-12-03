@@ -110,6 +110,8 @@ func isolatedGitEnv() []string {
 }
 
 func projectForDirectory(cfg *userLaunchConfig, dir, wantedID string) (string, projectEntry, bool, error) {
+	// Project paths are compared after resolving symlinks, so dir must be too.
+	dir = canonicalLaunchPath(dir)
 	var selected projectEntry
 	var selectedName string
 	best := -1
