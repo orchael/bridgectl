@@ -2,9 +2,11 @@ package localserver
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -979,9 +981,24 @@ func EnsureLocalClientCertFresh(mat *PKIMaterial, logger *slog.Logger) (bool, er
 		return false, nil
 	}
 
+	// Serialize with other renewers (the server's renewal loop, another
+	// server start, `bridgectl identity renew`) so their key and cert
+	// renames cannot interleave into a mismatched pair.
+	unlock, err := lockLocalClientRenewal(filepath.Dir(mat.LocalClientCert))
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
 	if filesExist(mat.LocalClientCert, mat.LocalClientKey) {
-		cert, err := pki.LoadCert(mat.LocalClientCert)
+		// LoadX509KeyPair also proves the key matches the certificate, so
+		// a mismatched pair is treated as broken and replaced.
+		pair, err := tls.LoadX509KeyPair(mat.LocalClientCert, mat.LocalClientKey)
 		if err == nil {
+			cert, err := x509.ParseCertificate(pair.Certificate[0])
+			if err != nil {
+				return false, fmt.Errorf("parse local-client certificate: %w", err)
+			}
 			lifetime := cert.NotAfter.Sub(cert.NotBefore)
 			remaining := time.Until(cert.NotAfter)
 			if lifetime > 0 && remaining > lifetime/3 {
@@ -996,7 +1013,7 @@ func EnsureLocalClientCertFresh(mat *PKIMaterial, logger *slog.Logger) (bool, er
 					"remaining", remaining.Round(time.Second))
 			}
 		} else {
-			logger.Warn("local-client certificate unreadable, reissuing",
+			logger.Warn("local-client certificate or key unusable, reissuing",
 				"cert", mat.LocalClientCert, "error", err)
 		}
 	}
@@ -1008,9 +1025,31 @@ func EnsureLocalClientCertFresh(mat *PKIMaterial, logger *slog.Logger) (bool, er
 	return true, nil
 }
 
+// lockLocalClientRenewal takes an exclusive cross-process lock on
+// certsDir/.local-client.lock and returns the function that releases it.
+func lockLocalClientRenewal(certsDir string) (func(), error) {
+	if err := os.MkdirAll(certsDir, 0o700); err != nil {
+		return nil, fmt.Errorf("lock local-client renewal: %w", err)
+	}
+	f, err := os.OpenFile(filepath.Join(certsDir, ".local-client.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("lock local-client renewal: %w", err)
+	}
+	if err := lockFileExclusive(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("lock local-client renewal: %w", err)
+	}
+	return func() {
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, nil
+}
+
 // reissueLocalClientCert signs a new local-client cert/key with the local CA.
 // The pair is written to a scratch directory first and renamed into place so
-// a concurrent reader never sees a half-written file.
+// a reader never sees a half-written file. If the certificate cannot be
+// installed after the key was, the previous key is restored so the old pair
+// keeps working. Callers must hold the local-client renewal lock.
 func reissueLocalClientCert(mat *PKIMaterial) error {
 	caCert, caKey, err := pki.LoadCA(mat.CACertPath, mat.CAKeyPath)
 	if err != nil {
@@ -1031,11 +1070,26 @@ func reissueLocalClientCert(mat *PKIMaterial) error {
 	if err != nil {
 		return fmt.Errorf("reissue local-client cert: %w", err)
 	}
+
+	// Keep the old key so a failed certificate install can be undone.
+	oldKey, oldKeyErr := os.ReadFile(mat.LocalClientKey)
+
 	if err := os.Rename(newKey, mat.LocalClientKey); err != nil {
 		return fmt.Errorf("reissue local-client cert: install key: %w", err)
 	}
 	if err := os.Rename(newCert, mat.LocalClientCert); err != nil {
-		return fmt.Errorf("reissue local-client cert: install cert: %w", err)
+		installErr := fmt.Errorf("reissue local-client cert: install cert: %w", err)
+		if oldKeyErr != nil {
+			return installErr
+		}
+		restore := filepath.Join(tmpDir, "restore.key")
+		if werr := os.WriteFile(restore, oldKey, 0o600); werr != nil {
+			return errors.Join(installErr, fmt.Errorf("restore previous key: %w", werr))
+		}
+		if rerr := os.Rename(restore, mat.LocalClientKey); rerr != nil {
+			return errors.Join(installErr, fmt.Errorf("restore previous key: %w", rerr))
+		}
+		return installErr
 	}
 	return nil
 }

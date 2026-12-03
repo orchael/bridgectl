@@ -1,9 +1,12 @@
 package localserver
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,4 +256,76 @@ func TestStartExplicitTLSWithoutStepCARenewsOnlyLocalClient(t *testing.T) {
 	cert, err := pki.LoadCert(srv.pkiMat.LocalClientCert)
 	require.NoError(t, err)
 	assert.NotEqual(t, expired.SerialNumber, cert.SerialNumber, "local-client cert should be reissued")
+}
+
+// TestEnsureLocalClientCertFreshReplacesMismatchedPair: a cert that is in date
+// but does not match its key cannot be used for mTLS, so it must be reissued.
+func TestEnsureLocalClientCertFreshReplacesMismatchedPair(t *testing.T) {
+	mat, _ := localClientFixture(t)
+	installLocalClient(t, mat, 90*24*time.Hour)
+	otherKey := filepath.Join(t.TempDir(), "other.key")
+	caCert, caKey, err := pki.LoadCA(mat.CACertPath, mat.CAKeyPath)
+	require.NoError(t, err)
+	_, otherKeyPath, err := pki.IssueCert(caCert, caKey, pki.CertTypeClient, "local-client", nil, filepath.Dir(otherKey), 0)
+	require.NoError(t, err)
+	otherKeyData, err := os.ReadFile(otherKeyPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(mat.LocalClientKey, otherKeyData, 0o600))
+
+	renewed, err := EnsureLocalClientCertFresh(mat, testLogger())
+	require.NoError(t, err)
+	assert.True(t, renewed, "mismatched pair should be reissued")
+	_, err = tls.LoadX509KeyPair(mat.LocalClientCert, mat.LocalClientKey)
+	require.NoError(t, err)
+}
+
+// TestEnsureLocalClientCertFreshConcurrent: renewers that race (the server's
+// loop and `identity renew`) must leave one matching pair, issued once.
+func TestEnsureLocalClientCertFreshConcurrent(t *testing.T) {
+	mat, _ := localClientFixture(t)
+	installLocalClient(t, mat, time.Nanosecond)
+
+	const workers = 8
+	var wg sync.WaitGroup
+	var renewedCount atomic.Int32
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m := *mat // each renewer has its own material, as separate processes do
+			renewed, err := EnsureLocalClientCertFresh(&m, testLogger())
+			if renewed {
+				renewedCount.Add(1)
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, int32(1), renewedCount.Load(), "the lock should let exactly one renewer reissue")
+	_, err := tls.LoadX509KeyPair(mat.LocalClientCert, mat.LocalClientKey)
+	require.NoError(t, err, "cert and key must still match")
+}
+
+// TestReissueLocalClientCertRestoresKeyWhenCertInstallFails: if the new key is
+// installed but the cert is not, the previous key must be put back.
+func TestReissueLocalClientCertRestoresKeyWhenCertInstallFails(t *testing.T) {
+	mat, _ := localClientFixture(t)
+	installLocalClient(t, mat, 90*24*time.Hour)
+	oldKey, err := os.ReadFile(mat.LocalClientKey)
+	require.NoError(t, err)
+
+	// A non-empty directory at the cert path makes the cert rename fail.
+	require.NoError(t, os.Remove(mat.LocalClientCert))
+	require.NoError(t, os.MkdirAll(filepath.Join(mat.LocalClientCert, "block"), 0o700))
+
+	err = reissueLocalClientCert(mat)
+	require.ErrorContains(t, err, "install cert")
+	gotKey, err := os.ReadFile(mat.LocalClientKey)
+	require.NoError(t, err)
+	assert.Equal(t, oldKey, gotKey, "previous key should be restored")
 }
