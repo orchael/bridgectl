@@ -592,6 +592,7 @@ immediate renewal (e.g. when the cert has already expired).`,
 				}
 			}
 			var certValidity time.Duration
+			explicitTLS := false
 			mat := localserver.LoadPKIMaterial(stateDir)
 			if configPath != "" {
 				fileCfg, err := config.Load(configPath)
@@ -602,6 +603,7 @@ immediate renewal (e.g. when the cert has already expired).`,
 						return fmt.Errorf("config %q must set both tls.cert and tls.key or neither", configPath)
 					}
 					if fileCfg.TLS.Cert != "" {
+						explicitTLS = true
 						mat.ServerCertPath = fileCfg.TLS.Cert
 						mat.ServerKeyPath = fileCfg.TLS.Key
 					}
@@ -656,6 +658,13 @@ immediate renewal (e.g. when the cert has already expired).`,
 					Provisioner:             stepCAProvisioner,
 					ProvisionerPasswordFile: stepCAProvisionerPasswordFile,
 				}
+			}
+
+			// Without Step CA settings, renewal re-issues from the local CA.
+			// Never do that to an externally issued certificate: remote
+			// clients trust the external issuer, not the local CA.
+			if stepCA == nil && (explicitTLS || readPKIModeForIdentity(localserver.CertsDir(stateDir)) == "filesystem") {
+				return fmt.Errorf("the server certificate is managed outside bridgectl; renew it with its issuer, or configure step_ca to let bridgectl renew it")
 			}
 
 			if err := localserver.RenewServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity); err != nil {

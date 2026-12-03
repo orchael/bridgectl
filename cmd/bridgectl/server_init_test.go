@@ -277,3 +277,65 @@ func writeFile(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+// TestServerRenewCertRefusesExternalCertWithoutStepCA guards against
+// re-issuing an externally issued server cert from the local CA, which would
+// break remote clients that trust the external issuer.
+func TestServerRenewCertRefusesExternalCertWithoutStepCA(t *testing.T) {
+	tests := []struct {
+		name   string
+		config func(certPath, keyPath string) string
+		mode   string // .pki-mode contents; "" leaves the auto-PKI value
+	}{
+		{
+			name: "tls cert in config",
+			config: func(certPath, keyPath string) string {
+				return "tls:\n  cert: " + certPath + "\n  key: " + keyPath + "\n"
+			},
+		},
+		{
+			name:   "filesystem pki mode",
+			config: func(string, string) string { return "server:\n  san: [localhost]\n" },
+			mode:   "tls",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+			mat, err := localserver.EnsurePKI(stateDir, []string{"server", "127.0.0.1"}, slog.Default(), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.mode != "" {
+				if err := os.WriteFile(filepath.Join(stateDir, "certs", ".pki-mode"), []byte(tt.mode), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadFile(mat.ServerCertPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			configPath := filepath.Join(t.TempDir(), "bridge.yaml")
+			if err := os.WriteFile(configPath, []byte(tt.config(mat.ServerCertPath, mat.ServerKeyPath)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := newServerRenewCertCmd()
+			cmd.SetArgs([]string{"--config", configPath})
+			cmd.SetOut(nil)
+			cmd.SetErr(nil)
+			err = cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "managed outside bridgectl") {
+				t.Fatalf("Execute() error = %v, want refusal", err)
+			}
+			after, err := os.ReadFile(mat.ServerCertPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(before) != string(after) {
+				t.Fatal("externally managed server cert was overwritten")
+			}
+		})
+	}
+}

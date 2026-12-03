@@ -70,7 +70,10 @@ bridgectl identity show
 bridgectl identity renew
 ```
 
-`bridgectl identity renew` re-issues the server certificate only for auto-generated PKI. For Step CA or externally managed certificates it leaves the server certificate alone; use `bridgectl server renew-cert`, which reads the Step CA settings from `bridge.yaml`.
+`bridgectl identity renew` re-issues the server certificate only for auto-generated PKI. Other server certificates are left alone:
+
+- **Step CA:** run `bridgectl server renew-cert`, which reads the Step CA settings from `bridge.yaml`.
+- **Externally issued (`tls.cert`/`tls.key`):** renew with your issuer and replace the files. `bridgectl server renew-cert` refuses to re-issue these from the local CA unless `step_ca` is configured, because remote clients trust your issuer, not the local CA.
 
 ## Local-client certificate
 

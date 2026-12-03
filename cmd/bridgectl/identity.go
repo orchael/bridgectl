@@ -91,9 +91,9 @@ func newIdentityRenewCmd() *cobra.Command {
 		Long: `Request immediate renewal of the local certificates.
 
 For auto-generated PKI, the server certificate is re-issued from the local
-CA. For Step CA or externally managed certificates, the server certificate
-is left alone: use 'bridgectl server renew-cert', which uses the configured
-Step CA settings.
+CA. Other server certificates are left alone: for Step CA use
+'bridgectl server renew-cert', which uses the configured Step CA settings;
+externally issued certificates must be renewed with their issuer.
 
 In every mode, the local-client certificate used by same-machine bridgectl
 commands is re-issued from the local CA when it is expired or close to
@@ -111,9 +111,13 @@ expiry.`,
 				fmt.Fprintf(os.Stderr, "Local-client certificate renewed.\n")
 			}
 
-			mode := readPKIModeForIdentity(localserver.CertsDir(stateDir))
-			if mode != "auto" {
-				fmt.Fprintf(os.Stderr, "Server certificate is managed by the %s provider; run 'bridgectl server renew-cert' to renew it.\n", mode)
+			switch mode := readPKIModeForIdentity(localserver.CertsDir(stateDir)); mode {
+			case "auto":
+			case "stepca":
+				fmt.Fprintf(os.Stderr, "Server certificate is issued by Step CA; run 'bridgectl server renew-cert' to renew it.\n")
+				return nil
+			default:
+				fmt.Fprintf(os.Stderr, "Server certificate is managed outside bridgectl (%s provider); renew it with its issuer.\n", mode)
 				return nil
 			}
 
