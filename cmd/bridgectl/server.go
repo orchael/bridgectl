@@ -630,6 +630,22 @@ immediate renewal (e.g. when the cert has already expired).`,
 					if stepCAProvisionerPasswordFile == "" && fileCfg.StepCA.ProvisionerPasswordFile != "" {
 						stepCAProvisionerPasswordFile = fileCfg.StepCA.ProvisionerPasswordFile
 					}
+					// The v1.1 security block (security.certificates.stepca)
+					// is the documented form; flags still take precedence.
+					if sc := localserver.StepCAConfigFromProvider(fileCfg.Security); sc != nil {
+						if stepCAURL == "" {
+							stepCAURL = sc.URL
+						}
+						if stepCARootPath == "" {
+							stepCARootPath = sc.RootPath
+						}
+						if stepCAProvisioner == "" {
+							stepCAProvisioner = sc.Provisioner
+						}
+						if stepCAProvisionerPasswordFile == "" {
+							stepCAProvisionerPasswordFile = sc.ProvisionerPasswordFile
+						}
+					}
 					if fileCfg.Server.Listen != "" {
 						serverSANs = localserver.BuildServerSANs(fileCfg.Server.Listen, serverSANs)
 					}
