@@ -88,12 +88,38 @@ func newIdentityRenewCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "renew",
 		Short: "Trigger immediate certificate renewal",
-		Long: `Request immediate renewal of the local certificate through the
-configured certificate provider. For the auto provider, this re-issues
-from the local CA. For Step CA, this triggers mTLS-based renewal.`,
+		Long: `Request immediate renewal of the local certificates.
+
+For auto-generated PKI, the server certificate is re-issued from the local
+CA. Other server certificates are left alone: for Step CA use
+'bridgectl server renew-cert', which uses the configured Step CA settings;
+externally issued certificates must be renewed with their issuer.
+
+In every mode, the local-client certificate used by same-machine bridgectl
+commands is re-issued from the local CA when it is expired or close to
+expiry.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stateDir := localserver.StateDir()
 			mat := localserver.LoadPKIMaterial(stateDir)
+			logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+			renewed, err := localserver.EnsureLocalClientCertFresh(mat, logger)
+			if err != nil {
+				return fmt.Errorf("local-client renewal failed: %w", err)
+			}
+			if renewed {
+				fmt.Fprintf(os.Stderr, "Local-client certificate renewed.\n")
+			}
+
+			switch mode := readPKIModeForIdentity(localserver.CertsDir(stateDir)); mode {
+			case "auto":
+			case "stepca":
+				fmt.Fprintf(os.Stderr, "Server certificate is issued by Step CA; run 'bridgectl server renew-cert' to renew it.\n")
+				return nil
+			default:
+				fmt.Fprintf(os.Stderr, "Server certificate is managed outside bridgectl (%s provider); renew it with its issuer.\n", mode)
+				return nil
+			}
 
 			// Check server cert exists.
 			if _, err := os.Stat(mat.ServerCertPath); err != nil {
@@ -110,8 +136,6 @@ from the local CA. For Step CA, this triggers mTLS-based renewal.`,
 			for _, ip := range existingCert.IPAddresses {
 				sans = append(sans, ip.String())
 			}
-
-			logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 			fmt.Fprintf(os.Stderr, "Renewing server certificate...\n")
 			if err := localserver.RenewServerCertMaterial(mat, sans, logger, nil, 0); err != nil {

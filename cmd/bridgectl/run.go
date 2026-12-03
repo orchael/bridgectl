@@ -339,6 +339,9 @@ func secureServerDiscoveryError() error {
 	if addr == "" {
 		return nil
 	}
+	if expired, notAfter := localserver.LocalClientCertExpired(stateDir); expired {
+		return fmt.Errorf("secure bridgectl server is recorded at %s, but the health probe failed: the local-client certificate under %s/certs expired on %s; restart the server (bridgectl server start --listen ...) to reissue it", addr, stateDir, notAfter.Format(time.RFC3339))
+	}
 	return fmt.Errorf("secure bridgectl server is recorded at %s, but the health probe failed; check the user service and credentials under %s/certs", addr, stateDir)
 }
 

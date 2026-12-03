@@ -70,6 +70,23 @@ bridgectl identity show
 bridgectl identity renew
 ```
 
+`bridgectl identity renew` re-issues the server certificate only for auto-generated PKI. Other server certificates are left alone:
+
+- **Step CA:** run `bridgectl server renew-cert`, which reads the Step CA settings from `bridge.yaml`.
+- **Externally issued (`tls.cert`/`tls.key`):** renew with your issuer and replace the files. `bridgectl server renew-cert` refuses to re-issue these from the local CA unless `step_ca` is configured, because remote clients trust your issuer, not the local CA.
+
+## Local-client certificate
+
+Same-machine bridgectl commands, including the health probe that `bridgectl .` runs, connect to a secure server using `certs/local-client.crt`. It is signed by the local CA (`certs/ca.crt`) and is valid for 90 days in every PKI mode, including Step CA.
+
+bridgectl re-issues it from the local CA when less than 1/3 of its lifetime remains:
+
+- at server startup
+- from the running server's hourly renewal check
+- on `bridgectl identity renew`
+
+If the secure server was stopped for longer than the certificate's lifetime, local commands fail with `the local-client certificate ... expired on ...`. Restart the server (`bridgectl server start --listen ...`) to re-issue it.
+
 ## Failure handling
 
 - Renewal failures are logged but do not crash the server

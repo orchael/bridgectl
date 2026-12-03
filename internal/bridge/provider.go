@@ -71,11 +71,16 @@ func wrapperRepoRoot(workDir string) (string, bool) {
 	}
 }
 
+// untrustedWrapperPath reports whether path, which callers have already
+// resolved with filepath.EvalSymlinks, lies inside the session's repository
+// (or working directory). workDir and home are resolved too, so a symlinked
+// spelling of the repository (e.g. /tmp vs /private/tmp on macOS) cannot hide
+// a repository-provided wrapper.
 func untrustedWrapperPath(path, workDir string) bool {
 	if workDir == "" {
 		return false
 	}
-	root, isRepo := wrapperRepoRoot(workDir)
+	root, isRepo := wrapperRepoRoot(canonicalSessionDirectory(workDir))
 	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return false
@@ -83,7 +88,7 @@ func untrustedWrapperPath(path, workDir string) bool {
 	if !isRepo {
 		home, err := os.UserHomeDir()
 		if err == nil {
-			userBin := filepath.Join(home, ".local", "bin")
+			userBin := canonicalSessionDirectory(filepath.Join(home, ".local", "bin"))
 			binRel, err := filepath.Rel(userBin, path)
 			if err == nil && binRel != ".." && !strings.HasPrefix(binRel, ".."+string(os.PathSeparator)) {
 				return false

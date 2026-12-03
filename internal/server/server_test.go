@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -443,8 +444,14 @@ func TestStopWriteResizeRPCs(t *testing.T) {
 	if resp.GetSessionId() != sid {
 		t.Errorf("GetSession id=%q want %q", resp.GetSessionId(), sid)
 	}
-	if resp.GetRepoPath() != repoPath {
-		t.Errorf("GetSession repo_path=%q want %q", resp.GetRepoPath(), repoPath)
+	// The supervisor stores the canonical (symlink-resolved) repo path; temp
+	// dirs sit behind /tmp or /var symlinks on macOS.
+	wantRepoPath, err := filepath.EvalSymlinks(repoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetRepoPath() != wantRepoPath {
+		t.Errorf("GetSession repo_path=%q want %q", resp.GetRepoPath(), wantRepoPath)
 	}
 
 	// StopSession happy path.

@@ -1,10 +1,13 @@
 package localserver
 
 import (
+	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -430,6 +433,12 @@ func EnsurePKI(stateDir string, serverSANs []string, logger *slog.Logger, stepCA
 						return nil, err
 					}
 					_ = writePKISANs(certsDir, serverSANs) // best-effort; worst case re-checks next start
+					// The local-client cert has its own lifetime; keep it
+					// fresh too so local commands keep working after restarts.
+					if _, err := EnsureLocalClientCertFresh(mat, logger); err != nil {
+						logger.Warn("could not refresh local-client certificate; local bridgectl commands may fail mTLS",
+							"cert", mat.LocalClientCert, "error", err)
+					}
 					logger.Info("PKI material already exists", "dir", certsDir)
 					return mat, nil
 				}
@@ -479,6 +488,9 @@ func EnsureLocalManagementPKI(stateDir, externalCABundle string, logger *slog.Lo
 		mat.LocalClientCert = clientCert
 		mat.LocalClientKey = clientKey
 		logger.Info("generated local-client cert", "cert", clientCert)
+	} else if _, err := EnsureLocalClientCertFresh(mat, logger); err != nil {
+		logger.Warn("could not refresh local-client certificate; local bridgectl commands may fail mTLS",
+			"cert", mat.LocalClientCert, "error", err)
 	}
 
 	if !filesExist(mat.JWTSigningKey, mat.JWTSigningPub) {
@@ -953,6 +965,170 @@ func ensureServerCertFresh(mat *PKIMaterial, serverSANs []string, logger *slog.L
 			"remaining", remaining.Round(time.Second))
 	}
 	return RenewServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity)
+}
+
+// EnsureLocalClientCertFresh reissues the local-client certificate from the
+// local CA (mat.CACertPath/mat.CAKeyPath) when it is missing, unreadable,
+// expired, or has less than 1/3 of its lifetime remaining. Same-machine
+// bridgectl commands, including the health probe, present this certificate
+// for mTLS, so letting it lapse breaks every local command even though the
+// server itself is healthy.
+//
+// The local-client cert is always signed by the local CA, in auto-PKI,
+// Step CA and explicit-cert modes alike, so the server's trust bundle does
+// not change. It returns true when a new certificate was written.
+func EnsureLocalClientCertFresh(mat *PKIMaterial, logger *slog.Logger) (bool, error) {
+	if mat.LocalClientCert == "" || mat.LocalClientKey == "" {
+		return false, nil
+	}
+
+	// Serialize with other renewers (the server's renewal loop, another
+	// server start, `bridgectl identity renew`) so their key and cert
+	// renames cannot interleave into a mismatched pair.
+	unlock, err := lockLocalClientRenewal(filepath.Dir(mat.LocalClientCert))
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	if filesExist(mat.LocalClientCert, mat.LocalClientKey) {
+		// LoadX509KeyPair also proves the key matches the certificate, so
+		// a mismatched pair is treated as broken and replaced.
+		pair, err := tls.LoadX509KeyPair(mat.LocalClientCert, mat.LocalClientKey)
+		if err == nil {
+			cert, err := x509.ParseCertificate(pair.Certificate[0])
+			if err != nil {
+				return false, fmt.Errorf("parse local-client certificate: %w", err)
+			}
+			lifetime := cert.NotAfter.Sub(cert.NotBefore)
+			remaining := time.Until(cert.NotAfter)
+			if lifetime > 0 && remaining > lifetime/3 {
+				return false, nil
+			}
+			if remaining <= 0 {
+				logger.Warn("local-client certificate has expired, reissuing",
+					"cert", mat.LocalClientCert, "expired", cert.NotAfter.Format(time.RFC3339))
+			} else {
+				logger.Info("local-client certificate approaching expiry, reissuing",
+					"cert", mat.LocalClientCert, "expires", cert.NotAfter.Format(time.RFC3339),
+					"remaining", remaining.Round(time.Second))
+			}
+		} else {
+			logger.Warn("local-client certificate or key unusable, reissuing",
+				"cert", mat.LocalClientCert, "error", err)
+		}
+	}
+
+	if err := reissueLocalClientCert(mat); err != nil {
+		return false, err
+	}
+	logger.Info("reissued local-client certificate", "cert", mat.LocalClientCert)
+	return true, nil
+}
+
+// lockLocalClientRenewal takes an exclusive cross-process lock on
+// certsDir/.local-client.lock and returns the function that releases it.
+func lockLocalClientRenewal(certsDir string) (func(), error) {
+	if err := os.MkdirAll(certsDir, 0o700); err != nil {
+		return nil, fmt.Errorf("lock local-client renewal: %w", err)
+	}
+	f, err := os.OpenFile(filepath.Join(certsDir, ".local-client.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("lock local-client renewal: %w", err)
+	}
+	if err := lockFileExclusive(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("lock local-client renewal: %w", err)
+	}
+	return func() {
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, nil
+}
+
+// reissueLocalClientCert signs a new local-client certificate with the local
+// CA. When the existing key is usable it is kept and only the certificate
+// file is replaced, with a single rename, so concurrent readers see either
+// the old matching pair or the new one, never a mix. Without a usable key a
+// new pair is installed, key first; if the certificate then fails to
+// install, the previous key is restored. Callers must hold the local-client
+// renewal lock.
+func reissueLocalClientCert(mat *PKIMaterial) error {
+	caCert, caKey, err := pki.LoadCA(mat.CACertPath, mat.CAKeyPath)
+	if err != nil {
+		return fmt.Errorf("reissue local-client cert: load local CA: %w", err)
+	}
+	if time.Now().After(caCert.NotAfter) {
+		return fmt.Errorf("reissue local-client cert: local CA %s expired on %s", mat.CACertPath, caCert.NotAfter.Format(time.RFC3339))
+	}
+
+	certsDir := filepath.Dir(mat.LocalClientCert)
+	tmpDir, err := os.MkdirTemp(certsDir, ".local-client-")
+	if err != nil {
+		return fmt.Errorf("reissue local-client cert: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	if existingKey, err := loadECPrivateKey(mat.LocalClientKey); err == nil {
+		newCert, _, err := pki.IssueCertForKey(caCert, caKey, existingKey, pki.CertTypeClient, "local-client", nil, tmpDir, 0)
+		if err != nil {
+			return fmt.Errorf("reissue local-client cert: %w", err)
+		}
+		if err := os.Rename(newCert, mat.LocalClientCert); err != nil {
+			return fmt.Errorf("reissue local-client cert: install cert: %w", err)
+		}
+		return nil
+	}
+
+	newCert, newKey, err := pki.IssueCert(caCert, caKey, pki.CertTypeClient, "local-client", nil, tmpDir, 0)
+	if err != nil {
+		return fmt.Errorf("reissue local-client cert: %w", err)
+	}
+
+	// Keep the old key so a failed certificate install can be undone.
+	oldKey, oldKeyErr := os.ReadFile(mat.LocalClientKey)
+
+	if err := os.Rename(newKey, mat.LocalClientKey); err != nil {
+		return fmt.Errorf("reissue local-client cert: install key: %w", err)
+	}
+	if err := os.Rename(newCert, mat.LocalClientCert); err != nil {
+		installErr := fmt.Errorf("reissue local-client cert: install cert: %w", err)
+		if oldKeyErr != nil {
+			return installErr
+		}
+		restore := filepath.Join(tmpDir, "restore.key")
+		if werr := os.WriteFile(restore, oldKey, 0o600); werr != nil {
+			return errors.Join(installErr, fmt.Errorf("restore previous key: %w", werr))
+		}
+		if rerr := os.Rename(restore, mat.LocalClientKey); rerr != nil {
+			return errors.Join(installErr, fmt.Errorf("restore previous key: %w", rerr))
+		}
+		return installErr
+	}
+	return nil
+}
+
+// loadECPrivateKey reads a PEM "EC PRIVATE KEY" file, as written by pki.
+func loadECPrivateKey(path string) (*ecdsa.PrivateKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "EC PRIVATE KEY" {
+		return nil, fmt.Errorf("%s: no EC PRIVATE KEY block", path)
+	}
+	return x509.ParseECPrivateKey(block.Bytes)
+}
+
+// LocalClientCertExpired reports whether the local-client certificate exists
+// and has expired, with its expiry time. Used to explain health-probe failures.
+func LocalClientCertExpired(stateDir string) (bool, time.Time) {
+	cert, err := pki.LoadCert(LoadPKIMaterial(stateDir).LocalClientCert)
+	if err != nil {
+		return false, time.Time{}
+	}
+	return time.Now().After(cert.NotAfter), cert.NotAfter
 }
 
 func renewServerCertStepCA(mat *PKIMaterial, serverSANs []string, logger *slog.Logger, stepCA *StepCAConfig) error {

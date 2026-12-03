@@ -555,6 +555,14 @@ for interactive authentication. The 'step' CLI must be on PATH.`,
 	return cmd
 }
 
+// defaultConfigHint names the config file renew-cert read, or the default.
+func defaultConfigHint(configPath string) string {
+	if configPath != "" {
+		return configPath
+	}
+	return "bridge.yaml"
+}
+
 func newServerRenewCertCmd() *cobra.Command {
 	var (
 		configPath                    string
@@ -592,6 +600,7 @@ immediate renewal (e.g. when the cert has already expired).`,
 				}
 			}
 			var certValidity time.Duration
+			explicitTLS := false
 			mat := localserver.LoadPKIMaterial(stateDir)
 			if configPath != "" {
 				fileCfg, err := config.Load(configPath)
@@ -602,6 +611,7 @@ immediate renewal (e.g. when the cert has already expired).`,
 						return fmt.Errorf("config %q must set both tls.cert and tls.key or neither", configPath)
 					}
 					if fileCfg.TLS.Cert != "" {
+						explicitTLS = true
 						mat.ServerCertPath = fileCfg.TLS.Cert
 						mat.ServerKeyPath = fileCfg.TLS.Key
 					}
@@ -619,6 +629,22 @@ immediate renewal (e.g. when the cert has already expired).`,
 					}
 					if stepCAProvisionerPasswordFile == "" && fileCfg.StepCA.ProvisionerPasswordFile != "" {
 						stepCAProvisionerPasswordFile = fileCfg.StepCA.ProvisionerPasswordFile
+					}
+					// The v1.1 security block (security.certificates.stepca)
+					// is the documented form; flags still take precedence.
+					if sc := localserver.StepCAConfigFromProvider(fileCfg.Security); sc != nil {
+						if stepCAURL == "" {
+							stepCAURL = sc.URL
+						}
+						if stepCARootPath == "" {
+							stepCARootPath = sc.RootPath
+						}
+						if stepCAProvisioner == "" {
+							stepCAProvisioner = sc.Provisioner
+						}
+						if stepCAProvisionerPasswordFile == "" {
+							stepCAProvisionerPasswordFile = sc.ProvisionerPasswordFile
+						}
 					}
 					if fileCfg.Server.Listen != "" {
 						serverSANs = localserver.BuildServerSANs(fileCfg.Server.Listen, serverSANs)
@@ -655,6 +681,19 @@ immediate renewal (e.g. when the cert has already expired).`,
 					RootPath:                stepCARootPath,
 					Provisioner:             stepCAProvisioner,
 					ProvisionerPasswordFile: stepCAProvisionerPasswordFile,
+				}
+			}
+
+			// Without Step CA settings, renewal re-issues from the local CA.
+			// Only do that for auto-generated PKI: remote clients of a Step CA
+			// or externally issued certificate trust that issuer, not the
+			// local CA.
+			if stepCA == nil {
+				switch mode := readPKIModeForIdentity(localserver.CertsDir(stateDir)); {
+				case mode == "stepca":
+					return fmt.Errorf("the server certificate was issued by Step CA, but no Step CA settings were found; set step_ca in %s or pass --step-ca-url and --step-ca-root", defaultConfigHint(configPath))
+				case explicitTLS || mode != "auto":
+					return fmt.Errorf("the server certificate is managed outside bridgectl; renew it with its issuer, or configure step_ca to let bridgectl renew it")
 				}
 			}
 
