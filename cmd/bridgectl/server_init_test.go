@@ -277,3 +277,110 @@ func writeFile(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+// TestServerRenewCertRefusesExternalCertWithoutStepCA guards against
+// re-issuing an externally issued server cert from the local CA, which would
+// break remote clients that trust the external issuer.
+func TestServerRenewCertRefusesExternalCertWithoutStepCA(t *testing.T) {
+	tests := []struct {
+		name   string
+		config func(certPath, keyPath string) string
+		mode   string // .pki-mode contents; "" leaves the auto-PKI value
+		want   string
+	}{
+		{
+			name: "tls cert in config",
+			config: func(certPath, keyPath string) string {
+				return "tls:\n  cert: " + certPath + "\n  key: " + keyPath + "\n"
+			},
+			want: "managed outside bridgectl",
+		},
+		{
+			name:   "filesystem pki mode",
+			config: func(string, string) string { return "server:\n  san: [localhost]\n" },
+			mode:   "tls",
+			want:   "managed outside bridgectl",
+		},
+		{
+			name:   "step-ca pki mode without step_ca settings",
+			config: func(string, string) string { return "server:\n  san: [localhost]\n" },
+			mode:   "step-ca",
+			want:   "no Step CA settings",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+			mat, err := localserver.EnsurePKI(stateDir, []string{"server", "127.0.0.1"}, slog.Default(), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.mode != "" {
+				if err := os.WriteFile(filepath.Join(stateDir, "certs", ".pki-mode"), []byte(tt.mode), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadFile(mat.ServerCertPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			configPath := filepath.Join(t.TempDir(), "bridge.yaml")
+			if err := os.WriteFile(configPath, []byte(tt.config(mat.ServerCertPath, mat.ServerKeyPath)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := newServerRenewCertCmd()
+			cmd.SetArgs([]string{"--config", configPath})
+			cmd.SetOut(nil)
+			cmd.SetErr(nil)
+			err = cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Execute() error = %v, want refusal", err)
+			}
+			after, err := os.ReadFile(mat.ServerCertPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(before) != string(after) {
+				t.Fatal("externally managed server cert was overwritten")
+			}
+		})
+	}
+}
+
+// TestServerRenewCertUsesSecurityStepCAConfig: the documented v1.1 form,
+// security.certificates.stepca, must reach the Step CA renewer instead of
+// being refused as "no Step CA settings".
+func TestServerRenewCertUsesSecurityStepCAConfig(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	if _, err := localserver.EnsurePKI(stateDir, []string{"server", "127.0.0.1"}, slog.Default(), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "certs", ".pki-mode"), []byte("step-ca"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var gotURL string
+	restore := localserver.SetCertRenewerFunc(func(cfg *localserver.StepCAConfig, _, _ string, _ *slog.Logger) error {
+		gotURL = cfg.URL
+		return nil
+	})
+	t.Cleanup(restore)
+
+	configPath := filepath.Join(t.TempDir(), "bridge.yaml")
+	config := "security:\n  transport:\n    mode: mtls\n  certificates:\n    provider: stepca\n    stepca:\n      url: https://ca.example.internal\n      root: /etc/bridgectl/root.crt\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newServerRenewCertCmd()
+	cmd.SetArgs([]string{"--config", configPath})
+	cmd.SetOut(nil)
+	cmd.SetErr(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if gotURL != "https://ca.example.internal" {
+		t.Fatalf("Step CA renewer called with URL %q", gotURL)
+	}
+}

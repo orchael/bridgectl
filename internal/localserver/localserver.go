@@ -159,6 +159,7 @@ type Server struct {
 	stepCA                   *StepCAConfig                    // nil for auto-PKI mode (legacy)
 	certProvider             certprovider.CertificateProvider // v1.1 provider (may be nil during transition)
 	pkiMat                   *PKIMaterial                     // paths to cert/key files
+	manageServerCert         bool                             // false for explicit certs bridgectl cannot renew
 	certValidity             time.Duration                    // server cert validity for auto-PKI renewal
 	certRenewalCheckInterval time.Duration                    // how often to check cert expiry
 }
@@ -985,10 +986,12 @@ func Start(cfg Config) (*Server, error) {
 		}
 	}
 
-	// Start background certificate renewal for managed PKI. Explicit certs are
-	// normally externally managed, but when Step CA settings are also present
-	// we can safely renew the configured cert/key paths in-place.
-	if IsSecureMode(mode) && (!explicitCerts || renewExplicitCerts) {
+	// Start background certificate renewal in every secure mode: the
+	// local-client cert always comes from the local CA and must stay fresh.
+	// Explicit server certs are normally externally managed, so the loop
+	// renews them only when Step CA settings are also present.
+	if IsSecureMode(mode) && pkiMat != nil {
+		s.manageServerCert = !explicitCerts || renewExplicitCerts
 		s.serverSANs = serverSANs
 		s.stepCA = stepCAConfig
 		s.pkiMat = pkiMat
@@ -1388,8 +1391,9 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 // defaultCertRenewalCheckInterval is how often the renewal loop checks cert expiry.
 const defaultCertRenewalCheckInterval = 1 * time.Hour
 
-// certRenewalLoop periodically checks the server certificate's expiry and
-// renews it when less than 1/3 of the certificate's total lifetime remains.
+// certRenewalLoop periodically checks the server and local-client
+// certificates' expiry and renews each when less than 1/3 of its total
+// lifetime remains.
 // Renewed certs are written to the same file paths; the CertReloader in the
 // TLS config picks them up on the next handshake. Existing gRPC connections
 // are unaffected — only new TLS handshakes use the renewed cert.
@@ -1415,6 +1419,22 @@ func (s *Server) certRenewalLoop(ctx context.Context) {
 }
 
 func (s *Server) checkAndRenew() {
+	s.renewServerCertIfNeeded()
+	s.renewLocalClientCertIfNeeded()
+}
+
+// renewLocalClientCertIfNeeded keeps the local-client cert (used by
+// same-machine bridgectl commands) fresh for long-running servers.
+func (s *Server) renewLocalClientCertIfNeeded() {
+	if _, err := EnsureLocalClientCertFresh(s.pkiMat, s.logger); err != nil {
+		s.logger.Error("cert renewal: failed to renew local-client certificate", "error", err)
+	}
+}
+
+func (s *Server) renewServerCertIfNeeded() {
+	if !s.manageServerCert {
+		return
+	}
 	notBefore, notAfter, err := ServerCertExpiry(s.pkiMat.ServerCertPath)
 	if err != nil {
 		s.logger.Warn("cert renewal: failed to read server cert", "error", err)
