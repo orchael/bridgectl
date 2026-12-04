@@ -20,7 +20,7 @@ bridgectl supports three explicit transport security modes:
 
 ### Local mode
 
-Default for `bridgectl run`. The server listens on a Unix domain socket with no authentication. Suitable for single-developer use on a local machine.
+Default for local `bridgectl session start`. The server listens on a Unix domain socket with no authentication. Suitable for single-developer use on a local machine.
 
 ### TLS mode
 

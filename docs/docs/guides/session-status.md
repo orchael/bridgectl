@@ -13,12 +13,12 @@ After upgrading bridgectl, restart the daemon when your sessions have finished:
 ```bash
 bridgectl server stop
 bridgectl server start
-bridgectl run --provider claude ~/repos/my-project
+bridgectl session start --provider claude ~/repos/my-project
 # In another terminal:
 bridgectl session list
 ```
 
-Use `bridgectl run --provider codex ~/repos/my-project` for Codex. Authenticate
+Use `bridgectl session start --provider codex ~/repos/my-project` for Codex. Authenticate
 with the provider's native login first. Existing sessions must be restarted to
 gain the new observer; attaching to an old terminal does not install it.
 

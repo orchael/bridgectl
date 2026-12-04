@@ -10,7 +10,10 @@ A standalone gRPC daemon and SDK that manages AI agent subprocess lifecycles and
 
 Supported providers: **Claude**, **Codex**, **OpenCode**, **Gemini**
 
-To start an agent, run `bridgectl "$PWD"` or just `bridgectl`. Optional
+To start an agent, run `bridgectl "$PWD"` or just `bridgectl`. If a session
+already runs in that directory, bridgectl shows its status and asks whether
+to use it or start another. `bridgectl session start` always creates a new
+session. Optional
 `~/.config/bridgectl/projects.yaml` settings choose global and per-directory
 defaults; a repository's `.bridgectl.yaml` can override them. No repository
 file is required. See [agent launch configuration](docs/docs/reference/configuration.md#agent-launch-configuration)

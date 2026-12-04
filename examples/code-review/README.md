@@ -1,6 +1,6 @@
 # Local AI code review
 
-This example lets a developer or another AI agent request a review of the branch currently checked out in a local repository. It starts a disposable bridgectl container, mounts the repository at `/repos/workspace`, injects only the selected provider credential, and sends a review-only prompt through the standalone `bridgectl run --no-tty` mode. This mode supports disposable review jobs without Bridge enrollment.
+This example lets a developer or another AI agent request a review of the branch currently checked out in a local repository. It starts a disposable bridgectl container, mounts the repository at `/repos/workspace`, injects only the selected provider credential, and sends a review-only prompt through `bridgectl session start --no-tty`. This supports disposable review jobs without Bridge enrollment when Bridge is optional.
 
 ## Run it
 

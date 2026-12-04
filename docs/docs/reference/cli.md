@@ -94,14 +94,14 @@ outside this npm update command. Re-running the packaged
 `install-provider-runtime` script restores the versions pinned in that
 package's manifest.
 
-## Run
+## Start a session
 
-The quickest way to start working. Auto-starts a local server if needed, creates a session, and attaches your terminal:
+Auto-starts a local server if needed, creates a new session, and attaches your terminal:
 
 ```bash
-bridgectl run [directory]
-bridgectl run --provider codex ~/repos/my-project
-bridgectl run --timeout 1h .
+bridgectl session start [directory]
+bridgectl session start --provider codex ~/repos/my-project
+bridgectl session start --timeout 1h .
 ```
 
 | Flag | Short | Default | Description |
@@ -111,6 +111,12 @@ bridgectl run --timeout 1h .
 | `--no-tty` | | `false` | Run without a terminal (for scripting and tests). |
 
 The directory argument defaults to `.` if omitted. Press **Ctrl-]** to detach without stopping the session.
+
+Bare `bridgectl [directory]` checks for live sessions in that directory first.
+When it finds any, it shows their status and prompts you to select one, start
+a new session, or cancel. Selecting a controlled session offers observe or
+take over. Without a terminal, use `session start` to create a new session or
+`session attach <id>` to attach to an existing one.
 
 ## Server Commands
 

@@ -46,7 +46,7 @@ In a second terminal, from the same repository root:
 
 ```bash
 export BRIDGECTL_STATE_DIR=/tmp/bridgectl-telemetry-test
-bin/bridgectl run --provider echo .
+bin/bridgectl session start --provider echo .
 ```
 
 Type a short test message and press Enter. Wait at least 30 seconds for delivery and

@@ -36,14 +36,14 @@ func main() {
 in your terminal. The server auto-starts on first use and is shared
 across terminal windows.
 
-Running bridgectl with no subcommand is shorthand for
-'bridgectl session start' with the default provider.`,
+Running bridgectl with no subcommand checks for a live session in the selected
+directory and asks whether to use it or start a new one.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       version,
 		Args:          cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return startSession(cmd, args, bareProvider, bareProject, bareTimeout, bareNoTTY, bareRemote, bareCert, bareKey, bareJWTKey, bareServerName, false)
+			return startSession(cmd, args, bareProvider, bareProject, bareTimeout, bareNoTTY, bareRemote, bareCert, bareKey, bareJWTKey, bareServerName, false, true)
 		},
 	}
 	root.Flags().StringVarP(&bareProvider, "provider", "p", "claude", "AI provider (claude, codex, opencode, gemini, echo)")
@@ -54,7 +54,6 @@ Running bridgectl with no subcommand is shorthand for
 
 	root.AddCommand(
 		newInitCmd(),
-		newRunCmd(),
 		newSessionCmd(),
 		newServerCmd(),
 		newClientCmd(),
