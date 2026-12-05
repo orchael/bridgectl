@@ -72,6 +72,7 @@ examples/web/web
 .ballast/
 
 # Claude
+.claude/settings.local.json
 .claude/scheduled_tasks.lock
 .claude/worktrees/
 /bridgectl
