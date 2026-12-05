@@ -721,6 +721,16 @@ func Start(cfg Config) (*Server, error) {
 	// Supervisor options: persistence store when DBPath is set.
 	var supOpts []bridge.SupervisorOption
 	supOpts = append(supOpts, bridge.WithRepoSetupRunner(repoSetupRunner))
+	supOpts = append(supOpts, bridge.WithStartGate(func() error {
+		active, err := UpdateLeaseActive(stateDir)
+		if err != nil {
+			return fmt.Errorf("check update lease: %w", err)
+		}
+		if active {
+			return bridge.ErrServerUpdating
+		}
+		return nil
+	}))
 	var store bridge.SessionStore
 	if cfg.DBPath != "" {
 		var err error

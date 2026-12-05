@@ -54,8 +54,17 @@ func New(opts ...Option) (*Client, error) {
 	var dialOpts []grpc.DialOption
 
 	// Transport credentials
+	if cfg.mtls != nil && cfg.tlsOnly != nil {
+		return nil, fmt.Errorf("WithMTLS and WithTLSOnly cannot be used together")
+	}
 	if cfg.mtls != nil {
 		creds, err := buildTransportCredentials(cfg.mtls)
+		if err != nil {
+			return nil, fmt.Errorf("build tls creds: %w", err)
+		}
+		dialOpts = append(dialOpts, grpc.WithTransportCredentials(creds))
+	} else if cfg.tlsOnly != nil {
+		creds, err := buildTLSOnlyTransportCredentials(cfg.tlsOnly)
 		if err != nil {
 			return nil, fmt.Errorf("build tls creds: %w", err)
 		}

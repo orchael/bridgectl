@@ -20,7 +20,7 @@ import (
 func TestLoadUpdateConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".bridgectl.yaml")
 	cfg, err := loadUpdateConfig(path)
-	if err != nil || cfg.Bridge != productionBridgeURL || cfg.Login || cfg.Doctor {
+	if err != nil || cfg.Bridge != productionBridgeURL || cfg.Login || !cfg.Doctor {
 		t.Fatalf("default config = %+v, %v", cfg, err)
 	}
 	if err := os.WriteFile(path, []byte("version: 1\nsetup:\n  - echo ready\nupdate:\n  login: true\n  doctor: true\n  bridge: https://bridge.example\n"), 0o600); err != nil {

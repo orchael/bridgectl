@@ -269,13 +269,27 @@ func dialClient(target string, mode localserver.ServerMode, stateDir string, tim
 		opts = append(opts, bridgeclient.WithTimeout(timeout))
 	}
 
-	if mode == localserver.ModeSecure {
+	if localserver.IsMutualTLS(mode) {
 		mat := localserver.LoadPKIMaterial(stateDir)
 		opts = append(opts,
 			bridgeclient.WithMTLS(bridgeclient.MTLSConfig{
 				CABundlePath: mat.CABundlePath,
 				CertPath:     mat.LocalClientCert,
 				KeyPath:      mat.LocalClientKey,
+				ServerName:   localserver.DiscoverServerName(stateDir),
+			}),
+			bridgeclient.WithJWT(bridgeclient.JWTConfig{
+				PrivateKeyPath: mat.JWTSigningKey,
+				Issuer:         "local",
+				Audience:       "bridge",
+				TTL:            5 * time.Minute,
+			}),
+		)
+	} else if mode == localserver.ModeTLS {
+		mat := localserver.LoadPKIMaterial(stateDir)
+		opts = append(opts,
+			bridgeclient.WithTLSOnly(bridgeclient.TLSOnlyConfig{
+				CABundlePath: mat.CABundlePath,
 				ServerName:   localserver.DiscoverServerName(stateDir),
 			}),
 			bridgeclient.WithJWT(bridgeclient.JWTConfig{
