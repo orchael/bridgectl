@@ -49,11 +49,6 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if reuse {
-		if err := verifyScopedLaunchSupport(client); err != nil {
-			return err
-		}
-	}
 	client.SetProject(project)
 
 	cols, rows := currentTTYSize()
@@ -63,7 +58,7 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+	started, err := startFreshSession(ctx, client, &bridgev1.StartSessionRequest{
 		ProjectId:            project,
 		SessionId:            sessionID,
 		RepoPath:             dir,
@@ -297,11 +292,6 @@ func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout ti
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if reuse {
-		if err := verifyScopedLaunchSupport(client); err != nil {
-			return err
-		}
-	}
 	client.SetProject(project)
 
 	sessionID := uuid.NewString()
@@ -311,7 +301,7 @@ func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout ti
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+	started, err := startFreshSession(ctx, client, &bridgev1.StartSessionRequest{
 		ProjectId:            project,
 		SessionId:            sessionID,
 		RepoPath:             dir,

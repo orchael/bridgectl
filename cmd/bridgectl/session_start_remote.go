@@ -18,10 +18,14 @@ import (
 	"golang.org/x/term"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
-	"github.com/orchael/bridgectl/pkg/bridgeclient"
 )
 
-func verifyScopedLaunchSupport(client *bridgeclient.Client) error {
+type scopedSessionClient interface {
+	Health(context.Context) (*bridgev1.HealthResponse, error)
+	StartSession(context.Context, *bridgev1.StartSessionRequest) (*bridgev1.StartSessionResponse, error)
+}
+
+func verifyScopedLaunchSupport(client scopedSessionClient) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	health, err := client.Health(ctx)
@@ -32,6 +36,16 @@ func verifyScopedLaunchSupport(client *bridgeclient.Client) error {
 		return errors.New("connected daemon is too old for scoped launch; restart or upgrade bridgectl on the execution host; agent not started")
 	}
 	return nil
+}
+
+func startFreshSession(ctx context.Context, client scopedSessionClient, req *bridgev1.StartSessionRequest) (*bridgev1.StartSessionResponse, error) {
+	if req == nil || req.GetReuseExisting() {
+		return nil, errors.New("fresh launch cannot reuse an existing session; agent not started")
+	}
+	if err := verifyScopedLaunchSupport(client); err != nil {
+		return nil, err
+	}
+	return client.StartSession(ctx, req)
 }
 
 // runRemoteSession starts a new session on a remote bridge server and attaches
@@ -49,11 +63,6 @@ func runRemoteSession(dir, providerName, project, projectAlias string, timeout t
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if reuse {
-		if err := verifyScopedLaunchSupport(client); err != nil {
-			return err
-		}
-	}
 	client.SetProject(project)
 
 	ws, wsErr := pty.GetsizeFull(os.Stdin)
@@ -68,7 +77,7 @@ func runRemoteSession(dir, providerName, project, projectAlias string, timeout t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+	started, err := startFreshSession(ctx, client, &bridgev1.StartSessionRequest{
 		ProjectId:            project,
 		SessionId:            sessionID,
 		RepoPath:             dir,
@@ -219,11 +228,6 @@ func runRemoteSessionNoTTY(dir, providerName, project, projectAlias string, time
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if reuse {
-		if err := verifyScopedLaunchSupport(client); err != nil {
-			return err
-		}
-	}
 	client.SetProject(project)
 
 	sessionID := uuid.NewString()
@@ -231,7 +235,7 @@ func runRemoteSessionNoTTY(dir, providerName, project, projectAlias string, time
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+	started, err := startFreshSession(ctx, client, &bridgev1.StartSessionRequest{
 		ProjectId:            project,
 		SessionId:            sessionID,
 		RepoPath:             dir,

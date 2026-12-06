@@ -98,8 +98,9 @@ launch. A remote launch checks Bridge control on the execution host. Without
 local enrollment, an interactive local launch asks whether to log in,
 continue locally when allowed, or cancel, and points to
 `https://bridge.orchael.com` for account creation. A noninteractive launch
-never opens a browser or prompts; it reports the login command and exits
-before starting an agent when enrollment is missing.
+never opens a browser or prompts. Without enrollment, it proceeds locally
+when Bridge is optional and exits with a login instruction when Bridge is
+required.
 
 `session start` and provider shortcuts create a new session, including when
 another session already runs in the same directory. Bare `bridgectl` and
