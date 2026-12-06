@@ -15,8 +15,9 @@ func TestCommandNameReservedBuiltins(t *testing.T) {
 	root := &cobra.Command{Use: "bridgectl"}
 	root.AddCommand(newDoctorCmd())
 	root.AddCommand(newUpdateCmd())
+	root.AddCommand(newProviderCmd())
 
-	for _, name := range []string{"doctor", "update", "help", "completion"} {
+	for _, name := range []string{"doctor", "update", "provider", "help", "completion"} {
 		if !commandNameReserved(root, name) {
 			t.Errorf("commandNameReserved(%q) = false, want true", name)
 		}

@@ -17,6 +17,18 @@ See [agent launch configuration](configuration.md#agent-launch-configuration)
 for user defaults, directory settings, optional repository overrides, Bridge
 login, prelaunch scripts, and secret injection.
 
+## List providers
+
+```bash
+bridgectl provider list
+bridgectl provider list --remote my-host.example
+```
+
+This asks the running server for its registered providers and prints their
+names, one per line in alphabetical order. It includes configured providers,
+auto-detected provider CLIs, and generated permission presets. Use `--remote`
+and the usual client credential flags for a remote server.
+
 ## Updates
 
 Update an apt or Homebrew installation with its package manager:
