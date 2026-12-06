@@ -103,14 +103,15 @@ when Bridge is optional and exits with a login instruction when Bridge is
 required.
 
 `session start` and provider shortcuts create a new session, including when
-another session already runs in the same directory. Bare `bridgectl` and
+another session already runs in the same directory. Bare local `bridgectl` and
 `bridgectl [directory]` look for live sessions in the resolved project and
 directory. If any exist, an interactive menu shows each session's provider,
 runtime and interaction status, and whether it has a controller. The user
 can attach, observe, take control, start a new session, or cancel. With no
 matching session, bare invocation starts one. If stdin is not a terminal,
 bare invocation reports the existing session and asks the caller to use
-`session start` or `session attach` explicitly.
+`session start` or `session attach` explicitly. Bare `bridgectl --remote`
+creates a new session; use `session attach --remote` to select a remote session.
 
 `bridgectl server start` can load YAML from:
 

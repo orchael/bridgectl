@@ -26,13 +26,11 @@ type launchChoice struct {
 
 // chooseLiveSession is used only by bare bridgectl invocation. An explicit
 // session start always creates a fresh session.
-func chooseLiveSession(cmd *cobra.Command, launch resolvedLaunch, noTTY bool, remote, cert, key, jwtKey, serverName string) (launchChoice, error) {
-	if remote == "" {
-		if target, _ := localserver.DiscoverTarget(""); target == "" {
-			return launchChoice{}, nil
-		}
+func chooseLiveSession(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) (launchChoice, error) {
+	if target, _ := localserver.DiscoverTarget(""); target == "" {
+		return launchChoice{}, nil
 	}
-	client, err := connectClientForHost(remote, 5*time.Second, cert, key, jwtKey, serverName)
+	client, err := connectClient("", 5*time.Second)
 	if err != nil {
 		return launchChoice{}, err
 	}

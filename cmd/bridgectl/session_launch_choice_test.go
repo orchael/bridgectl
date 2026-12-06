@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
@@ -27,6 +28,28 @@ func TestMatchingLiveSessions(t *testing.T) {
 	if len(got) != 2 || got[0].GetSessionId() != "new" || got[1].GetSessionId() != "old" {
 		t.Fatalf("matching sessions = %v, want new then old", got)
 	}
+}
+
+func TestAttachExistingSessionChecksBridgePolicy(t *testing.T) {
+	t.Run("required enrollment missing", func(t *testing.T) {
+		t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
+		err := attachExistingSession(&cobra.Command{}, resolvedLaunch{BridgeRequired: true}, launchChoice{sessionID: "existing"})
+		if err == nil || !strings.Contains(err.Error(), "enrollment is missing") {
+			t.Fatalf("existing session bypassed required Bridge enrollment: %v", err)
+		}
+	})
+
+	t.Run("enrolled origin differs", func(t *testing.T) {
+		t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
+		metadataPath, _ := bridgeStatePaths()
+		if err := atomicJSON(metadataPath, bridgeEnrollment{BridgeURL: "https://one.example"}); err != nil {
+			t.Fatal(err)
+		}
+		err := attachExistingSession(&cobra.Command{}, resolvedLaunch{BridgeURL: "https://two.example"}, launchChoice{sessionID: "existing"})
+		if err == nil || !strings.Contains(err.Error(), "enrolled with") {
+			t.Fatalf("existing session bypassed Bridge origin: %v", err)
+		}
+	})
 }
 
 func TestPromptLiveSession(t *testing.T) {

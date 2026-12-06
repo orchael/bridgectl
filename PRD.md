@@ -10,8 +10,8 @@ Prelaunch scripts run on the agent execution host, with repository scripts
 allowed to override user scripts. Missing Bridge enrollment is presented as
 an interactive login or standalone choice when standalone use is allowed;
 noninteractive startup never prompts. A configured required Bridge connection
-fails closed. Explicit `session start` creates a new session. Bare `bridgectl`
-checks for live sessions in the selected directory and asks the user whether
+fails closed. Explicit `session start` creates a new session. Bare local
+`bridgectl` checks for live sessions in the selected directory and asks the user whether
 to attach, observe, take control, start a new session, or cancel. The user's
 launch configuration can assign a stable Bridge
 machine name so login does not depend on the OS hostname. Secret values from an external secret source are injected

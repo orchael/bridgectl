@@ -112,11 +112,13 @@ bridgectl session start --timeout 1h .
 
 The directory argument defaults to `.` if omitted. Press **Ctrl-]** to detach without stopping the session.
 
-Bare `bridgectl [directory]` checks for live sessions in that directory first.
+Bare local `bridgectl [directory]` checks for live sessions in that directory first.
 When it finds any, it shows their status and prompts you to select one, start
 a new session, or cancel. Selecting a controlled session offers observe or
 take over. Without a terminal, use `session start` to create a new session or
-`session attach <id>` to attach to an existing one.
+`session attach <id>` to attach to an existing one. Bare launches with
+`--remote` create a new session; use `session attach --remote <host> <id>`
+to choose a remote session.
 
 ## Server Commands
 

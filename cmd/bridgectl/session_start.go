@@ -110,13 +110,13 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 		return fmt.Errorf("launch configuration failed: %w; agent not started", err)
 	}
 	absDir, providerName, project := launch.Directory, launch.Provider, launch.Project
-	if chooseExisting {
-		choice, err := chooseLiveSession(cmd, launch, noTTY, remote, cert, key, jwtKey, serverName)
+	if chooseExisting && remote == "" {
+		choice, err := chooseLiveSession(cmd, launch, noTTY)
 		if err != nil {
 			return err
 		}
 		if choice.sessionID != "" {
-			return attachSession(choice.sessionID, choice.role, choice.takeOver, remote, cert, key, jwtKey, serverName)
+			return attachExistingSession(cmd, launch, choice)
 		}
 	}
 	if remote != "" {
@@ -136,6 +136,13 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 		return runSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, false, launch.BridgeRequired, launch.BridgeURL)
 	}
 	return runSession(absDir, providerName, project, launch.ProjectAlias, timeout, false, launch.BridgeRequired, launch.BridgeURL)
+}
+
+func attachExistingSession(cmd *cobra.Command, launch resolvedLaunch, choice launchChoice) error {
+	if err := preflightBridge(cmd, launch, false); err != nil {
+		return err
+	}
+	return attachSession(choice.sessionID, choice.role, choice.takeOver, "", "", "", "", "")
 }
 
 func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) error {
