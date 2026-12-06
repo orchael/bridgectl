@@ -32,6 +32,9 @@ func newProviderListCmd() *cobra.Command {
 			client, err := connectClientForHost(remote, 5*time.Second, cert, key, jwtKey, serverName)
 			if err != nil {
 				if remote == "" && errors.Is(err, errNoServerRunning) {
+					if localserver.IsServerListening(localserver.StateDir()) {
+						return fmt.Errorf("connect to bridgectl server: local server is listening but failed its health check")
+					}
 					return printOfflineProviders(cmd)
 				}
 				return fmt.Errorf("connect to bridgectl server: %w", err)

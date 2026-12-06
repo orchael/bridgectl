@@ -1613,6 +1613,39 @@ func DiscoverTarget(stateDir string) (target string, mode ServerMode) {
 	return target, mode
 }
 
+// IsServerListening checks whether a recorded local endpoint accepts a
+// connection, without requiring gRPC health or valid client credentials.
+func IsServerListening(stateDir string) bool {
+	if stateDir == "" {
+		stateDir = StateDir()
+	}
+	mode := DiscoverMode(stateDir)
+	if !IsSecureMode(mode) {
+		if conn, err := net.DialTimeout("unix", filepath.Join(stateDir, "server.sock"), 500*time.Millisecond); err == nil {
+			_ = conn.Close()
+			return true
+		}
+	}
+	addrData, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
+	if err != nil {
+		return false
+	}
+	addr := strings.TrimSpace(string(addrData))
+	if addr == "" {
+		return false
+	}
+	network := "tcp"
+	if strings.HasPrefix(addr, "/") {
+		network = "unix"
+	}
+	conn, err := net.DialTimeout(network, addr, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 func discoverTarget(stateDir string) string {
 	// Check the mode file first to avoid a stale unix socket from a
 	// previous crashed local-mode server masking a running secure server.
