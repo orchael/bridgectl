@@ -39,7 +39,7 @@ bridgectl login https://bridge.orchael.com
 systemctl --user restart bridgectl
 bridgectl whoami
 bridgectl doctor
-bridgectl run --provider codex /workspace/bridge
+bridgectl session start --provider codex /workspace/bridge
 ```
 
 Use the actual checkout path in the last command. Complete Google sign-in and

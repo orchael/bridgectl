@@ -98,15 +98,20 @@ launch. A remote launch checks Bridge control on the execution host. Without
 local enrollment, an interactive local launch asks whether to log in,
 continue locally when allowed, or cancel, and points to
 `https://bridge.orchael.com` for account creation. A noninteractive launch
-never opens a browser or prompts; it reports the login command and exits
-before starting an agent when enrollment is missing.
+never opens a browser or prompts. Without enrollment, it proceeds locally
+when Bridge is optional and exits with a login instruction when Bridge is
+required.
 
-For bare `bridgectl`, `bridgectl [directory]`, provider shortcuts, and
-`session start`, an existing live session with the same project, provider,
-and directory on that daemon is reused. Concurrent matching starts are
-serialized. If setup or secret configuration changed since that session
-started, the launch fails and asks you to stop the old session first. The
-deprecated `bridgectl run` command continues to create a new session.
+`session start` and provider shortcuts create a new session, including when
+another session already runs in the same directory. Bare local `bridgectl` and
+`bridgectl [directory]` look for live sessions in the resolved project and
+directory. If any exist, an interactive menu shows each session's provider,
+runtime and interaction status, and whether it has a controller. The user
+can attach, observe, take control, start a new session, or cancel. With no
+matching session, bare invocation starts one. If stdin is not a terminal,
+bare invocation reports the existing session and asks the caller to use
+`session start` or `session attach` explicitly. Bare `bridgectl --remote`
+creates a new session; use `session attach --remote` to select a remote session.
 
 `bridgectl server start` can load YAML from:
 

@@ -10,9 +10,10 @@ Prelaunch scripts run on the agent execution host, with repository scripts
 allowed to override user scripts. Missing Bridge enrollment is presented as
 an interactive login or standalone choice when standalone use is allowed;
 noninteractive startup never prompts. A configured required Bridge connection
-fails closed. Matching live sessions are reused without rerunning setup, and
-changed setup configuration is reported rather than silently applying to an
-existing process. The user's launch configuration can assign a stable Bridge
+fails closed. Explicit `session start` creates a new session. Bare local
+`bridgectl` checks for live sessions in the selected directory and asks the user whether
+to attach, observe, take control, start a new session, or cancel. The user's
+launch configuration can assign a stable Bridge
 machine name so login does not depend on the OS hostname. Secret values from an external secret source are injected
 into the agent child process, not into persistent daemon configuration or
 session metadata.
@@ -202,7 +203,7 @@ Terminal gap acceptance criteria (#306):
 
 Local attach redraw acceptance criteria (#307):
 - On a terminal, `bridgectl session attach`/`watch` clear the local screen (soft reset, clear, home) after `ATTACHED`, so attaching from a shell leaves no shell characters in the redrawn app.
-- On `REPLAY_GAP`, `session attach`, `run` and remote `session start` clear the screen and then draw the server's checkpoint (or live output when none exists); a gap shows a clean, possibly blank, screen followed by live output.
+- On `REPLAY_GAP`, `session attach` and `session start` clear the screen and then draw the server's checkpoint (or live output when none exists); a gap shows a clean, possibly blank, screen followed by live output.
 - The gap notice is printed on stderr after the terminal is restored (immediately when stdout is not a terminal), never inside the app's screen, and carries no sequence numbers (those are logged at debug level).
 
 Writer message acceptance criteria (#308):
