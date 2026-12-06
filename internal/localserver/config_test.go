@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/provider"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,4 +186,16 @@ func TestStartDetectsPermissionPresets(t *testing.T) {
 	for _, id := range []string{"codex-review", "codex-edit", "claude-review", "claude-edit"} {
 		assert.Contains(t, registeredProviders(srv), id)
 	}
+}
+
+func TestGeneratedPresetsUseConfiguredAgent(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "bridge.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("providers:\n  codex:\n    binary: /custom/claude\n    agent: claude\n    permission_preset: inherit\n"), 0o600))
+	srv, err := Start(Config{StateDir: t.TempDir(), ConfigPath: configPath, Logger: testLogger()})
+	require.NoError(t, err)
+	defer srv.Stop()
+	p, err := srv.registry.Get("codex-review")
+	require.NoError(t, err)
+	_, ok := p.(*provider.ClaudeHooksProvider)
+	assert.True(t, ok, "generated preset should use the configured Claude launcher")
 }

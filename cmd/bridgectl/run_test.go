@@ -139,3 +139,12 @@ func TestSecureServerDiscoveryError(t *testing.T) {
 		t.Fatalf("message should not be generic 5s timeout, got: %s", msg)
 	}
 }
+
+func TestCodexPresetAuthExpiry(t *testing.T) {
+	for _, id := range []string{"codex-review", "codex-edit"} {
+		var tail strings.Builder
+		if err := codexOutputAuthExpiredError(id, &tail, []byte("token_expired")); err == nil {
+			t.Errorf("%s: expected expired authentication error", id)
+		}
+	}
+}

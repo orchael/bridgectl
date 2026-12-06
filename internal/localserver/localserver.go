@@ -704,7 +704,11 @@ func Start(cfg Config) (*Server, error) {
 	for _, agent := range []string{"codex", "claude"} {
 		var sc provider.StdioConfig
 		var transport string
+		resolvedAgent := agent
 		if pc, ok := configProviderDefs[agent]; ok {
+			if pc.Agent != "" {
+				resolvedAgent = pc.Agent
+			}
 			if pc.StreamJSON || pc.Transport == "opencode_server" {
 				continue
 			}
@@ -733,7 +737,7 @@ func Start(cfg Config) (*Server, error) {
 			if _, err := registry.Get(sc.ProviderID); err == nil {
 				continue
 			}
-			if err := registry.Register(presetSessionProvider(sc, transport, agent, preset)); err != nil {
+			if err := registry.Register(presetSessionProvider(sc, transport, resolvedAgent, preset)); err != nil {
 				logger.Warn("skip preset provider", "provider", sc.ProviderID, "error", err)
 			}
 		}

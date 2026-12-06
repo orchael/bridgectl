@@ -469,7 +469,7 @@ func appendProviderOutputTail(tail *strings.Builder, payload []byte) {
 }
 
 func codexOutputAuthExpiredError(providerName string, tail *strings.Builder, payload []byte) error {
-	if providerName != "codex" {
+	if !isCodexAuthProvider(providerName) {
 		return nil
 	}
 	appendProviderOutputTail(tail, payload)
@@ -484,10 +484,14 @@ func codexAttachOutputAuthExpiredError(providerName string, tail *strings.Builde
 }
 
 func codexAuthExpiredError(providerName, text string) error {
-	if providerName != "codex" || !looksLikeCodexAuthExpired(text) {
+	if !isCodexAuthProvider(providerName) || !looksLikeCodexAuthExpired(text) {
 		return nil
 	}
 	return errors.New("codex account auth is expired; refresh this desktop's account login (auth.json), or update its secret and reload credentials, then start a new session")
+}
+
+func isCodexAuthProvider(name string) bool {
+	return name == "codex" || name == "codex-review" || name == "codex-edit"
 }
 
 func looksLikeCodexAuthExpired(text string) bool {
