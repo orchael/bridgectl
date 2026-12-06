@@ -30,6 +30,7 @@ func sessionProvider(sc provider.StdioConfig, transport string) bridge.Provider 
 // presetSessionProvider keeps the configured ID for session matching while
 // selecting the native launcher for the configured agent.
 func presetSessionProvider(sc provider.StdioConfig, transport, agent, preset string) bridge.Provider {
+	sc.Agent = agent
 	if preset != "inherit" {
 		sc.PermissionPresetAgent = agent
 		var args []string

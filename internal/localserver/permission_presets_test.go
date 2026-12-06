@@ -92,3 +92,23 @@ func TestPresetRejectsUnprotectedMode(t *testing.T) {
 		}
 	}
 }
+
+func TestPresetUsesConfiguredAgentForUnprotectedMode(t *testing.T) {
+	t.Setenv("BRIDGE_CODEX_UNPROTECTED", "true")
+	t.Setenv("BRIDGE_CLAUDE_UNPROTECTED", "false")
+	for _, preset := range []string{"inherit", "review", "edit"} {
+		p := presetSessionProvider(provider.StdioConfig{ProviderID: "codex", Binary: "go"}, "stdio", "claude", preset)
+		cmd, err := p.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
+		if err != nil {
+			t.Fatalf("%s: %v", preset, err)
+		}
+		for _, arg := range cmd.Args {
+			if arg == "--dangerously-bypass-approvals-and-sandbox" {
+				t.Fatalf("%s: unexpected Codex bypass flag", preset)
+			}
+		}
+		if err := p.Health(context.Background()); err != nil {
+			t.Fatalf("%s: health: %v", preset, err)
+		}
+	}
+}

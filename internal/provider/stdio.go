@@ -19,6 +19,7 @@ import (
 type StdioConfig struct {
 	ProviderID            string
 	PermissionPresetAgent string // reject unprotected mode for explicit presets
+	Agent                 string // use the configured agent for unprotected-mode handling
 	Binary                string
 	DefaultArgs           []string
 	StartupTimeout        time.Duration
@@ -140,7 +141,17 @@ func (p *StdioProvider) commandArgs() ([]string, error) {
 	if err := p.validatePresetMode(); err != nil {
 		return nil, err
 	}
-	return commandArgsForProvider(p.cfg.ProviderID, p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+	if p.cfg.PermissionPresetAgent != "" {
+		return resolveCommandArgs(p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+	}
+	return commandArgsForProvider(p.unprotectedAgent(), p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+}
+
+func (p *StdioProvider) unprotectedAgent() string {
+	if p.cfg.Agent != "" {
+		return p.cfg.Agent
+	}
+	return p.cfg.ProviderID
 }
 
 func (p *StdioProvider) ValidateStartup(ctx context.Context) error {
@@ -202,7 +213,7 @@ func (p *StdioProvider) HealthWithEnv(ctx context.Context, env []string) error {
 	if err := p.validatePresetMode(); err != nil {
 		return err
 	}
-	if err := validateProviderUnprotectedEnv(p.cfg.ProviderID, env); err != nil {
+	if err := validateProviderUnprotectedEnv(p.unprotectedAgent(), env); err != nil {
 		return err
 	}
 	path, err := resolveBinaryPath(p.cfg.Binary, p.cfg.ProviderRoot)
