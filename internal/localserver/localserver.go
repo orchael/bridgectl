@@ -1791,6 +1791,46 @@ func KnownProviderIDs() []string {
 	return ids
 }
 
+// DiscoverProviderIDs reports the provider IDs a local server would register
+// from the given config and the caller's PATH, without starting a server or
+// probing provider health. An empty configPath uses auto-detection alone.
+func DiscoverProviderIDs(configPath string) ([]string, error) {
+	var configured map[string]config.ProviderConfig
+	if configPath != "" {
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return nil, fmt.Errorf("load config %q: %w", configPath, err)
+		}
+		configured = cfg.Providers
+	}
+
+	seen := make(map[string]bool)
+	for id := range configured {
+		seen[id] = true
+	}
+	for _, pd := range detectProviders() {
+		seen[pd.ID] = true
+	}
+	for _, agent := range []string{"codex", "claude"} {
+		if pc, explicit := configured[agent]; explicit {
+			if pc.StreamJSON || pc.Transport == "opencode_server" {
+				continue
+			}
+		} else if !seen[agent] {
+			continue
+		}
+		seen[agent+"-review"] = true
+		seen[agent+"-edit"] = true
+	}
+	seen["echo"] = true
+
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
 func generateInstanceID() string {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
