@@ -1,10 +1,14 @@
 package localserver
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/provider"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -140,4 +144,58 @@ sessions:
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "load config")
+}
+
+// Presets appear for configured providers even when their binaries are not on PATH,
+// and explicit variants take precedence over generated ones.
+func TestStartRegistersPermissionPresets(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "bridge.yaml")
+	yaml := `
+providers:
+  codex:
+    binary: /custom/codex
+  claude:
+    binary: /custom/claude
+  codex-review:
+    binary: /custom/review
+    transport: stdio
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(yaml), 0o600))
+	srv, err := Start(Config{StateDir: t.TempDir(), ConfigPath: configPath, Logger: testLogger()})
+	require.NoError(t, err)
+	defer srv.Stop()
+	for _, id := range []string{"codex-review", "codex-edit", "claude-review", "claude-edit"} {
+		assert.Contains(t, registeredProviders(srv), id)
+	}
+	p, err := srv.registry.Get("codex-review")
+	require.NoError(t, err)
+	cmd, err := p.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
+	require.NoError(t, err)
+	assert.Equal(t, "/custom/review", cmd.Path)
+}
+
+func TestStartDetectsPermissionPresets(t *testing.T) {
+	binDir := t.TempDir()
+	for _, name := range []string{"codex", "claude"} {
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	}
+	t.Setenv("PATH", binDir)
+	srv, err := Start(Config{StateDir: t.TempDir(), Logger: testLogger()})
+	require.NoError(t, err)
+	defer srv.Stop()
+	for _, id := range []string{"codex-review", "codex-edit", "claude-review", "claude-edit"} {
+		assert.Contains(t, registeredProviders(srv), id)
+	}
+}
+
+func TestGeneratedPresetsUseConfiguredAgent(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "bridge.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("providers:\n  codex:\n    binary: /custom/claude\n    agent: claude\n    permission_preset: inherit\n"), 0o600))
+	srv, err := Start(Config{StateDir: t.TempDir(), ConfigPath: configPath, Logger: testLogger()})
+	require.NoError(t, err)
+	defer srv.Stop()
+	p, err := srv.registry.Get("codex-review")
+	require.NoError(t, err)
+	_, ok := p.(*provider.ClaudeHooksProvider)
+	assert.True(t, ok, "generated preset should use the configured Claude launcher")
 }

@@ -17,16 +17,18 @@ import (
 
 // StdioConfig configures an interactive PTY-backed provider.
 type StdioConfig struct {
-	ProviderID     string
-	Binary         string
-	DefaultArgs    []string
-	StartupTimeout time.Duration
-	StopGrace      time.Duration
-	StartupProbe   string
-	PromptPattern  string
-	RequiredEnv    []string
-	StreamJSON     bool // if true, the provider uses stream-JSON mode (no PTY)
-	StripANSI      bool // if true, ANSI escape codes are stripped from PTY output
+	ProviderID            string
+	PermissionPresetAgent string // reject unprotected mode for explicit presets
+	Agent                 string // use the configured agent for unprotected-mode handling
+	Binary                string
+	DefaultArgs           []string
+	StartupTimeout        time.Duration
+	StopGrace             time.Duration
+	StartupProbe          string
+	PromptPattern         string
+	RequiredEnv           []string
+	StreamJSON            bool // if true, the provider uses stream-JSON mode (no PTY)
+	StripANSI             bool // if true, ANSI escape codes are stripped from PTY output
 	// ProviderRoot is an optional absolute path used as the base for resolving
 	// relative Binary and DefaultArgs paths. When empty, relative paths are
 	// resolved against the daemon working directory (legacy behaviour).
@@ -103,7 +105,7 @@ func (p *StdioProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConf
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve binary %q: %v", bridge.ErrProviderUnavailable, p.cfg.Binary, err)
 	}
-	args, err := commandArgsForProvider(p.cfg.ProviderID, p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+	args, err := p.commandArgs()
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve args for %q: %v", bridge.ErrProviderUnavailable, p.cfg.ProviderID, err)
 	}
@@ -120,6 +122,36 @@ func (p *StdioProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConf
 		cmd.Env = FilterEnv(os.Environ())
 	}
 	return cmd, nil
+}
+
+func (p *StdioProvider) validatePresetMode() error {
+	if p.cfg.PermissionPresetAgent != "" {
+		enabled, err := parseProviderUnprotectedMode(p.cfg.PermissionPresetAgent, os.LookupEnv)
+		if err != nil {
+			return err
+		}
+		if enabled {
+			return fmt.Errorf("permission preset cannot be used with %s", providerUnprotectedModes[p.cfg.PermissionPresetAgent].envVar)
+		}
+	}
+	return nil
+}
+
+func (p *StdioProvider) commandArgs() ([]string, error) {
+	if err := p.validatePresetMode(); err != nil {
+		return nil, err
+	}
+	if p.cfg.PermissionPresetAgent != "" {
+		return resolveCommandArgs(p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+	}
+	return commandArgsForProvider(p.unprotectedAgent(), p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+}
+
+func (p *StdioProvider) unprotectedAgent() string {
+	if p.cfg.Agent != "" {
+		return p.cfg.Agent
+	}
+	return p.cfg.ProviderID
 }
 
 func (p *StdioProvider) ValidateStartup(ctx context.Context) error {
@@ -178,7 +210,10 @@ func (p *StdioProvider) HealthWithEnv(ctx context.Context, env []string) error {
 	if unavailErr != nil {
 		return unavailErr
 	}
-	if err := validateProviderUnprotectedEnv(p.cfg.ProviderID, env); err != nil {
+	if err := p.validatePresetMode(); err != nil {
+		return err
+	}
+	if err := validateProviderUnprotectedEnv(p.unprotectedAgent(), env); err != nil {
 		return err
 	}
 	path, err := resolveBinaryPath(p.cfg.Binary, p.cfg.ProviderRoot)

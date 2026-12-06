@@ -155,6 +155,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 					var result threadStartedParams
 					if json.Unmarshal(env.Result, &result) == nil && result.Thread.ID != "" && !result.Thread.Ephemeral {
 						slog.Debug("codexapp owner binding", "rpc_id", string(env.ID), "thread_id", result.Thread.ID, "status", result.Thread.Status.Type)
+						logThreadPermissions(result.Thread.ID, env.Result)
 						if client.conn != conn || client.state.threadID != result.Thread.ID {
 							client.state = observerState{threadID: result.Thread.ID}
 							client.turnID = ""
@@ -282,4 +283,26 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 	go func() { _ = server.Serve(listener) }()
 	go func() { <-ctx.Done(); _ = server.Close() }()
 	return fmt.Sprintf("ws://%s", listener.Addr()), client, nil
+}
+
+// Permission metadata is optional and may vary across Codex versions. Read it
+// independently so an unfamiliar policy cannot break thread observation.
+func logThreadPermissions(threadID string, result json.RawMessage) {
+	var settings struct {
+		ApprovalPolicy json.RawMessage `json:"approvalPolicy"`
+		Sandbox        struct {
+			Type string `json:"type"`
+		} `json:"sandbox"`
+	}
+	if json.Unmarshal(result, &settings) != nil {
+		return
+	}
+	var approval string
+	if json.Unmarshal(settings.ApprovalPolicy, &approval) != nil && len(settings.ApprovalPolicy) > 0 && settings.ApprovalPolicy[0] == '{' {
+		approval = "custom"
+	}
+	if settings.Sandbox.Type != "" || approval != "" {
+		slog.Info("Codex thread permissions", "thread_id", threadID,
+			"sandbox", settings.Sandbox.Type, "approval_policy", approval)
+	}
 }

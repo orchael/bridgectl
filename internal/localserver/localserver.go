@@ -640,7 +640,11 @@ func Start(cfg Config) (*Server, error) {
 			}
 			p = provider.NewOpenCodeServerProvider(osCfg)
 		default:
-			p = sessionProvider(sc, pc.Transport)
+			if pc.PermissionPreset != "" {
+				p = presetSessionProvider(sc, pc.Transport, pc.Agent, pc.PermissionPreset)
+			} else {
+				p = sessionProvider(sc, pc.Transport)
+			}
 		}
 		if err := registry.Register(p); err != nil {
 			logger.Warn("skip config provider", "provider", id, "error", err)
@@ -671,7 +675,8 @@ func Start(cfg Config) (*Server, error) {
 	}
 
 	// Auto-detect additional providers not already registered via config.
-	for _, pd := range detectProviders() {
+	detectedProviders := detectProviders()
+	for _, pd := range detectedProviders {
 		if _, err := registry.Get(pd.ID); err == nil {
 			continue // already registered from config
 		}
@@ -692,6 +697,50 @@ func Start(cfg Config) (*Server, error) {
 			continue
 		}
 		logger.Info("registered provider", "provider", pd.ID, "binary", pd.Binary)
+	}
+
+	// Add the supported presets without changing the user's configuration.
+	// Explicitly configured variants always take precedence.
+	for _, agent := range []string{"codex", "claude"} {
+		var sc provider.StdioConfig
+		var transport string
+		resolvedAgent := agent
+		if pc, ok := configProviderDefs[agent]; ok {
+			if pc.Agent != "" {
+				resolvedAgent = pc.Agent
+			}
+			if pc.StreamJSON || pc.Transport == "opencode_server" {
+				continue
+			}
+			sc = provider.StdioConfig{Binary: pc.Binary, DefaultArgs: pc.Args,
+				StartupTimeout: config.ParseDuration(pc.StartupTimeout, 60*time.Second),
+				StopGrace:      10 * time.Second, StartupProbe: pc.StartupProbe,
+				PromptPattern: pc.PromptPattern, RequiredEnv: pc.RequiredEnv,
+				StripANSI: pc.StripANSI, ProviderRoot: providerRoot}
+			transport = pc.Transport
+		} else {
+			for _, pd := range detectedProviders {
+				if pd.ID == agent {
+					sc = provider.StdioConfig{Binary: pd.Binary, DefaultArgs: pd.Args,
+						StartupTimeout: pd.StartupTimeout, StopGrace: 10 * time.Second,
+						StartupProbe: pd.StartupProbe, PromptPattern: pd.PromptPattern,
+						RequiredEnv: pd.RequiredEnv}
+					break
+				}
+			}
+		}
+		if sc.Binary == "" {
+			continue
+		}
+		for _, preset := range []string{"review", "edit"} {
+			sc.ProviderID = agent + "-" + preset
+			if _, err := registry.Get(sc.ProviderID); err == nil {
+				continue
+			}
+			if err := registry.Register(presetSessionProvider(sc, transport, resolvedAgent, preset)); err != nil {
+				logger.Warn("skip preset provider", "provider", sc.ProviderID, "error", err)
+			}
+		}
 	}
 
 	// Always register the echo provider for testing.

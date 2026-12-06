@@ -283,3 +283,71 @@ is independently capped at 1 MiB per request and 1,000 records. The local
 `max_segment_bytes` limit remains 10 MiB by default; the repository smoke-test
 `config.yaml` now uses that same limit. See [Telemetry](../guides/telemetry.md) for
 checkpoint scope, fragment reconstruction, and retry behavior.
+
+## Agent permission presets
+
+Codex and Claude Code use the same provider naming pattern. Use the bare
+agent name to inherit host settings, or add `-review` or `-edit` to select
+a preset. The daemon automatically registers both presets for detected or
+configured Codex and Claude providers, unless an entry with that name already
+exists. Explicit configuration overrides the automatic entry.
+
+| Preset | Codex | Claude Code |
+|---|---|---|
+| `inherit` | Host defaults | Host defaults |
+| `review` | Read-only sandbox, no approval requests | Plan mode |
+| `edit` | Workspace-write sandbox, on-request approvals | Accept Edits mode |
+
+Claude Code configures its shell sandbox separately. Enable it in Claude
+settings on the host if you need filesystem and network restrictions on
+shell commands. Plan mode limits source edits through Claude's tools.
+Codex's review preset sets its filesystem sandbox to read-only.
+
+To override the automatically registered entries, add them to the daemon’s
+`providers` map. Keep any existing executable paths and launcher arguments
+when adapting the example. Automatic presets inherit the base provider’s
+configuration; remove conflicting permission flags from its arguments.
+Automatic presets are not created for stream JSON or OpenCode server transports.
+
+```yaml
+providers:
+  codex:
+    binary: codex
+  codex-review:
+    binary: codex
+    agent: codex
+    permission_preset: review
+  codex-edit:
+    binary: codex
+    agent: codex
+    permission_preset: edit
+  claude:
+    binary: claude
+  claude-review:
+    binary: claude
+    agent: claude
+    permission_preset: review
+  claude-edit:
+    binary: claude
+    agent: claude
+    permission_preset: edit
+```
+
+Restart the execution daemon and select a provider by name:
+
+```bash
+bridgectl session start --provider codex-review /path/to/checkout
+bridgectl session start --provider codex-edit /path/to/checkout
+bridgectl session start --provider claude-review /path/to/checkout
+bridgectl session start --provider claude-edit /path/to/checkout
+```
+
+Each provider ID matches its own sessions. Starting with an ID that already
+has an active session can reattach to it. The presets set launch defaults.
+Managed agent settings and in-session changes still apply. Remove any
+conflicting permission flags from the provider's args.
+
+Use `/status` in Codex to check the active session. For structured Codex
+sessions, set `logging.level: info` in the daemon config or start the daemon
+with `--log-level info`. The daemon's `Codex thread permissions` event records the sandbox
+and approval policy reported at thread start, resume, or fork.
