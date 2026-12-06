@@ -58,6 +58,8 @@ func TestProviderListWithoutRunningServer(t *testing.T) {
 	binDir := t.TempDir()
 	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("PATH", binDir)
 	for _, name := range []string{"claude", "codex", "opencode", "agy"} {
 		writeFakeProviderBinary(t, binDir, name)
@@ -81,6 +83,8 @@ func TestProviderListWithoutServerUsesConfig(t *testing.T) {
 	binDir := t.TempDir()
 	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("PATH", binDir)
 	writeFakeProviderBinary(t, binDir, "codex")
 	configPath := filepath.Join(stateDir, "bridge.yaml")
