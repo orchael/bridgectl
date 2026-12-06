@@ -94,6 +94,7 @@ func TestPresetRejectsUnprotectedMode(t *testing.T) {
 }
 
 func TestPresetUsesConfiguredAgentForUnprotectedMode(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-only")
 	t.Setenv("BRIDGE_CODEX_UNPROTECTED", "true")
 	t.Setenv("BRIDGE_CLAUDE_UNPROTECTED", "false")
 	for _, preset := range []string{"inherit", "review", "edit"} {
