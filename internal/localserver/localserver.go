@@ -640,7 +640,11 @@ func Start(cfg Config) (*Server, error) {
 			}
 			p = provider.NewOpenCodeServerProvider(osCfg)
 		default:
-			p = sessionProvider(sc, pc.Transport)
+			if pc.CodexPermissions != "" {
+				p = codexSessionProvider(sc, pc.Transport, pc.CodexPermissions)
+			} else {
+				p = sessionProvider(sc, pc.Transport)
+			}
 		}
 		if err := registry.Register(p); err != nil {
 			logger.Warn("skip config provider", "provider", id, "error", err)

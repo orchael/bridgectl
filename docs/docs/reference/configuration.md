@@ -283,3 +283,56 @@ is independently capped at 1 MiB per request and 1,000 records. The local
 `max_segment_bytes` limit remains 10 MiB by default; the repository smoke-test
 `config.yaml` now uses that same limit. See [Telemetry](../guides/telemetry.md) for
 checkpoint scope, fragment reconstruction, and retry behavior.
+
+## Codex permission presets
+
+Set `codex_permissions` in a server-side provider entry to use the Codex
+launcher and choose its starting permissions. Each provider ID is selectable
+with `bridgectl session start --provider`. Keep your existing executable and
+launcher arguments when adding the setting to an existing entry.
+
+| Preset | Starting permissions |
+|---|---|
+| `inherit` | Use Codex's own configuration and approval settings. |
+| `read-only` | Read-only sandbox with approval requests disabled. |
+| `workspace-write` | Write inside the workspace and request approval for broader access. |
+
+To offer all three on a host with Codex installed on the daemon's PATH, add
+these entries to the daemon's `providers` map:
+
+```yaml
+providers:
+  codex:
+    binary: codex
+    codex_permissions: inherit
+  codex-read-only:
+    binary: codex
+    codex_permissions: read-only
+  codex-workspace-write:
+    binary: codex
+    codex_permissions: workspace-write
+```
+
+Restart the daemon to load the entries, then start a session with the
+provider ID you want:
+
+```bash
+bridgectl session start --provider codex /path/to/checkout
+bridgectl session start --provider codex-read-only /path/to/checkout
+bridgectl session start --provider codex-workspace-write /path/to/checkout
+```
+
+For `--remote`, configure the provider entries on the execution daemon.
+Each ID has its own session matching, so changing IDs selects a separate
+session. If an ID already has an active session, starting with that same ID
+can reattach to it.
+
+The preset supplies launch defaults. Codex managed requirements and
+in-session permission changes still apply. Use `/status` in Codex to check
+the active session. With structured reporting, look for
+`Codex thread permissions` in the daemon log for the sandbox and approval
+policy reported at thread start, resume, or fork. If the session still opens
+read-only, check the daemon's Codex home and managed requirements. Remove
+conflicting sandbox or approval flags from the provider's args before using
+an explicit preset. Leave `BRIDGE_CODEX_UNPROTECTED` unset when using
+sandboxed Codex sessions.

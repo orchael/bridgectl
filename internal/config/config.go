@@ -268,16 +268,18 @@ type RateLimitsConfig struct {
 }
 
 type ProviderConfig struct {
-	Binary          string   `yaml:"binary"`
-	Mode            string   `yaml:"mode"` // deprecated: no longer supported; remove from config
-	Args            []string `yaml:"args"`
-	StartupTimeout  string   `yaml:"startup_timeout"`
-	ValidateStartup *bool    `yaml:"validate_startup"`
-	StartupProbe    string   `yaml:"startup_probe"`
-	RequiredEnv     []string `yaml:"required_env"`
-	PTY             *bool    `yaml:"pty"` // deprecated: PTY is the default; remove this field
-	StreamJSON      bool     `yaml:"stream_json"`
-	StripANSI       bool     `yaml:"strip_ansi"`
+	// CodexPermissions selects Codex and optionally sets its launch permissions.
+	CodexPermissions string   `yaml:"codex_permissions"`
+	Binary           string   `yaml:"binary"`
+	Mode             string   `yaml:"mode"` // deprecated: no longer supported; remove from config
+	Args             []string `yaml:"args"`
+	StartupTimeout   string   `yaml:"startup_timeout"`
+	ValidateStartup  *bool    `yaml:"validate_startup"`
+	StartupProbe     string   `yaml:"startup_probe"`
+	RequiredEnv      []string `yaml:"required_env"`
+	PTY              *bool    `yaml:"pty"` // deprecated: PTY is the default; remove this field
+	StreamJSON       bool     `yaml:"stream_json"`
+	StripANSI        bool     `yaml:"strip_ansi"`
 	// PromptPattern is a regex matched against PTY output lines. When it
 	// matches the first time, AGENT_READY is emitted; on subsequent matches
 	// after output, RESPONSE_COMPLETE is emitted.
@@ -758,6 +760,15 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("config: sessions.subscriber_ttl: %w", err)
 	}
 	for name, provider := range cfg.Providers {
+		switch provider.CodexPermissions {
+		case "":
+		case "inherit", "read-only", "workspace-write":
+			if provider.StreamJSON || provider.Transport == "opencode_server" {
+				return fmt.Errorf("config: providers.%s.codex_permissions requires a Codex PTY transport", name)
+			}
+		default:
+			return fmt.Errorf("config: providers.%s.codex_permissions must be inherit, read-only, or workspace-write", name)
+		}
 		if provider.Binary == "" {
 			return fmt.Errorf("config: providers.%s.binary is required", name)
 		}
