@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,51 @@ func (p *serverTestProvider) ValidateStartup(context.Context) error { return nil
 func (p *serverTestProvider) Health(context.Context) error          { return p.healthErr }
 func (p *serverTestProvider) Version(context.Context) (string, error) {
 	return p.version, nil
+}
+
+type slowVersionProvider struct {
+	serverTestProvider
+	healthCalls  atomic.Int32
+	versionCalls atomic.Int32
+}
+
+func (p *slowVersionProvider) Health(context.Context) error {
+	p.healthCalls.Add(1)
+	return nil
+}
+
+func (p *slowVersionProvider) Version(ctx context.Context) (string, error) {
+	p.versionCalls.Add(1)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestListProvidersNamesOnlySkipsProbes(t *testing.T) {
+	registry := bridge.NewRegistry()
+	provider := &slowVersionProvider{serverTestProvider: serverTestProvider{id: "slow"}}
+	if err := registry.Register(provider); err != nil {
+		t.Fatal(err)
+	}
+	s := New(nil, registry, slog.Default(), RateLimitConfig{}, "test-instance", nil, nil, "", "")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	resp, err := s.ListProviders(ctx, &bridgev1.ListProvidersRequest{NamesOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("names-only request waited for a probe: %v", err)
+	}
+	if len(resp.GetProviders()) != 1 || resp.GetProviders()[0].GetProvider() != "slow" {
+		t.Fatalf("names-only response = %+v", resp)
+	}
+	if got := provider.healthCalls.Load(); got != 0 {
+		t.Errorf("health calls = %d, want 0", got)
+	}
+	if got := provider.versionCalls.Load(); got != 0 {
+		t.Errorf("version calls = %d, want 0", got)
+	}
 }
 
 func TestValidationHelpers(t *testing.T) {
@@ -173,6 +219,11 @@ func TestBridgeHelpersAndProviderResponses(t *testing.T) {
 	}
 	if len(providers.Providers) != 2 {
 		t.Fatalf("providers len=%d want 2", len(providers.Providers))
+	}
+	for _, item := range providers.Providers {
+		if item.GetProvider() == "healthy" && (!item.GetAvailable() || item.GetVersion() != "v1.2.3") {
+			t.Errorf("default provider details = %+v, want health and version", item)
+		}
 	}
 
 	ctx := auth.ContextWithClaims(context.Background(), &auth.BridgeClaims{ProjectID: "project-a"})

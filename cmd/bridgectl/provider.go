@@ -35,7 +35,7 @@ func newProviderListCmd() *cobra.Command {
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 			defer cancel()
-			resp, err := client.ListProviders(ctx)
+			resp, err := client.ListProviderNames(ctx)
 			if err != nil {
 				return fmt.Errorf("list providers: %w", err)
 			}

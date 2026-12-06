@@ -26,8 +26,9 @@ bridgectl provider list --remote my-host.example
 
 This asks the running server for its registered providers and prints their
 names, one per line in alphabetical order. It includes configured providers,
-auto-detected provider CLIs, and generated permission presets. Use `--remote`
-and the usual client credential flags for a remote server.
+auto-detected provider CLIs, and generated permission presets. The names-only
+request does not wait for provider health or version checks. Use `--remote` and
+the usual client credential flags for a remote server.
 
 ## Updates
 

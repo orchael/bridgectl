@@ -769,6 +769,13 @@ func (s *BridgeServer) ReleaseWriter(ctx context.Context, req *bridgev1.ReleaseW
 
 func (s *BridgeServer) ListProviders(ctx context.Context, req *bridgev1.ListProvidersRequest) (*bridgev1.ListProvidersResponse, error) {
 	ids := s.registry.List()
+	if req.GetNamesOnly() {
+		items := make([]*bridgev1.ProviderInfo, 0, len(ids))
+		for _, id := range ids {
+			items = append(items, &bridgev1.ProviderInfo{Provider: id})
+		}
+		return &bridgev1.ListProvidersResponse{Providers: items}, nil
+	}
 	results := s.registry.HealthAll(ctx)
 	items := make([]*bridgev1.ProviderInfo, 0, len(ids))
 	for _, id := range ids {
