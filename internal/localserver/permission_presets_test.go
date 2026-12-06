@@ -69,3 +69,21 @@ func TestAgentPermissionPresets(t *testing.T) {
 		})
 	}
 }
+
+func TestPresetRejectsUnprotectedMode(t *testing.T) {
+	for _, agent := range []string{"codex", "claude"} {
+		for _, preset := range []string{"review", "edit"} {
+			t.Run(agent+"-"+preset, func(t *testing.T) {
+				env := "BRIDGE_CODEX_UNPROTECTED"
+				if agent == "claude" {
+					env = "BRIDGE_CLAUDE_UNPROTECTED"
+				}
+				t.Setenv(env, "true")
+				p := presetSessionProvider(provider.StdioConfig{ProviderID: agent, Binary: "go"}, "stdio", agent, preset)
+				if _, err := p.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()}); err == nil {
+					t.Fatal("expected unprotected mode to be rejected")
+				}
+			})
+		}
+	}
+}

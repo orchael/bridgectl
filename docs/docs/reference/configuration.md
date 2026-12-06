@@ -348,5 +348,6 @@ Managed agent settings and in-session changes still apply. Remove any
 conflicting permission flags from the provider's args.
 
 Use `/status` in Codex to check the active session. For structured Codex
-sessions, the daemon's `Codex thread permissions` event records the sandbox
+sessions, set `logging.level: info` in the daemon config or start the daemon
+with `--log-level info`. The daemon's `Codex thread permissions` event records the sandbox
 and approval policy reported at thread start, resume, or fork.

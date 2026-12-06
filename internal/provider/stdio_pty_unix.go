@@ -26,7 +26,7 @@ func (p *StdioProvider) validateStartupPrompt(ctx context.Context, env []string)
 	if err != nil {
 		return err
 	}
-	args, err := commandArgsForProvider(p.cfg.ProviderID, p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+	args, err := p.commandArgs()
 	if err != nil {
 		return err
 	}
@@ -77,7 +77,7 @@ func (p *StdioProvider) validateStartupOutput(ctx context.Context, env []string)
 	if err != nil {
 		return err
 	}
-	args, err := commandArgsForProvider(p.cfg.ProviderID, p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+	args, err := p.commandArgs()
 	if err != nil {
 		return err
 	}
