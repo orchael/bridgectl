@@ -640,8 +640,8 @@ func Start(cfg Config) (*Server, error) {
 			}
 			p = provider.NewOpenCodeServerProvider(osCfg)
 		default:
-			if pc.CodexPermissions != "" {
-				p = codexSessionProvider(sc, pc.Transport, pc.CodexPermissions)
+			if pc.PermissionPreset != "" {
+				p = presetSessionProvider(sc, pc.Transport, pc.Agent, pc.PermissionPreset)
 			} else {
 				p = sessionProvider(sc, pc.Transport)
 			}

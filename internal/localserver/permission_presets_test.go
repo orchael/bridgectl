@@ -9,20 +9,24 @@ import (
 	"github.com/orchael/bridgectl/internal/provider"
 )
 
-func TestCodexPermissionPresets(t *testing.T) {
+func TestAgentPermissionPresets(t *testing.T) {
 	for _, tc := range []struct {
 		id        string
+		agent     string
 		preset    string
 		transport string
 		want      []string
 	}{
-		{id: "codex", preset: "inherit", transport: "stdio"},
-		{id: "codex-review", preset: "read-only", transport: "stdio", want: []string{
+		{id: "codex", agent: "codex", preset: "inherit", transport: "stdio"},
+		{id: "codex-review", agent: "codex", preset: "review", transport: "stdio", want: []string{
 			"-c", `sandbox_mode="read-only"`, "-c", `approval_policy="never"`,
 		}},
-		{id: "codex-build", preset: "workspace-write", want: []string{
+		{id: "codex-edit", agent: "codex", preset: "edit", want: []string{
 			"-c", `sandbox_mode="workspace-write"`, "-c", `approval_policy="on-request"`,
 		}},
+		{id: "claude", agent: "claude", preset: "inherit", transport: "stdio"},
+		{id: "claude-review", agent: "claude", preset: "review", want: []string{"--permission-mode", "plan"}},
+		{id: "claude-edit", agent: "claude", preset: "edit", want: []string{"--permission-mode", "acceptEdits"}},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			t.Setenv("BRIDGE_CODEX_UNPROTECTED", "false")
@@ -32,18 +36,21 @@ func TestCodexPermissionPresets(t *testing.T) {
 				Binary:      "go",
 				DefaultArgs: []string{"--", "prompt"},
 			}
-			p := codexSessionProvider(sc, tc.transport, tc.preset)
+			p := presetSessionProvider(sc, tc.transport, tc.agent, tc.preset)
 			if p.ID() != tc.id {
 				t.Fatalf("provider ID = %q, want %q", p.ID(), tc.id)
 			}
-			launcher, structured := p.(*provider.CodexAppServerProvider)
+			structured := false
+			switch launcher := p.(type) {
+			case *provider.CodexAppServerProvider:
+				structured = true
+				p = launcher.CodexProvider
+			case *provider.ClaudeHooksProvider:
+				structured = true
+				p = launcher.ClaudeProvider
+			}
 			if structured != (tc.transport == "") {
 				t.Fatalf("structured transport = %t", structured)
-			}
-			// Use the embedded provider to inspect launch arguments without a
-			// live Codex executable or an account login.
-			if structured {
-				p = launcher.CodexProvider
 			}
 			cmd, err := p.BuildCommand(context.Background(), bridge.SessionConfig{
 				RepoPath: root,

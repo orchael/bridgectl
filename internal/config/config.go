@@ -268,8 +268,8 @@ type RateLimitsConfig struct {
 }
 
 type ProviderConfig struct {
-	// CodexPermissions selects Codex and optionally sets its launch permissions.
-	CodexPermissions string   `yaml:"codex_permissions"`
+	Agent            string   `yaml:"agent"`
+	PermissionPreset string   `yaml:"permission_preset"`
 	Binary           string   `yaml:"binary"`
 	Mode             string   `yaml:"mode"` // deprecated: no longer supported; remove from config
 	Args             []string `yaml:"args"`
@@ -760,14 +760,20 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("config: sessions.subscriber_ttl: %w", err)
 	}
 	for name, provider := range cfg.Providers {
-		switch provider.CodexPermissions {
+		switch provider.PermissionPreset {
 		case "":
-		case "inherit", "read-only", "workspace-write":
+			if provider.Agent != "" {
+				return fmt.Errorf("config: providers.%s.agent requires permission_preset", name)
+			}
+		case "inherit", "review", "edit":
+			if provider.Agent != "codex" && provider.Agent != "claude" {
+				return fmt.Errorf("config: providers.%s.agent must be codex or claude", name)
+			}
 			if provider.StreamJSON || provider.Transport == "opencode_server" {
-				return fmt.Errorf("config: providers.%s.codex_permissions requires a Codex PTY transport", name)
+				return fmt.Errorf("config: providers.%s.permission_preset requires a PTY transport", name)
 			}
 		default:
-			return fmt.Errorf("config: providers.%s.codex_permissions must be inherit, read-only, or workspace-write", name)
+			return fmt.Errorf("config: providers.%s.permission_preset must be inherit, review, or edit", name)
 		}
 		if provider.Binary == "" {
 			return fmt.Errorf("config: providers.%s.binary is required", name)

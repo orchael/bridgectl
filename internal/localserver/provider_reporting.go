@@ -27,23 +27,36 @@ func sessionProvider(sc provider.StdioConfig, transport string) bridge.Provider 
 	return provider.NewStdioProvider(sc)
 }
 
-// codexSessionProvider keeps the configured ID so selecting a preset does not
-// reuse a running session under a different provider ID.
-func codexSessionProvider(sc provider.StdioConfig, transport, preset string) bridge.Provider {
+// presetSessionProvider keeps the configured ID for session matching while
+// selecting the native launcher for the configured agent.
+func presetSessionProvider(sc provider.StdioConfig, transport, agent, preset string) bridge.Provider {
 	if preset != "inherit" {
-		approval := "on-request"
-		if preset == "read-only" {
-			approval = "never"
+		var args []string
+		if agent == "claude" {
+			mode := "acceptEdits"
+			if preset == "review" {
+				mode = "plan"
+			}
+			args = []string{"--permission-mode", mode}
+		} else {
+			sandbox, approval := "workspace-write", "on-request"
+			if preset == "review" {
+				sandbox, approval = "read-only", "never"
+			}
+			// Both the TUI and companion app-server receive config overrides.
+			args = []string{"-c", `sandbox_mode="` + sandbox + `"`, "-c", `approval_policy="` + approval + `"`}
 		}
-		// Config overrides are shared by the TUI and its companion app-server.
 		at := len(sc.DefaultArgs)
 		if separator := slices.Index(sc.DefaultArgs, "--"); separator >= 0 {
 			at = separator
 		}
-		sc.DefaultArgs = slices.Insert(slices.Clone(sc.DefaultArgs), at,
-			"-c", "sandbox_mode=\""+preset+"\"",
-			"-c", "approval_policy=\""+approval+"\"",
-		)
+		sc.DefaultArgs = slices.Insert(slices.Clone(sc.DefaultArgs), at, args...)
+	}
+	if agent == "claude" {
+		if transport == "stdio" {
+			return provider.NewClaudeProvider(sc)
+		}
+		return provider.NewClaudeHooksProvider(sc)
 	}
 	if transport == "stdio" {
 		return provider.NewCodexProvider(sc)

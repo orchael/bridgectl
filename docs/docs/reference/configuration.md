@@ -284,55 +284,65 @@ is independently capped at 1 MiB per request and 1,000 records. The local
 `config.yaml` now uses that same limit. See [Telemetry](../guides/telemetry.md) for
 checkpoint scope, fragment reconstruction, and retry behavior.
 
-## Codex permission presets
+## Agent permission presets
 
-Set `codex_permissions` in a server-side provider entry to use the Codex
-launcher and choose its starting permissions. Each provider ID is selectable
-with `bridgectl session start --provider`. Keep your existing executable and
-launcher arguments when adding the setting to an existing entry.
+Codex and Claude Code use the same provider naming pattern. Use the bare
+agent name to inherit host settings, or add `-review` or `-edit` to select
+a preset. Configure each named provider on the execution daemon.
 
-| Preset | Starting permissions |
-|---|---|
-| `inherit` | Use Codex's own configuration and approval settings. |
-| `read-only` | Read-only sandbox with approval requests disabled. |
-| `workspace-write` | Write inside the workspace and request approval for broader access. |
+| Preset | Codex | Claude Code |
+|---|---|---|
+| `inherit` | Host defaults | Host defaults |
+| `review` | Read-only sandbox, no approval requests | Plan mode |
+| `edit` | Workspace-write sandbox, on-request approvals | Accept Edits mode |
 
-To offer all three on a host with Codex installed on the daemon's PATH, add
-these entries to the daemon's `providers` map:
+Claude Code configures its shell sandbox separately. Enable it in Claude
+settings on the host if you need filesystem and network restrictions on
+shell commands. Plan mode limits source edits through Claude's tools.
+Codex's review preset sets its filesystem sandbox to read-only.
+
+For a daemon with both agent binaries on its PATH, add these entries to its
+`providers` map. Keep any existing executable paths and launcher arguments
+when adapting the example.
 
 ```yaml
 providers:
   codex:
     binary: codex
-    codex_permissions: inherit
-  codex-read-only:
+  codex-review:
     binary: codex
-    codex_permissions: read-only
-  codex-workspace-write:
+    agent: codex
+    permission_preset: review
+  codex-edit:
     binary: codex
-    codex_permissions: workspace-write
+    agent: codex
+    permission_preset: edit
+  claude:
+    binary: claude
+  claude-review:
+    binary: claude
+    agent: claude
+    permission_preset: review
+  claude-edit:
+    binary: claude
+    agent: claude
+    permission_preset: edit
 ```
 
-Restart the daemon to load the entries, then start a session with the
-provider ID you want:
+Restart the execution daemon and select a provider by name:
 
 ```bash
-bridgectl session start --provider codex /path/to/checkout
-bridgectl session start --provider codex-read-only /path/to/checkout
-bridgectl session start --provider codex-workspace-write /path/to/checkout
+bridgectl session start --provider codex-review /path/to/checkout
+bridgectl session start --provider codex-edit /path/to/checkout
+bridgectl session start --provider claude-review /path/to/checkout
+bridgectl session start --provider claude-edit /path/to/checkout
 ```
 
-For `--remote`, configure the provider entries on the execution daemon.
-Each ID has its own session matching, so changing IDs selects a separate
-session. If an ID already has an active session, starting with that same ID
-can reattach to it.
+Each provider ID matches its own sessions. Starting with an ID that already
+has an active session can reattach to it. The presets set launch defaults.
+Managed agent settings and in-session changes still apply. Remove any
+conflicting permission flags from the provider's args.
 
-The preset supplies launch defaults. Codex managed requirements and
-in-session permission changes still apply. Use `/status` in Codex to check
-the active session. With structured reporting, look for
-`Codex thread permissions` in the daemon log for the sandbox and approval
-policy reported at thread start, resume, or fork. If the session still opens
-read-only, check the daemon's Codex home and managed requirements. Remove
-conflicting sandbox or approval flags from the provider's args before using
-an explicit preset. Leave `BRIDGE_CODEX_UNPROTECTED` unset when using
-sandboxed Codex sessions.
+Use `/status` in Codex to check the active session. For structured Codex
+sessions, the daemon's `Codex thread permissions` event records the sandbox
+and approval policy reported at thread start, resume, or fork.
