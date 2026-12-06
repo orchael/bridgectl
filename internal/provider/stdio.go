@@ -123,15 +123,22 @@ func (p *StdioProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConf
 	return cmd, nil
 }
 
-func (p *StdioProvider) commandArgs() ([]string, error) {
+func (p *StdioProvider) validatePresetMode() error {
 	if p.cfg.PermissionPresetAgent != "" {
 		enabled, err := parseProviderUnprotectedMode(p.cfg.PermissionPresetAgent, os.LookupEnv)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if enabled {
-			return nil, fmt.Errorf("permission preset cannot be used with %s", providerUnprotectedModes[p.cfg.PermissionPresetAgent].envVar)
+			return fmt.Errorf("permission preset cannot be used with %s", providerUnprotectedModes[p.cfg.PermissionPresetAgent].envVar)
 		}
+	}
+	return nil
+}
+
+func (p *StdioProvider) commandArgs() ([]string, error) {
+	if err := p.validatePresetMode(); err != nil {
+		return nil, err
 	}
 	return commandArgsForProvider(p.cfg.ProviderID, p.cfg.DefaultArgs, p.cfg.ProviderRoot)
 }
@@ -191,6 +198,9 @@ func (p *StdioProvider) HealthWithEnv(ctx context.Context, env []string) error {
 	p.mu.RUnlock()
 	if unavailErr != nil {
 		return unavailErr
+	}
+	if err := p.validatePresetMode(); err != nil {
+		return err
 	}
 	if err := validateProviderUnprotectedEnv(p.cfg.ProviderID, env); err != nil {
 		return err

@@ -79,9 +79,14 @@ func TestPresetRejectsUnprotectedMode(t *testing.T) {
 					env = "BRIDGE_CLAUDE_UNPROTECTED"
 				}
 				t.Setenv(env, "true")
-				p := presetSessionProvider(provider.StdioConfig{ProviderID: agent, Binary: "go"}, "stdio", agent, preset)
-				if _, err := p.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()}); err == nil {
-					t.Fatal("expected unprotected mode to be rejected")
+				for _, id := range []string{agent, agent + "-" + preset} {
+					p := presetSessionProvider(provider.StdioConfig{ProviderID: id, Binary: "go"}, "stdio", agent, preset)
+					if err := p.Health(context.Background()); err == nil {
+						t.Fatalf("%s: expected health to reject unprotected mode", id)
+					}
+					if _, err := p.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()}); err == nil {
+						t.Fatalf("%s: expected unprotected mode to be rejected", id)
+					}
 				}
 			})
 		}
