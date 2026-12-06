@@ -288,7 +288,9 @@ checkpoint scope, fragment reconstruction, and retry behavior.
 
 Codex and Claude Code use the same provider naming pattern. Use the bare
 agent name to inherit host settings, or add `-review` or `-edit` to select
-a preset. Configure each named provider on the execution daemon.
+a preset. The daemon automatically registers both presets for detected or
+configured Codex and Claude providers, unless an entry with that name already
+exists. Explicit configuration overrides the automatic entry.
 
 | Preset | Codex | Claude Code |
 |---|---|---|
@@ -301,9 +303,11 @@ settings on the host if you need filesystem and network restrictions on
 shell commands. Plan mode limits source edits through Claude's tools.
 Codex's review preset sets its filesystem sandbox to read-only.
 
-For a daemon with both agent binaries on its PATH, add these entries to its
+To override the automatically registered entries, add them to the daemon’s
 `providers` map. Keep any existing executable paths and launcher arguments
-when adapting the example.
+when adapting the example. Automatic presets inherit the base provider’s
+configuration; remove conflicting permission flags from its arguments.
+Automatic presets are not created for stream JSON or OpenCode server transports.
 
 ```yaml
 providers:
