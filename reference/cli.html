@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">CLI Reference | Bridgectl</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://orchael.github.io/bridgectl/reference/cli"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="CLI Reference | Bridgectl"><meta data-rh="true" name="description" content="The main CLI is bridgectl. Build it with make build-cli."><meta data-rh="true" property="og:description" content="The main CLI is bridgectl. Build it with make build-cli."><link data-rh="true" rel="canonical" href="https://orchael.github.io/bridgectl/reference/cli"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/cli" hreflang="en"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/cli" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"CLI Reference","item":"https://orchael.github.io/bridgectl/reference/cli"}]}</script><link rel="stylesheet" href="/bridgectl/assets/css/styles.4c9ca108.css">
-<script src="/bridgectl/assets/js/runtime~main.5ac7a4b3.js" defer="defer"></script>
-<script src="/bridgectl/assets/js/main.aa597c7e.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/runtime~main.07f5dc76.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/main.c17cf592.js" defer="defer"></script>
 </head>
 <body>
 <svg style="display: none;"><defs>
@@ -19,11 +19,13 @@ for user defaults, directory settings, optional repository overrides, Bridge
 login, prelaunch scripts, and secret injection.</p>
 <h2 class="anchor anchorTargetStickyNavbar_lel1" id="list-providers">List providers<a href="#list-providers" class="hash-link" aria-label="Direct link to List providers" title="Direct link to List providers" translate="no">​</a></h2>
 <div class="language-bash codeBlockContainer_HeeE theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_S0di"><pre tabindex="0" class="prism-code language-bash codeBlock_npzb thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_Kc8m"><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl provider list</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl provider list </span><span class="token parameter variable" style="color:rgb(191, 199, 213)">--remote</span><span class="token plain"> my-host.example</span><br></div></code></pre></div></div>
-<p>This asks the running server for its registered providers and prints their
-names, one per line in alphabetical order. It includes configured providers,
-auto-detected provider CLIs, and generated permission presets. The names-only
-request does not wait for provider health or version checks. Use <code>--remote</code> and
-the usual client credential flags for a remote server.</p>
+<p>This prints provider names, one per line in alphabetical order. With a running
+local server, it asks for registered names without waiting for health or version
+checks. When the local server is stopped, it reads the discovered server config
+and detects installed provider CLIs from the current <code>PATH</code>; it also includes
+generated permission presets and <code>echo</code>. The offline list reflects this shell&#x27;s
+environment, which can differ from the server&#x27;s environment. <code>--remote</code> still
+requires a reachable server and the usual client credentials.</p>
 <h2 class="anchor anchorTargetStickyNavbar_lel1" id="updates">Updates<a href="#updates" class="hash-link" aria-label="Direct link to Updates" title="Direct link to Updates" translate="no">​</a></h2>
 <p>Update an apt or Homebrew installation with its package manager:</p>
 <div class="language-bash codeBlockContainer_HeeE theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_S0di"><pre tabindex="0" class="prism-code language-bash codeBlock_npzb thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_Kc8m"><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update </span><span class="token parameter variable" style="color:rgb(191, 199, 213)">--version</span><span class="token plain"> </span><span class="token number" style="color:rgb(247, 140, 108)">1.5</span><span class="token plain">.0</span><br></div></code></pre></div></div>
