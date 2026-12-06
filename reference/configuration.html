@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">Configuration Reference | Bridgectl</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://orchael.github.io/bridgectl/reference/configuration"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Configuration Reference | Bridgectl"><meta data-rh="true" name="description" content="Agent launch configuration"><meta data-rh="true" property="og:description" content="Agent launch configuration"><link data-rh="true" rel="canonical" href="https://orchael.github.io/bridgectl/reference/configuration"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/configuration" hreflang="en"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/configuration" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Configuration Reference","item":"https://orchael.github.io/bridgectl/reference/configuration"}]}</script><link rel="stylesheet" href="/bridgectl/assets/css/styles.4c9ca108.css">
-<script src="/bridgectl/assets/js/runtime~main.5a8c9814.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/runtime~main.52f859fe.js" defer="defer"></script>
 <script src="/bridgectl/assets/js/main.aa597c7e.js" defer="defer"></script>
 </head>
 <body>
@@ -66,14 +66,19 @@ launch. A remote launch checks Bridge control on the execution host. Without
 local enrollment, an interactive local launch asks whether to log in,
 continue locally when allowed, or cancel, and points to
 <code>https://bridge.orchael.com</code> for account creation. A noninteractive launch
-never opens a browser or prompts; it reports the login command and exits
-before starting an agent when enrollment is missing.</p>
-<p>For bare <code>bridgectl</code>, <code>bridgectl [directory]</code>, provider shortcuts, and
-<code>session start</code>, an existing live session with the same project, provider,
-and directory on that daemon is reused. Concurrent matching starts are
-serialized. If setup or secret configuration changed since that session
-started, the launch fails and asks you to stop the old session first. The
-deprecated <code>bridgectl run</code> command continues to create a new session.</p>
+never opens a browser or prompts. Without enrollment, it proceeds locally
+when Bridge is optional and exits with a login instruction when Bridge is
+required.</p>
+<p><code>session start</code> and provider shortcuts create a new session, including when
+another session already runs in the same directory. Bare local <code>bridgectl</code> and
+<code>bridgectl [directory]</code> look for live sessions in the resolved project and
+directory. If any exist, an interactive menu shows each session&#x27;s provider,
+runtime and interaction status, and whether it has a controller. The user
+can attach, observe, take control, start a new session, or cancel. With no
+matching session, bare invocation starts one. If stdin is not a terminal,
+bare invocation reports the existing session and asks the caller to use
+<code>session start</code> or <code>session attach</code> explicitly. Bare <code>bridgectl --remote</code>
+creates a new session; use <code>session attach --remote</code> to select a remote session.</p>
 <p><code>bridgectl server start</code> can load YAML from:</p>
 <ol>
 <li class=""><code>--config &lt;path&gt;</code></li>
