@@ -371,7 +371,7 @@ func (s *BridgeServer) ListSessions(ctx context.Context, req *bridgev1.ListSessi
 		}
 		projectID = claims.ProjectID
 	}
-	items := s.supervisor.List(projectID)
+	items := s.supervisor.ListWithPending(projectID)
 	resp := &bridgev1.ListSessionsResponse{
 		Sessions: make([]*bridgev1.GetSessionResponse, 0, len(items)),
 	}
@@ -678,7 +678,7 @@ func mapBridgeError(err error, op string) error {
 		return status.Errorf(codes.ResourceExhausted, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrClientNotAttached), errors.Is(err, bridge.ErrClientMismatch):
 		return status.Errorf(codes.PermissionDenied, "%s: %v", op, err)
-	case errors.Is(err, bridge.ErrProviderUnavailable), errors.Is(err, bridge.ErrSessionRecoveryUnavailable), errors.Is(err, bridge.ErrSupervisorShuttingDown):
+	case errors.Is(err, bridge.ErrProviderUnavailable), errors.Is(err, bridge.ErrSessionRecoveryUnavailable), errors.Is(err, bridge.ErrSupervisorShuttingDown), errors.Is(err, bridge.ErrServerUpdating):
 		return status.Errorf(codes.Unavailable, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrRepoSetupFailed), errors.Is(err, bridge.ErrBridgeUnavailable):
 		return status.Errorf(codes.FailedPrecondition, "%s: %v", op, err)

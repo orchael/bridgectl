@@ -22,6 +22,22 @@ type testProvider struct {
 	healthErr error
 }
 
+type blockedBuildProvider struct {
+	testProvider
+	entered chan struct{}
+	release <-chan struct{}
+}
+
+func (p *blockedBuildProvider) BuildCommand(ctx context.Context, cfg SessionConfig) (*exec.Cmd, error) {
+	close(p.entered)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-p.release:
+		return p.testProvider.BuildCommand(ctx, cfg)
+	}
+}
+
 func (p *testProvider) ID() string                            { return p.id }
 func (p *testProvider) Binary() string                        { return "/bin/cat" }
 func (p *testProvider) PromptPattern() *regexp.Regexp         { return nil }
@@ -953,6 +969,58 @@ func TestSupervisorStartValidationAndLimits(t *testing.T) {
 		Options:   map[string]string{"provider": "fake"},
 	}); !errors.Is(err, ErrSessionLimitReached) {
 		t.Fatalf("Start limit error=%v want %v", err, ErrSessionLimitReached)
+	}
+}
+
+func TestSupervisorStartGateAndListWithPendingLaunch(t *testing.T) {
+	registry := NewRegistry()
+	entered, release := make(chan struct{}), make(chan struct{})
+	provider := &blockedBuildProvider{testProvider: testProvider{id: "fake"}, entered: entered, release: release}
+	if err := registry.Register(provider); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStartGate(func() error { return ErrServerUpdating }))
+	_, err := blocked.Start(context.Background(), SessionConfig{SessionID: "blocked", ProjectID: "p", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+	if !errors.Is(err, ErrServerUpdating) {
+		t.Fatalf("Start during update = %v, want %v", err, ErrServerUpdating)
+	}
+	blocked.Close()
+
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
+	defer sup.Close()
+	// Restarting an ID from a previous daemon lifetime: the pending launch
+	// must replace the historical record, not appear alongside it.
+	sup.histMu.Lock()
+	sup.history["pending"] = SessionInfo{SessionID: "pending", ProjectID: "p", State: SessionStateStopped}
+	sup.histMu.Unlock()
+	startDone := make(chan error, 1)
+	go func() {
+		_, startErr := sup.Start(context.Background(), SessionConfig{SessionID: "pending", ProjectID: "p", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+		startDone <- startErr
+	}()
+	<-entered
+	items := sup.ListWithPending("")
+	if len(items) != 1 || items[0].SessionID != "pending" || items[0].State != SessionStateStarting {
+		t.Fatalf("ListWithPending during blocked launch = %+v, want one pending STARTING entry", items)
+	}
+	if got := items[0]; got.Provider != "fake" || got.RepoPath == "" || got.CreatedAt.IsZero() {
+		t.Fatalf("pending entry = %+v, want provider, repo path, and creation time", got)
+	}
+	if got := sup.ListWithPending("other"); len(got) != 0 {
+		t.Fatalf("ListWithPending(other) = %+v, want none", got)
+	}
+	// List feeds Bridge control snapshots and telemetry; a launch still in
+	// setup must not be published there.
+	if got := sup.List(""); len(got) != 1 || got[0].State != SessionStateStopped {
+		t.Fatalf("List during blocked launch = %+v, want only the historical record", got)
+	}
+	close(release)
+	if err := <-startDone; err != nil {
+		t.Fatalf("Start after setup release: %v", err)
+	}
+	if err := sup.Stop("pending", true); err != nil {
+		t.Fatalf("Stop pending test session: %v", err)
 	}
 }
 

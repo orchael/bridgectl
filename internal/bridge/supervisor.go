@@ -94,6 +94,13 @@ func WithRepoSetupRunner(runner RepoSetupRunner) SupervisorOption {
 	}
 }
 
+// WithStartGate rejects a session launch while a local maintenance operation
+// holds its lease. It is checked under the same lock that records pending
+// launches, so session listing cannot miss a launch racing with the gate.
+func WithStartGate(gate func() error) SupervisorOption {
+	return func(s *Supervisor) { s.startGate = gate }
+}
+
 // Supervisor manages the lifecycle of PTY-backed provider sessions.
 type Supervisor struct {
 	registry        *Registry
@@ -104,7 +111,7 @@ type Supervisor struct {
 
 	mu                 sync.RWMutex
 	sessions           map[string]*managedSession
-	starting           map[string]string
+	starting           map[string]SessionInfo
 	done               chan struct{}
 	closeOnce          sync.Once
 	telemetryCloseOnce sync.Once
@@ -114,6 +121,7 @@ type Supervisor struct {
 
 	store     SessionStore
 	repoSetup RepoSetupRunner
+	startGate func() error
 	histMu    sync.RWMutex
 	history   map[string]SessionInfo
 	telemetry TelemetryObserver
@@ -201,7 +209,7 @@ func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTim
 		idleTimeout:     idleTimeout,
 		cleanupInterval: 30 * time.Second,
 		sessions:        make(map[string]*managedSession),
-		starting:        make(map[string]string),
+		starting:        make(map[string]SessionInfo),
 		done:            make(chan struct{}),
 		history:         make(map[string]SessionInfo),
 		reuseLocks:      make(map[string]*reuseLock),
@@ -602,6 +610,12 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		return nil, ErrSupervisorShuttingDown
 	}
+	if s.startGate != nil {
+		if err := s.startGate(); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
 	if _, exists := s.sessions[cfg.SessionID]; exists {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%w: %q", ErrSessionAlreadyExists, cfg.SessionID)
@@ -623,12 +637,12 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 			}
 		}
 	}
-	for id, project := range s.starting {
+	for id, pending := range s.starting {
 		if _, exists := s.sessions[id]; exists {
 			continue
 		}
 		globalCount++
-		if project == cfg.ProjectID {
+		if pending.ProjectID == cfg.ProjectID {
 			projectCount++
 		}
 	}
@@ -636,7 +650,14 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		return nil, err
 	}
-	s.starting[cfg.SessionID] = cfg.ProjectID
+	s.starting[cfg.SessionID] = SessionInfo{
+		SessionID: cfg.SessionID,
+		ProjectID: cfg.ProjectID,
+		Provider:  cfg.Options["provider"],
+		RepoPath:  cfg.RepoPath,
+		State:     SessionStateStarting,
+		CreatedAt: time.Now(),
+	}
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.starting, cfg.SessionID); s.mu.Unlock() }()
 
@@ -1736,10 +1757,25 @@ func (s *Supervisor) Get(sessionID string) (*SessionInfo, error) {
 	return nil, fmt.Errorf("%w: %q", ErrSessionNotFound, sessionID)
 }
 
+// List returns live and historical sessions. It excludes launches still in
+// repository setup: List feeds Bridge control snapshots and telemetry, and a
+// launch that fails during setup emits no terminal notification, so publishing
+// it there would leave a session that never existed reported as starting.
 func (s *Supervisor) List(projectID string) []SessionInfo {
+	return s.list(projectID, false)
+}
+
+// ListWithPending is List plus launches still in repository setup, reported
+// as STARTING. Local session listings use it so a maintenance check such as
+// `bridgectl update` sees a launch that has been accepted but not yet spawned.
+func (s *Supervisor) ListWithPending(projectID string) []SessionInfo {
+	return s.list(projectID, true)
+}
+
+func (s *Supervisor) list(projectID string, includePending bool) []SessionInfo {
 	// Snapshot live session IDs and their info under the live lock.
 	s.mu.RLock()
-	liveIDs := make(map[string]struct{}, len(s.sessions))
+	liveIDs := make(map[string]struct{}, len(s.sessions)+len(s.starting))
 	out := make([]SessionInfo, 0, len(s.sessions))
 	for id, ms := range s.sessions {
 		liveIDs[id] = struct{}{}
@@ -1748,6 +1784,20 @@ func (s *Supervisor) List(projectID string) []SessionInfo {
 			continue
 		}
 		out = append(out, info)
+	}
+	if includePending {
+		for id, pending := range s.starting {
+			if _, exists := liveIDs[id]; exists {
+				continue
+			}
+			// A pending launch supersedes a historical record with the
+			// same ID, so the history pass below must skip it.
+			liveIDs[id] = struct{}{}
+			if projectID != "" && pending.ProjectID != projectID {
+				continue
+			}
+			out = append(out, pending)
+		}
 	}
 	s.mu.RUnlock()
 

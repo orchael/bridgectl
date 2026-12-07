@@ -10,6 +10,13 @@ type MTLSConfig struct {
 	ServerName   string // Expected server name for verification
 }
 
+// TLSOnlyConfig holds trust settings for server-authenticated TLS without a
+// client certificate. JWT remains available for RPC authorization.
+type TLSOnlyConfig struct {
+	CABundlePath string
+	ServerName   string
+}
+
 // JWTConfig holds configuration for automatic JWT minting.
 type JWTConfig struct {
 	PrivateKeyPath string // Ed25519 private key for signing
@@ -31,6 +38,7 @@ type RetryConfig struct {
 type clientConfig struct {
 	target      string
 	mtls        *MTLSConfig
+	tlsOnly     *TLSOnlyConfig
 	jwt         *JWTConfig
 	timeout     time.Duration
 	retry       RetryConfig
@@ -45,6 +53,12 @@ func WithTarget(addr string) Option {
 // WithMTLS configures mTLS credentials for the connection.
 func WithMTLS(cfg MTLSConfig) Option {
 	return func(c *clientConfig) { c.mtls = &cfg }
+}
+
+// WithTLSOnly configures server-authenticated TLS without a client
+// certificate. Pair it with WithJWT when the server requires JWT auth.
+func WithTLSOnly(cfg TLSOnlyConfig) Option {
+	return func(c *clientConfig) { c.tlsOnly = &cfg }
 }
 
 // WithJWT configures automatic JWT minting for each RPC call.

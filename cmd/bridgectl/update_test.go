@@ -20,7 +20,7 @@ import (
 func TestLoadUpdateConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".bridgectl.yaml")
 	cfg, err := loadUpdateConfig(path)
-	if err != nil || cfg.Bridge != productionBridgeURL || cfg.Login || cfg.Doctor {
+	if err != nil || cfg.Bridge != productionBridgeURL || cfg.Login || !cfg.Doctor {
 		t.Fatalf("default config = %+v, %v", cfg, err)
 	}
 	if err := os.WriteFile(path, []byte("version: 1\nsetup:\n  - echo ready\nupdate:\n  login: true\n  doctor: true\n  bridge: https://bridge.example\n"), 0o600); err != nil {
@@ -322,7 +322,14 @@ func TestRefreshLaunchAgentAfterBrewUsesNewCaskPath(t *testing.T) {
 	if err := os.WriteFile(newBinary, []byte("new binary"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(newBinary, filepath.Join(bin, "bridgectl")); err != nil {
+	if err := os.MkdirAll(filepath.Join(prefix, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(newBinary, filepath.Join(prefix, "bin", "bridgectl")); err != nil {
+		t.Fatal(err)
+	}
+	// A different bridgectl earlier on PATH must not stand in for the cask.
+	if err := os.WriteFile(filepath.Join(bin, "bridgectl"), []byte("shadow"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "brew"), []byte("#!/bin/sh\necho '"+prefix+"'\n"), 0o700); err != nil {
@@ -601,5 +608,46 @@ func TestUpdateAgentsCommandResolvesAndInstallsExactVersion(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(live, "node_modules", ".bin", "codex"))
 	if err != nil || string(got) != "new binary" {
 		t.Fatalf("installed binary = %q, %v", got, err)
+	}
+}
+
+func TestCheckLaunchAgentSupportsVersion(t *testing.T) {
+	direct := "<plist><array><string>/x/bridgectl</string><string>server</string><string>start</string><string>--direct</string></array></plist>"
+	legacy := "<plist><array><string>/x/bridgectl</string><string>server</string><string>start</string></array></plist>"
+	tests := []struct {
+		name    string
+		plist   string
+		target  string
+		wantErr bool
+	}{
+		{name: "downgrade below --direct with direct agent", plist: direct, target: "1.5.0", wantErr: true},
+		{name: "v-prefixed downgrade", plist: direct, target: "v1.9.3", wantErr: true},
+		{name: "first release with --direct", plist: direct, target: launchAgentDirectMinVersion},
+		{name: "upgrade", plist: direct, target: "2.0.0"},
+		{name: "legacy agent without --direct", plist: legacy, target: "1.5.0"},
+		{name: "no launch agent", target: "1.5.0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			if tt.plist != "" {
+				path := launchAgentPlistPath(home)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tt.plist), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkLaunchAgentSupportsVersion(tt.target)
+			if tt.wantErr != (err != nil) {
+				t.Fatalf("checkLaunchAgentSupportsVersion(%q) = %v, wantErr %v", tt.target, err, tt.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "uninstall-agent") {
+				t.Fatalf("error %q should name the recovery command", err)
+			}
+		})
 	}
 }

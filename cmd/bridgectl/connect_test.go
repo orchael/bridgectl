@@ -1,14 +1,43 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
+	"github.com/orchael/bridgectl/internal/localserver"
 	"github.com/orchael/bridgectl/pkg/bridgeclient"
 )
+
+func TestConnectClientSupportsTLSOnlyServer(t *testing.T) {
+	stateDir := t.TempDir()
+	srv, err := localserver.Start(localserver.Config{
+		StateDir:     stateDir,
+		ListenAddr:   "127.0.0.1:0",
+		SecurityMode: localserver.ModeTLS,
+	})
+	if err != nil {
+		t.Fatalf("start TLS-only server: %v", err)
+	}
+	t.Cleanup(func() { srv.Stop() })
+
+	client, err := connectClient(stateDir, 5*time.Second)
+	if err != nil {
+		t.Fatalf("connect to TLS-only server: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	if _, err := client.Health(context.Background()); err != nil {
+		t.Fatalf("TLS-only health check: %v", err)
+	}
+	if _, err := client.ListSessions(context.Background(), &bridgev1.ListSessionsRequest{}); err != nil {
+		t.Fatalf("TLS-only session listing: %v", err)
+	}
+}
 
 func TestDiscoverClientCertForHostnamePrefersLocalHostname(t *testing.T) {
 	certsDir := t.TempDir()

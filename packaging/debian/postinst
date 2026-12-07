@@ -9,6 +9,8 @@ echo ""
 if [ "${1:-}" = configure ] && [ -n "${2:-}" ]; then
   echo "AI Agent Bridge upgraded from $2."
   echo "The package does not restart running user services; the old server binary may still be running."
+  echo "As the bridge login user, run 'bridgectl update' to restart the server on this version and run doctor."
+  echo "Or restart it by hand:"
   echo "As the bridge login user, finish active sessions and check versions:"
   echo "  bridgectl session list"
   echo "  bridgectl doctor"
