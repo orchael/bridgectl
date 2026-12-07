@@ -69,7 +69,7 @@ dev-server-goroutines:
 
 dev-server-stop: build
 	@if $(DEV_BRIDGECTL) server status 2>/dev/null | grep -q "Server: running"; then \
-		$(DEV_BRIDGECTL) server stop; \
+		$(DEV_BRIDGECTL) server stop --direct; \
 	else \
 		echo "Repository-local bridgectl server is not running."; \
 	fi

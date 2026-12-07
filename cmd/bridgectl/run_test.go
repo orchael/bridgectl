@@ -13,6 +13,24 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestLocalServerStartCommandUsesDirectModeAndIsolatedState(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	t.Setenv(envClientPass, "test-secret")
+	t.Setenv(envEnrollKey, "test-secret")
+	cmd := localServerStartCommand("/tmp/bridgectl-test")
+	if got := strings.Join(cmd.Args, " "); got != "/tmp/bridgectl-test server start --direct" {
+		t.Fatalf("automatic server command = %q", got)
+	}
+	joinedEnv := "\n" + strings.Join(cmd.Env, "\n") + "\n"
+	if !strings.Contains(joinedEnv, "\nBRIDGECTL_STATE_DIR="+stateDir+"\n") {
+		t.Fatal("automatic server command lost the isolated state directory")
+	}
+	if strings.Contains(joinedEnv, "\n"+envClientPass+"=") || strings.Contains(joinedEnv, "\n"+envEnrollKey+"=") {
+		t.Fatal("automatic server command retained machine credentials")
+	}
+}
+
 func TestFormatStartSessionError_SetupCommandFailed(t *testing.T) {
 	grpcErr := status.Errorf(codes.FailedPrecondition,
 		"start session: repo setup failed: command failed: exit status 254; output: line one\nline two\nline three")
