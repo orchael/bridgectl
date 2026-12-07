@@ -52,7 +52,8 @@ bin/bridgectl session start --provider echo .
 Type a short test message and press Enter. Wait at least 30 seconds for delivery and
 check the Bridge S3 prefix for new gzip-compressed JSON objects containing `user_input` and
 `provider_output`. Press **Ctrl-]** to detach. Use the same state-directory
-export for `whoami`, `doctor`, `session list`, and `server stop`; otherwise those
+export for `whoami`, `doctor`, and `session list`. Stop the isolated server with
+`bin/bridgectl server stop --direct` while that export is set; otherwise those
 commands target your normal installation. The daemon reads the repository config
 explicitly; login updates only the seeded config and credentials in `/tmp`.
 State includes the socket, enrollment, and telemetry spool.

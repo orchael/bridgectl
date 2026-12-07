@@ -91,23 +91,116 @@ func TestIsolatedStateRequiresDirectServerAction(t *testing.T) {
 
 func TestParseSystemdUnitState(t *testing.T) {
 	tests := []struct {
-		name, output, state string
-		active, wantErr     bool
+		name, output, state, activeState string
+		wantErr                          bool
 	}{
-		{name: "loaded", output: "LoadState=loaded\nActiveState=active\n", state: "loaded", active: true},
-		{name: "absent", output: "LoadState=not-found\nActiveState=inactive\n", state: "not-found"},
+		{name: "loaded", output: "LoadState=loaded\nActiveState=active\n", state: "loaded", activeState: "active"},
+		{name: "activating", output: "LoadState=loaded\nActiveState=activating\n", state: "loaded", activeState: "activating"},
+		{name: "absent", output: "LoadState=not-found\nActiveState=inactive\n", state: "not-found", activeState: "inactive"},
 		{name: "masked", output: "LoadState=masked\nActiveState=inactive\n", wantErr: true},
 		{name: "error", output: "LoadState=error\nActiveState=inactive\n", wantErr: true},
 		{name: "bad setting", output: "LoadState=bad-setting\nActiveState=inactive\n", wantErr: true},
 		{name: "missing", output: "ActiveState=inactive\n", wantErr: true},
+		{name: "missing active", output: "LoadState=loaded\n", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			state, active, err := parseSystemdUnitState([]byte(tt.output))
-			if (err != nil) != tt.wantErr || state != tt.state || active != tt.active {
-				t.Fatalf("parseSystemdUnitState(%q) = %q, %v, %v", tt.output, state, active, err)
+			state, activeState, err := parseSystemdUnitState([]byte(tt.output))
+			if (err != nil) != tt.wantErr || state != tt.state || activeState != tt.activeState {
+				t.Fatalf("parseSystemdUnitState(%q) = %q, %q, %v", tt.output, state, activeState, err)
 			}
 		})
+	}
+}
+
+func TestSystemdStopDelegatesActivatingUnit(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return true }
+	var stopped bool
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=loaded\nActiveState=activating\n"), nil
+			}
+			return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+		}
+		if strings.Join(args, " ") != "--user stop bridge.service" {
+			t.Fatalf("unexpected manager command: %v", args)
+		}
+		stopped = true
+		return nil, nil
+	}
+	if handled, err := runManagedServerAction(newServerStopCmd(), "stop"); !handled || err != nil || !stopped {
+		t.Fatalf("activating unit stop: handled=%v, err=%v, stopped=%v", handled, err, stopped)
+	}
+}
+
+func TestSystemdStartRejectsExistingDirectServer(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return true }
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatal("must not start a service alongside a direct server")
+		}
+		if args[2] == "bridge.service" {
+			return []byte("LoadState=loaded\nActiveState=inactive\n"), nil
+		}
+		return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+	}
+	if handled, err := runManagedServerAction(newServerStartCmd(), "start"); !handled || err == nil || !strings.Contains(err.Error(), "--direct") {
+		t.Fatalf("direct server conflict: handled=%v, err=%v", handled, err)
+	}
+}
+
+func TestLaunchAgentRejectsUnownedDirectServer(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "darwin"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	home, stateDir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	if err := os.MkdirAll(filepath.Dir(launchAgentPlistPath(home)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launchAgentPlistPath(home), []byte("plist"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "server.pid"), []byte("1234"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[0] != "print" {
+			t.Fatal("must not manage an agent alongside a direct server")
+		}
+		return []byte("pid = 5678\n"), nil
+	}
+	oldRunning := launchAgentServerRunning
+	launchAgentServerRunning = func(string) bool { return true }
+	t.Cleanup(func() { launchAgentServerRunning = oldRunning })
+	for _, action := range []string{"start", "stop"} {
+		cmd := newServerStartCmd()
+		if action == "stop" {
+			cmd = newServerStopCmd()
+		}
+		if handled, err := runLaunchdServerAction(cmd, action); !handled || err == nil || !strings.Contains(err.Error(), "--direct") {
+			t.Fatalf("unowned %s: handled=%v, err=%v", action, handled, err)
+		}
+	}
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[0] != "print" {
+			t.Fatal("must not bootstrap an agent alongside a direct server")
+		}
+		return []byte("Could not find service"), errors.New("exit status 113")
+	}
+	if handled, err := runLaunchdServerAction(newServerStartCmd(), "start"); !handled || err == nil || !strings.Contains(err.Error(), "--direct") {
+		t.Fatalf("unloaded agent conflict: handled=%v, err=%v", handled, err)
+	}
+	if !launchAgentOwnsServer([]byte("pid = 1234\n")) {
+		t.Fatal("matching agent PID should own the running server")
 	}
 }
 

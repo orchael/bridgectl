@@ -23,6 +23,9 @@ var serverServiceCommand = func(timeout time.Duration, name string, args ...stri
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
 }
 
+var systemdServerRunning = localserver.IsServerRunning
+var launchAgentServerRunning = localserver.IsServerRunning
+
 func inServerService() bool {
 	if currentGOOS == "darwin" {
 		return os.Getppid() == 1
@@ -62,8 +65,8 @@ func runManagedServerAction(cmd *cobra.Command, action string) (bool, error) {
 }
 
 type systemdUnit struct {
-	name   string
-	active bool
+	name        string
+	activeState string
 }
 
 func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
@@ -76,12 +79,12 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 		if err != nil {
 			return true, fmt.Errorf("inspect systemd user unit %s: %w: %s (use --direct to bypass systemd)", unit, err, strings.TrimSpace(string(out)))
 		}
-		state, active, err := parseSystemdUnitState(out)
+		state, activeState, err := parseSystemdUnitState(out)
 		if err != nil {
 			return true, fmt.Errorf("inspect systemd user unit %s: %w (use --direct to bypass systemd)", unit, err)
 		}
 		if state == "loaded" {
-			loaded = append(loaded, systemdUnit{name: unit, active: active})
+			loaded = append(loaded, systemdUnit{name: unit, activeState: activeState})
 		}
 	}
 	if len(loaded) == 0 {
@@ -90,9 +93,9 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	selected := loaded[0]
 	if len(loaded) > 1 {
 		switch {
-		case loaded[0].active && !loaded[1].active:
+		case systemdUnitOperating(loaded[0].activeState) && !systemdUnitOperating(loaded[1].activeState):
 			selected = loaded[0]
-		case loaded[1].active && !loaded[0].active:
+		case systemdUnitOperating(loaded[1].activeState) && !systemdUnitOperating(loaded[0].activeState):
 			selected = loaded[1]
 		default:
 			return true, fmt.Errorf("both bridge.service and bridgectl.service are configured; choose one with systemctl --user or use --direct")
@@ -101,8 +104,11 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	if err := checkManagedStartFlags(cmd, action); err != nil {
 		return true, err
 	}
-	if action == "stop" && !selected.active && localserver.IsServerRunning("") {
+	if action == "stop" && selected.activeState == "inactive" && systemdServerRunning("") {
 		return true, fmt.Errorf("%s is inactive while a bridge server is running; use --direct to stop the direct server", selected.name)
+	}
+	if action == "start" && (selected.activeState == "inactive" || selected.activeState == "failed") && systemdServerRunning("") {
+		return true, fmt.Errorf("%s is stopped while a direct bridge server is running; stop it with --direct before starting the service", selected.name)
 	}
 	out, err := serverServiceCommand(2*time.Minute, "systemctl", "--user", action, selected.name)
 	if err != nil {
@@ -112,22 +118,34 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	return true, err
 }
 
-func parseSystemdUnitState(out []byte) (state string, active bool, err error) {
+func systemdUnitOperating(state string) bool {
+	switch state {
+	case "active", "activating", "reloading", "deactivating":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseSystemdUnitState(out []byte) (state, activeState string, err error) {
 	for _, line := range strings.Split(string(out), "\n") {
 		if value, ok := strings.CutPrefix(line, "LoadState="); ok {
 			state = strings.TrimSpace(value)
 		}
 		if value, ok := strings.CutPrefix(line, "ActiveState="); ok {
-			active = strings.TrimSpace(value) == "active"
+			activeState = strings.TrimSpace(value)
 		}
 	}
 	switch state {
 	case "loaded", "not-found":
-		return state, active, nil
+		if activeState == "" {
+			return "", "", fmt.Errorf("systemctl show did not report ActiveState")
+		}
+		return state, activeState, nil
 	case "":
-		return "", false, fmt.Errorf("systemctl show did not report LoadState")
+		return "", "", fmt.Errorf("systemctl show did not report LoadState")
 	default:
-		return "", false, fmt.Errorf("systemd unit has LoadState=%s", state)
+		return "", "", fmt.Errorf("systemd unit has LoadState=%s", state)
 	}
 }
 
@@ -154,14 +172,15 @@ func runLaunchdServerAction(cmd *cobra.Command, action string) (bool, error) {
 			return true, fmt.Errorf("inspect launch agent %s: %w: %s", target, err, strings.TrimSpace(string(out)))
 		}
 	}
+	serverRunning := launchAgentServerRunning("")
+	if serverRunning && (!loaded || !launchAgentOwnsServer(out)) {
+		return true, fmt.Errorf("a direct bridge server is running; stop it with --direct before managing the launch agent")
+	}
 	if action == "stop" && !loaded {
-		if localserver.IsServerRunning("") {
-			return true, fmt.Errorf("launch agent is unloaded while a bridge server is running; use --direct to stop the direct server")
-		}
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Launch agent is already stopped.")
 		return true, err
 	}
-	if action == "start" && loaded && localserver.IsServerRunning("") {
+	if action == "start" && loaded && serverRunning {
 		return true, fmt.Errorf("server already running under launchd")
 	}
 	var args []string
@@ -178,6 +197,20 @@ func runLaunchdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s via launchd.\n", serverActionVerb(action), launchAgentLabel)
 	return true, err
+}
+
+func launchAgentOwnsServer(output []byte) bool {
+	pidData, err := os.ReadFile(localserver.PIDPath())
+	if err != nil {
+		return false
+	}
+	serverPID := strings.TrimSpace(string(pidData))
+	for _, line := range strings.Split(string(output), "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "pid = "); ok && strings.TrimSpace(value) == serverPID {
+			return true
+		}
+	}
+	return false
 }
 
 func checkManagedStartFlags(cmd *cobra.Command, action string) error {
