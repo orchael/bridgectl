@@ -27,7 +27,7 @@ The server obtains its TLS certificate from Step CA automatically.
 ### Manual setup
 
 ```bash
-bridgectl server start \
+bridgectl server start --direct \
   --listen 0.0.0.0:9445 \
   --san myhost.example.com \
   --step-ca-url https://step-ca.example.com \

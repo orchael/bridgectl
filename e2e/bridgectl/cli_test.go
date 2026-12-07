@@ -2406,7 +2406,7 @@ func (s *CLISuite) TestSecurityModeFlag() {
 	stateDir := s.testStateDir()
 
 	// --mode with an invalid value should fail.
-	cmd := exec.Command(cliBinary, "server", "start", "--mode", "insecure", "--listen", "127.0.0.1:0")
+	cmd := exec.Command(cliBinary, "server", "start", "--direct", "--mode", "insecure", "--listen", "127.0.0.1:0")
 	cmd.Env = append(os.Environ(), "BRIDGECTL_STATE_DIR="+stateDir)
 	out, err := cmd.CombinedOutput()
 	s.Assert().Error(err, "invalid --mode should fail")

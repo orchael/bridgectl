@@ -46,7 +46,7 @@ service never exposes runtime internals. Set `BRIDGECTL_PPROF_ADDR` (loopback
 only, no auth) before starting the server:
 
 ```bash
-BRIDGECTL_PPROF_ADDR=127.0.0.1:6061 bin/bridgectl server start --config ...
+BRIDGECTL_PPROF_ADDR=127.0.0.1:6061 bin/bridgectl server start --direct --config ...
 ```
 
 While the high-CPU condition is reproducing, capture a profile and a

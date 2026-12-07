@@ -78,7 +78,7 @@ mkdir -p ~/.config/bridgectl/certs
 curl -sk https://ca-host.tailnet-name.ts.net:9443/roots \
   | jq -r '.crts[0]' > ~/.config/bridgectl/certs/step-ca-root.crt
 
-bin/bridgectl server start \
+bin/bridgectl server start --direct \
   --listen 100.a.a.a:9445 \
   --san machine-a.tailnet-name.ts.net \
   --step-ca-url https://ca-host.tailnet-name.ts.net:9443 \
@@ -101,7 +101,7 @@ mkdir -p ~/.config/bridgectl/certs
 curl -sk https://ca-host.tailnet-name.ts.net:9443/roots \
   | jq -r '.crts[0]' > ~/.config/bridgectl/certs/step-ca-root.crt
 
-bin/bridgectl server start \
+bin/bridgectl server start --direct \
   --listen 100.b.b.b:9445 \
   --san machine-b.tailnet-name.ts.net \
   --step-ca-url https://ca-host.tailnet-name.ts.net:9443 \

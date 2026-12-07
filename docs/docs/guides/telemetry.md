@@ -39,7 +39,7 @@ install -d -m 700 "$BRIDGECTL_STATE_DIR"
 # Keep an existing test enrollment config if this is a repeated run.
 test -e "$BRIDGECTL_STATE_DIR/bridge.yaml" || (umask 077; cp config.yaml "$BRIDGECTL_STATE_DIR/bridge.yaml")
 bin/bridgectl login --bridge https://bridge.orchael.dev
-bin/bridgectl server start --config ./config.yaml --log-level info
+bin/bridgectl server start --direct --config ./config.yaml --log-level info
 ```
 
 In a second terminal, from the same repository root:

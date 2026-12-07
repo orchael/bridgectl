@@ -277,7 +277,7 @@ snapshot after automatic token refresh; the local `auth.json` is authoritative.
 Use `--db-path` to persist session metadata and PTY chunks:
 
 ```bash
-bin/bridgectl server start --db-path ~/.config/bridgectl/sessions.db
+bin/bridgectl server start --direct --db-path ~/.config/bridgectl/sessions.db
 ```
 
 On restart, terminal session history can be replayed as terminal history.

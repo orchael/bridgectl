@@ -5,7 +5,7 @@ After=default.target
 
 [Service]
 Type=notify
-ExecStart=/usr/bin/bridgectl server start
+ExecStart=/usr/bin/bridgectl server start --direct
 Restart=on-failure
 RestartSec=5s
 Environment=HOME=%h

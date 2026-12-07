@@ -10,7 +10,7 @@ From the repository root:
 
 ```bash
 make build-cli
-bin/bridgectl server start
+bin/bridgectl server start --direct
 ```
 
 Without `--listen`, the server runs in local mode on a Unix socket with no network listener. Keep this terminal open.
