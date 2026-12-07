@@ -78,7 +78,7 @@ func TestNewLaunchAgentSpecUsesTheRunningBinaryPath(t *testing.T) {
 			spec, err := newLaunchAgentSpec(exe, "/Users/example", "/usr/bin:/bin")
 			require.NoError(t, err)
 			require.Equal(t, exe, spec.Program)
-			require.Equal(t, []string{"server", "start"}, spec.Args)
+			require.Equal(t, []string{"server", "start", "--direct"}, spec.Args)
 
 			out, err := renderLaunchAgentPlist(spec)
 			require.NoError(t, err)

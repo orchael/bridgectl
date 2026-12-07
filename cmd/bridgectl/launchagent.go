@@ -170,7 +170,7 @@ func newLaunchAgentSpec(exePath, home, currentPath string) (launchAgentSpec, err
 	return launchAgentSpec{
 		Label:      launchAgentLabel,
 		Program:    resolved,
-		Args:       []string{"server", "start"},
+		Args:       []string{"server", "start", "--direct"},
 		Path:       prependToPath(currentPath, filepath.Dir(resolved)),
 		Home:       home,
 		StdoutPath: filepath.Join(logDir, "bridgectl.log"),

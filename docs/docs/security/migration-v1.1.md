@@ -78,7 +78,7 @@ v1.1 adds these commands:
 
 | Command | Purpose |
 |---------|---------|
-| `bridgectl server start --mode tls\|mtls\|local` | Explicit security mode |
+| `bridgectl server start --direct --mode tls\|mtls\|local` | Explicit security mode |
 | `bridgectl enrollment create --identity NAME` | Create one-time enrollment token |
 | `bridgectl identity show` | Show certificate identity details |
 | `bridgectl identity renew` | Trigger immediate certificate renewal |

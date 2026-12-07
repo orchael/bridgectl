@@ -108,10 +108,10 @@ make build-cli
 ### 3. Start the daemon
 
 ```bash
-bin/bridgectl server start
+bin/bridgectl server start --direct
 ```
 
-This starts the bridge in local Unix socket mode. Use `bin/bridgectl server start --listen <tailscale-ip>:9445` when you want secure remote access over Tailscale.
+This starts the bridge in local Unix socket mode. Use `bin/bridgectl server start --direct --listen <tailscale-ip>:9445` when you want secure remote access over Tailscale.
 
 ### 4. Try an interactive session
 
@@ -296,7 +296,7 @@ telemetry:
 ```
 
 ```bash
-bin/bridgectl server start --config config/bridge.yaml
+bin/bridgectl server start --direct --config config/bridge.yaml
 bin/bridgectl telemetry report --events ~/.config/bridgectl/telemetry/segments --since 24h
 bin/bridgectl telemetry export --events ~/.config/bridgectl/telemetry/segments --since 24h --format json
 ```

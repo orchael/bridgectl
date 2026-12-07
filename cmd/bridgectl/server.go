@@ -126,6 +126,7 @@ func newServerCmd() *cobra.Command {
 
 func newServerStartCmd() *cobra.Command {
 	var (
+		direct                        bool
 		listenAddr                    string
 		securityMode                  string
 		serverSANs                    []string
@@ -144,8 +145,10 @@ func newServerStartCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "start",
-		Short: "Start the bridge server in the foreground",
-		Long: `Start the bridge server. By default it runs in local mode on a unix
+		Short: "Start the bridge server using its configured service or in the foreground",
+		Long: `Start the configured systemd user service or macOS launch agent when installed.
+Use --direct to run the server in the foreground, including when passing
+server configuration flags. In direct mode it runs in local mode on a unix
 socket with no authentication. Use --listen to bind to a TCP address
 with mTLS + JWT for remote access (e.g. over a WireGuard VPN).
 
@@ -157,6 +160,12 @@ certificate issuance to a Step CA instance instead of auto-generating.
 The 'step' CLI must be on PATH. Suitable for teams with existing OIDC
 infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !direct && !inServerService() {
+				handled, err := runManagedServerAction(cmd, "start")
+				if handled || err != nil {
+					return err
+				}
+			}
 			if localserver.IsServerRunning("") {
 				return fmt.Errorf("server already running")
 			}
@@ -254,6 +263,7 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 	}
 
 	cmd.Flags().StringVar(&securityMode, "mode", "", "security mode: local, tls, or mtls (default: auto-detect from --listen)")
+	cmd.Flags().BoolVar(&direct, "direct", false, "run the server directly in the foreground, bypassing the OS service manager")
 	cmd.Flags().StringVar(&listenAddr, "listen", "", "TCP address for secure mode (e.g. 10.0.0.1:9445 or 0.0.0.0:9445)")
 	cmd.Flags().StringSliceVar(&serverSANs, "san", nil, "additional server cert SANs (DNS names or IPs)")
 	cmd.Flags().StringVar(&configPath, "config", "", "path to YAML config file (merged with flag values; flags take precedence)")
@@ -373,10 +383,17 @@ func newServerStatusCmd() *cobra.Command {
 }
 
 func newServerStopCmd() *cobra.Command {
+	var direct bool
 	cmd := &cobra.Command{
 		Use:   "stop",
 		Short: "Stop the bridge server",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !direct {
+				handled, err := runManagedServerAction(cmd, "stop")
+				if handled || err != nil {
+					return err
+				}
+			}
 			pidData, err := os.ReadFile(localserver.PIDPath())
 			if err != nil {
 				return fmt.Errorf("no server PID file found (is the server running?)")
@@ -423,6 +440,7 @@ func newServerStopCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&direct, "direct", false, "signal the server process directly, bypassing the OS service manager")
 	return cmd
 }
 

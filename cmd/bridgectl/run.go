@@ -204,7 +204,7 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 }
 
 // ensureServer ensures a bridge server is running. If none is found, it spawns
-// "bridgectl server start" as a background process in local mode and
+// "bridgectl server start --direct" as a background process in local mode and
 // waits for it to become healthy. For secure mode, the user must start the
 // server explicitly with --listen.
 func ensureServer() error {
@@ -223,12 +223,7 @@ func ensureServer() error {
 		return fmt.Errorf("find executable: %w", err)
 	}
 
-	cmd := exec.Command(self, "server", "start")
-	cmd.Env = withoutMachineCredentials(os.Environ())
-	setDetachedProcess(cmd)
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	cmd.Stdin = nil
+	cmd := localServerStartCommand(self)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start server process: %w", err)
 	}
@@ -244,6 +239,13 @@ func ensureServer() error {
 		}
 	}
 	return fmt.Errorf("server did not start within 5s")
+}
+
+func localServerStartCommand(self string) *exec.Cmd {
+	cmd := exec.Command(self, "server", "start", "--direct")
+	cmd.Env = withoutMachineCredentials(os.Environ())
+	setDetachedProcess(cmd)
+	return cmd
 }
 
 // withoutMachineCredentials drops enrollment secrets so a daemon spawned during

@@ -85,7 +85,7 @@ bridgectl re-issues it from the local CA when less than 1/3 of its lifetime rema
 - from the running server's hourly renewal check
 - on `bridgectl identity renew`
 
-If the secure server was stopped for longer than the certificate's lifetime, local commands fail with `the local-client certificate ... expired on ...`. Restart the server (`bridgectl server start --listen ...`) to re-issue it.
+If the secure server was stopped for longer than the certificate's lifetime, local commands fail with `the local-client certificate ... expired on ...`. Restart the server (`bridgectl server start --direct --listen ...`) to re-issue it.
 
 ## Failure handling
 
