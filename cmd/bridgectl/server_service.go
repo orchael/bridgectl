@@ -24,14 +24,33 @@ var serverServiceCommand = func(timeout time.Duration, name string, args ...stri
 }
 
 func inServerService() bool {
-	return os.Getenv("INVOCATION_ID") != "" ||
-		(currentGOOS == "darwin" && os.Getppid() == 1)
+	if currentGOOS == "darwin" {
+		return os.Getppid() == 1
+	}
+	if currentGOOS != "linux" {
+		return false
+	}
+	invocationID := os.Getenv("INVOCATION_ID")
+	if invocationID == "" {
+		return false
+	}
+	for _, unit := range []string{"bridge.service", "bridgectl.service"} {
+		out, err := serverServiceCommand(5*time.Second, "systemctl", "--user", "show", unit, "-p", "InvocationID")
+		value, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "InvocationID=")
+		if err == nil && ok && value == invocationID {
+			return true
+		}
+	}
+	return false
 }
 
 // runManagedServerAction handles an installed user service. It returns false
 // only when no supported service is configured, so callers can use the direct
 // implementation. Manager errors never silently fall back to PID signalling.
 func runManagedServerAction(cmd *cobra.Command, action string) (bool, error) {
+	if (currentGOOS == "linux" || currentGOOS == "darwin") && os.Getenv("BRIDGECTL_STATE_DIR") != "" {
+		return true, fmt.Errorf("BRIDGECTL_STATE_DIR is set; use --direct to manage this isolated server")
+	}
 	switch currentGOOS {
 	case "linux":
 		return runSystemdServerAction(cmd, action)
@@ -57,8 +76,12 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 		if err != nil {
 			return true, fmt.Errorf("inspect systemd user unit %s: %w: %s (use --direct to bypass systemd)", unit, err, strings.TrimSpace(string(out)))
 		}
-		if strings.Contains(string(out), "LoadState=loaded") {
-			loaded = append(loaded, systemdUnit{name: unit, active: strings.Contains(string(out), "ActiveState=active")})
+		state, active, err := parseSystemdUnitState(out)
+		if err != nil {
+			return true, fmt.Errorf("inspect systemd user unit %s: %w (use --direct to bypass systemd)", unit, err)
+		}
+		if state == "loaded" {
+			loaded = append(loaded, systemdUnit{name: unit, active: active})
 		}
 	}
 	if len(loaded) == 0 {
@@ -87,6 +110,25 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s via systemd.\n", serverActionVerb(action), selected.name)
 	return true, err
+}
+
+func parseSystemdUnitState(out []byte) (state string, active bool, err error) {
+	for _, line := range strings.Split(string(out), "\n") {
+		if value, ok := strings.CutPrefix(line, "LoadState="); ok {
+			state = strings.TrimSpace(value)
+		}
+		if value, ok := strings.CutPrefix(line, "ActiveState="); ok {
+			active = strings.TrimSpace(value) == "active"
+		}
+	}
+	switch state {
+	case "loaded", "not-found":
+		return state, active, nil
+	case "":
+		return "", false, fmt.Errorf("systemctl show did not report LoadState")
+	default:
+		return "", false, fmt.Errorf("systemd unit has LoadState=%s", state)
+	}
 }
 
 func runLaunchdServerAction(cmd *cobra.Command, action string) (bool, error) {

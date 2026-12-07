@@ -152,7 +152,9 @@ bridgectl server renew-cert
 (`bridge.service` or `bridgectl.service`) or the installed launch agent on macOS.
 If neither is configured, they use the direct process commands. Use `--direct`
 to run the foreground server or signal its PID, including when testing with a
-separate state directory. Server configuration flags apply only with `--direct`
+separate state directory. When `BRIDGECTL_STATE_DIR` is set, `server start` and
+`server stop` require `--direct` so they cannot control the installed service.
+Server configuration flags apply only with `--direct`
 when a managed service is installed; configure the service itself for managed
 starts. The packaged systemd unit and installed launch agent invoke
 `server start --direct` to avoid delegating back to their managers.

@@ -15,7 +15,6 @@ func TestServerCommandsUseSystemdUnit(t *testing.T) {
 	currentGOOS = "linux"
 	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
 	t.Setenv("INVOCATION_ID", "")
-	t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
 	var calls []string
 	serverServiceCommand = func(_ time.Duration, name string, args ...string) ([]byte, error) {
 		call := name + " " + strings.Join(args, " ")
@@ -49,12 +48,66 @@ func TestServerCommandsUseSystemdUnit(t *testing.T) {
 }
 
 func TestSystemdInvocationRunsDirectly(t *testing.T) {
-	oldOS := currentGOOS
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
 	currentGOOS = "linux"
-	t.Cleanup(func() { currentGOOS = oldOS })
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
 	t.Setenv("INVOCATION_ID", "managed-test-invocation")
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[2] == "bridge.service" {
+			return []byte("InvocationID=managed-test-invocation\n"), nil
+		}
+		return []byte("InvocationID=\n"), nil
+	}
 	if !inServerService() {
 		t.Fatal("systemd invocation must bypass service delegation")
+	}
+	serverServiceCommand = func(_ time.Duration, _ string, _ ...string) ([]byte, error) {
+		return []byte("InvocationID=another-service\n"), nil
+	}
+	if inServerService() {
+		t.Fatal("unrelated systemd invocation must not bypass service delegation")
+	}
+}
+
+func TestIsolatedStateRequiresDirectServerAction(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
+	serverServiceCommand = func(_ time.Duration, _ string, _ ...string) ([]byte, error) {
+		t.Fatal("isolated state must not invoke the installed service")
+		return nil, nil
+	}
+	for _, action := range []string{"start", "stop"} {
+		cmd := newServerStartCmd()
+		if action == "stop" {
+			cmd = newServerStopCmd()
+		}
+		if handled, err := runManagedServerAction(cmd, action); !handled || err == nil || !strings.Contains(err.Error(), "use --direct") {
+			t.Fatalf("isolated %s: handled=%v, err=%v", action, handled, err)
+		}
+	}
+}
+
+func TestParseSystemdUnitState(t *testing.T) {
+	tests := []struct {
+		name, output, state string
+		active, wantErr     bool
+	}{
+		{name: "loaded", output: "LoadState=loaded\nActiveState=active\n", state: "loaded", active: true},
+		{name: "absent", output: "LoadState=not-found\nActiveState=inactive\n", state: "not-found"},
+		{name: "masked", output: "LoadState=masked\nActiveState=inactive\n", wantErr: true},
+		{name: "error", output: "LoadState=error\nActiveState=inactive\n", wantErr: true},
+		{name: "bad setting", output: "LoadState=bad-setting\nActiveState=inactive\n", wantErr: true},
+		{name: "missing", output: "ActiveState=inactive\n", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state, active, err := parseSystemdUnitState([]byte(tt.output))
+			if (err != nil) != tt.wantErr || state != tt.state || active != tt.active {
+				t.Fatalf("parseSystemdUnitState(%q) = %q, %v, %v", tt.output, state, active, err)
+			}
+		})
 	}
 }
 
@@ -148,7 +201,7 @@ func TestServerCommandsUseLaunchAgent(t *testing.T) {
 		return nil, nil
 	}
 	cmd := newServerStartCmd()
-	if err := cmd.Execute(); err != nil {
+	if handled, err := runLaunchdServerAction(cmd, "start"); !handled || err != nil {
 		t.Fatal(err)
 	}
 	if got := calls[len(calls)-1]; got != "launchctl bootstrap "+launchctlDomain()+" "+plist {
@@ -160,14 +213,14 @@ func TestServerCommandsUseLaunchAgent(t *testing.T) {
 		return nil, nil
 	}
 	cmd = newServerStopCmd()
-	if err := cmd.Execute(); err != nil {
+	if handled, err := runLaunchdServerAction(cmd, "stop"); !handled || err != nil {
 		t.Fatal(err)
 	}
 	if got := calls[len(calls)-1]; got != "launchctl bootout "+launchctlDomain()+"/"+launchAgentLabel {
 		t.Fatalf("launchd stop = %q", got)
 	}
 	cmd = newServerStartCmd()
-	if err := cmd.Execute(); err != nil {
+	if handled, err := runLaunchdServerAction(cmd, "start"); !handled || err != nil {
 		t.Fatal(err)
 	}
 	if got := calls[len(calls)-1]; got != "launchctl kickstart "+launchctlDomain()+"/"+launchAgentLabel {
