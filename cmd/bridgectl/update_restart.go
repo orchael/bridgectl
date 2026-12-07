@@ -234,7 +234,7 @@ func prepareUpdate(cmd *cobra.Command, force bool) (plan updatePlan, retErr erro
 		}
 		if !serverHonorsUpdateSafeguards(snap.version) {
 			if !force {
-				return plan, fmt.Errorf("the running server (%s) predates the update safeguards that stop a session from starting during the restart, so update will not restart it automatically. Restart it with bridgectl server restart when no sessions are active, then rerun bridgectl update, or rerun with --force", displayVersion(snap.version))
+				return plan, fmt.Errorf("the running server (%s) predates the update safeguards that stop a session from starting during the restart, so update will not restart it automatically. When no sessions are active, restart it with bridgectl server stop and bridgectl server start (add --direct to both for a server no service manages), then rerun bridgectl update, or rerun with --force", displayVersion(snap.version))
 			}
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the running server (%s) predates the update safeguards; a session starting during the update may be ended. Continuing because of --force\n", displayVersion(snap.version))
 		}
@@ -422,7 +422,13 @@ func restartServerAfterUpdate(cmd *cobra.Command, plan updatePlan, binary string
 			return fmt.Errorf("after updating to %s: %w", want, err)
 		}
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: server is still unresponsive after update (%v); restarting verified service %s because --force was used\n", err, plan.service)
-		after = serverSnapshot{running: true, pid: plan.before.pid}
+		// Keep the PID the failed probe found: a process that replaced the
+		// server during the install must be verified, not assumed.
+		pid := after.pid
+		if pid == 0 {
+			pid = plan.before.pid
+		}
+		after = serverSnapshot{running: true, pid: pid}
 	}
 	if !plan.before.running && !after.running {
 		_, _ = fmt.Fprintf(out, "No bridgectl server is running; it will start on %s.\n", want)
@@ -432,15 +438,19 @@ func restartServerAfterUpdate(cmd *cobra.Command, plan updatePlan, binary string
 		_, _ = fmt.Fprintf(out, "bridgectl server is already running %s.\n", want)
 		return nil
 	}
-	svc := plan.service
-	if after.running && after.pid > 0 {
+	// The service recorded before the install is used only to bring back a
+	// server the package manager stopped. A running server must be owned by
+	// a verified service now: it may be a different process than before.
+	var svc serverService
+	switch {
+	case !after.running:
+		svc = plan.service
+	case after.pid > 0:
 		current, err := updateServiceForPID(ctx, after.pid)
 		if err != nil {
 			return err
 		}
-		if current.kind != "" {
-			svc = current
-		}
+		svc = current
 	}
 	if svc.kind == "" {
 		pid := after.pid

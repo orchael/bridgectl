@@ -33,6 +33,8 @@ type fakeUpdateServer struct {
 	afterInstall *serverSnapshot
 	// sessionsAfterInstall replaces sessions the same way.
 	sessionsAfterInstall []*bridgev1.GetSessionResponse
+	// probeErrAfterInstall makes probes after the install fail.
+	probeErrAfterInstall error
 }
 
 func (f *fakeUpdateServer) install(t *testing.T) {
@@ -70,6 +72,9 @@ func (f *fakeUpdateServer) simulateInstall() {
 	}
 	if f.sessionsAfterInstall != nil {
 		f.sessions = f.sessionsAfterInstall
+	}
+	if f.probeErrAfterInstall != nil {
+		f.probeErr = f.probeErrAfterInstall
 	}
 }
 
@@ -144,6 +149,8 @@ func TestRestartServerAfterUpdate(t *testing.T) {
 	systemd := serverService{kind: "systemd", name: "bridge.service"}
 	launchd := serverService{kind: "launchd", name: "/agent.plist"}
 	stopped := serverSnapshot{}
+	replaced := running("1.6.0", 12)
+	replacedUnresponsive := serverSnapshot{running: true, pid: 12}
 	tests := []struct {
 		name        string
 		srv         fakeUpdateServer
@@ -158,6 +165,8 @@ func TestRestartServerAfterUpdate(t *testing.T) {
 		{name: "restarts owning unit", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: systemd}, comesBackAs: running("1.8.0", 11)}, wantRestart: []serverService{systemd}, wantOut: "is running 1.8.0"},
 		{name: "restores server the package manager stopped", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: launchd}, afterInstall: &stopped, comesBackAs: running("1.8.0", 11)}, wantRestart: []serverService{launchd}, wantOut: "stopped during the package update"},
 		{name: "unmanaged server is not restarted", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10)}, wantErr: "pid 10) is not run by"},
+		{name: "unverified replacement server is not restarted", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: systemd}, afterInstall: &replaced}, wantErr: "pid 12) is not run by"},
+		{name: "force does not restart service for unverified replacement", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: systemd}, afterInstall: &replacedUnresponsive, probeErrAfterInstall: errors.New("probe failed")}, force: true, wantErr: "pid 12) is not run by"},
 		{name: "sessions started during install block restart", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: systemd}, sessionsAfterInstall: []*bridgev1.GetSessionResponse{session("late", bridgev1.SessionStatus_SESSION_STATUS_RUNNING)}}, wantErr: "started during the update", wantOut: "late"},
 		{name: "force restarts despite late sessions", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: systemd}, sessionsAfterInstall: []*bridgev1.GetSessionResponse{session("late", bridgev1.SessionStatus_SESSION_STATUS_RUNNING)}, comesBackAs: running("1.8.0", 11)}, force: true, wantRestart: []serverService{systemd}},
 		{name: "server comes back on old version", srv: fakeUpdateServer{installed: "1.8.0", state: running("1.6.0", 10), services: map[int]serverService{10: systemd}, comesBackAs: running("1.6.0", 11)}, wantRestart: []serverService{systemd}, wantErr: "running 1.6.0, not 1.8.0"},

@@ -451,20 +451,11 @@ func refreshLaunchAgentAfterBrew(cmd *cobra.Command) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("launch agent plist is not a regular file: %s", plistPath)
 	}
-	binary, err := exec.LookPath("bridgectl")
+	// Resolve the cask's binary through the Homebrew prefix, not PATH, so a
+	// different bridgectl earlier on PATH cannot stand in for the package.
+	binary, err := packageBinary(cmd.Context(), "brew")
 	if err != nil {
 		return err
-	}
-	binary, err = filepath.EvalSymlinks(binary)
-	if err != nil {
-		return err
-	}
-	prefix, err := updateOutput(cmd.Context(), "brew", "--prefix")
-	if err != nil {
-		return err
-	}
-	if !brewOwnsBinary(prefix, binary) {
-		return fmt.Errorf("updated bridgectl is not in the Homebrew Caskroom: %s", binary)
 	}
 	plist, err := os.ReadFile(plistPath)
 	if err != nil {

@@ -54,8 +54,9 @@ bridgectl update --force           # update even with active sessions (ends them
    that reports no version, also stops the update unless `--force` is given:
    such a server does not refuse new sessions during the update or list
    sessions still in setup, so one could start between the check and the
-   restart. Restart it with `bridgectl server restart` when no sessions are
-   active, then rerun `update`. `update` also records which service owns the
+   restart. When no sessions are active, restart it with `bridgectl server
+   stop` and `bridgectl server start` (add `--direct` to both for a server no
+   service manages), then rerun `update`. `update` also records which service owns the
    server process at this point.
 2. **Package upgrade.** The command verifies that the running binary belongs to
    the `bridgectl` apt package or Homebrew cask before changing anything. Apt
@@ -87,8 +88,12 @@ bridgectl update --force           # update even with active sessions (ends them
 
    Before restarting it lists sessions again; if any started while the package
    manager ran, it stops (unless `--force`) and leaves the old server running,
-   so rerun `bridgectl update` once they finish. A server no service owns, such
-   as one started by hand or auto-started by a session, is not restarted,
+   so rerun `bridgectl update` once they finish. The service recorded in step
+   1 is reused only to bring back a server the package manager stopped; a
+   running server, including one that replaced the original during the
+   install, must be owned by a verified service at restart time. A server no
+   service owns, such as one started by hand or auto-started by a session, is
+   not restarted,
    because its original flags cannot be reconstructed; `update` exits with an
    error that says how to restart it. A server that already runs the installed
    version is left alone, so rerunning `update` after an earlier package-only

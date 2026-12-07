@@ -322,7 +322,14 @@ func TestRefreshLaunchAgentAfterBrewUsesNewCaskPath(t *testing.T) {
 	if err := os.WriteFile(newBinary, []byte("new binary"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(newBinary, filepath.Join(bin, "bridgectl")); err != nil {
+	if err := os.MkdirAll(filepath.Join(prefix, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(newBinary, filepath.Join(prefix, "bin", "bridgectl")); err != nil {
+		t.Fatal(err)
+	}
+	// A different bridgectl earlier on PATH must not stand in for the cask.
+	if err := os.WriteFile(filepath.Join(bin, "bridgectl"), []byte("shadow"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "brew"), []byte("#!/bin/sh\necho '"+prefix+"'\n"), 0o700); err != nil {
