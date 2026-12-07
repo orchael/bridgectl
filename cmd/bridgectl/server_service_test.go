@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -238,20 +239,65 @@ func TestSystemdInspectionErrorDoesNotStartDirectServer(t *testing.T) {
 	cmd := newServerStartCmd()
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	if handled, err := runManagedServerAction(cmd, "start"); !handled || err == nil || !strings.Contains(err.Error(), "use --direct") {
+	if handled, err := runManagedServerAction(cmd, "start"); !handled || err == nil || !strings.Contains(err.Error(), "systemd user session") || !strings.Contains(err.Error(), "bridgectl server start --direct") {
 		t.Fatalf("inspection failure: handled=%v, err=%v", handled, err)
 	}
 }
 
-func TestSystemdWithoutConfiguredUnitUsesDirectFallback(t *testing.T) {
+func TestSystemdWithoutConfiguredUnitExplainsFix(t *testing.T) {
+	oldOS, oldCommand, oldDirect := currentGOOS, serverServiceCommand, directServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, directServerRunning = oldOS, oldCommand, oldDirect })
+	directServerRunning = func(string) bool { return false }
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatalf("must not run systemctl %v without an installed unit", args)
+		}
+		return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+	}
+	for _, action := range []string{"start", "stop"} {
+		handled, err := runManagedServerAction(newServerStartCmd(), action)
+		if !handled || err == nil {
+			t.Fatalf("no configured unit %s: handled=%v, err=%v", action, handled, err)
+		}
+		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridge.service", "bridgectl server start --direct", "bridgectl server stop --direct"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s error %q is missing %q", action, err, want)
+			}
+		}
+	}
+}
+
+func TestSystemdMissingSystemctlExplainsFix(t *testing.T) {
 	oldOS, oldCommand := currentGOOS, serverServiceCommand
 	currentGOOS = "linux"
 	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
 	serverServiceCommand = func(_ time.Duration, _ string, _ ...string) ([]byte, error) {
-		return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+		return nil, exec.ErrNotFound
 	}
-	if handled, err := runManagedServerAction(newServerStartCmd(), "start"); handled || err != nil {
-		t.Fatalf("no configured unit: handled=%v, err=%v", handled, err)
+	handled, err := runManagedServerAction(newServerStartCmd(), "start")
+	if !handled || err == nil || !strings.Contains(err.Error(), "systemctl was not found") || !strings.Contains(err.Error(), "--direct") {
+		t.Fatalf("missing systemctl: handled=%v, err=%v", handled, err)
+	}
+}
+
+func TestSystemdActionFailureExplainsFix(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return false }
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=loaded\nActiveState=inactive\n"), nil
+			}
+			return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+		}
+		return []byte("Job for bridge.service failed"), errors.New("exit status 1")
+	}
+	handled, err := runManagedServerAction(newServerStartCmd(), "start")
+	if !handled || err == nil || !strings.Contains(err.Error(), "journalctl --user -u bridge.service") || !strings.Contains(err.Error(), "--direct") {
+		t.Fatalf("failed start: handled=%v, err=%v", handled, err)
 	}
 }
 
@@ -321,16 +367,47 @@ func TestServerCommandsUseLaunchAgent(t *testing.T) {
 	}
 }
 
-func TestLaunchAgentAbsentUsesDirectFallback(t *testing.T) {
-	oldOS, oldCommand := currentGOOS, serverServiceCommand
+func TestLaunchAgentAbsentExplainsFix(t *testing.T) {
+	oldOS, oldCommand, oldDirect := currentGOOS, serverServiceCommand, directServerRunning
 	currentGOOS = "darwin"
-	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, directServerRunning = oldOS, oldCommand, oldDirect })
 	t.Setenv("HOME", t.TempDir())
 	serverServiceCommand = func(_ time.Duration, _ string, _ ...string) ([]byte, error) {
 		t.Fatal("launchctl must not run without an installed agent")
 		return nil, nil
 	}
+	tests := []struct {
+		action  string
+		running bool
+		want    []string
+	}{
+		{action: "start", want: []string{"no macOS launch agent is installed", "bridgectl server install-agent --start", "bridgectl server start --direct"}},
+		{action: "stop", want: []string{"no macOS launch agent is installed", "bridgectl server install-agent --start", "bridgectl server stop --direct"}},
+		{action: "stop", running: true, want: []string{"running outside the service manager", "bridgectl server stop --direct"}},
+	}
+	for _, tt := range tests {
+		directServerRunning = func(string) bool { return tt.running }
+		handled, err := runManagedServerAction(newServerStartCmd(), tt.action)
+		if !handled || err == nil {
+			t.Fatalf("no launch agent %s: handled=%v, err=%v", tt.action, handled, err)
+		}
+		for _, want := range tt.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s (running=%v) error %q is missing %q", tt.action, tt.running, err, want)
+			}
+		}
+	}
+}
+
+func TestUnsupportedOSUsesDirectImplementation(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "windows"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	serverServiceCommand = func(_ time.Duration, _ string, _ ...string) ([]byte, error) {
+		t.Fatal("no service manager on windows")
+		return nil, nil
+	}
 	if handled, err := runManagedServerAction(newServerStartCmd(), "start"); handled || err != nil {
-		t.Fatalf("no launch agent: handled=%v, err=%v", handled, err)
+		t.Fatalf("windows: handled=%v, err=%v", handled, err)
 	}
 }

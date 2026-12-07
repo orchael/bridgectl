@@ -200,7 +200,12 @@ bridgectl server renew-cert
 
 `server start` and `server stop` use the configured systemd user unit on Linux
 (`bridge.service` or `bridgectl.service`) or the installed launch agent on macOS.
-If neither is configured, they use the direct process commands. Use `--direct`
+They never fall back to the direct process commands: if the unit or agent is not
+installed, or `systemctl`/`launchctl` fails, the command exits with an error that
+names the failure, how to fix it (for example
+`bridgectl server install-agent --start` on macOS, or
+`systemctl --user enable --now bridge.service` on Linux), and the `--direct`
+commands to use instead. Use `--direct`
 to run the foreground server or signal its PID, including when testing with a
 separate state directory. When `BRIDGECTL_STATE_DIR` is set, `server start` and
 `server stop` require `--direct` so they cannot control the installed service.
@@ -208,8 +213,7 @@ Server configuration flags apply only with `--direct`
 when a managed service is installed; configure the service itself for managed
 starts. The packaged systemd unit and installed launch agent invoke
 `server start --direct` to avoid delegating back to their managers.
-If the service manager cannot be reached, the command reports that error;
-`--direct` remains available for isolated or foreground runs. When both Linux
+When both Linux
 user units are installed, only the active one is selected automatically.
 
 Common server flags:

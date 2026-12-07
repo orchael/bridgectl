@@ -26,6 +26,10 @@ var serverServiceCommand = func(timeout time.Duration, name string, args ...stri
 var systemdServerRunning = localserver.IsServerRunning
 var launchAgentServerRunning = localserver.IsServerRunning
 
+// directServerRunning reports whether a server is running for the default
+// state directory; managedServiceError uses it to point at stop --direct.
+var directServerRunning = localserver.IsServerRunning
+
 func inServerService() bool {
 	if currentGOOS == "darwin" {
 		return os.Getppid() == 1
@@ -47,9 +51,11 @@ func inServerService() bool {
 	return false
 }
 
-// runManagedServerAction handles an installed user service. It returns false
-// only when no supported service is configured, so callers can use the direct
-// implementation. Manager errors never silently fall back to PID signalling.
+// runManagedServerAction handles an installed user service. On Linux and macOS
+// it always handles the action: a missing, unreachable, or failing service
+// manager is reported as an error that says how to fix it and how to use
+// --direct, never silently replaced by the direct implementation. It returns
+// false only on platforms without a supported service manager.
 func runManagedServerAction(cmd *cobra.Command, action string) (bool, error) {
 	if (currentGOOS == "linux" || currentGOOS == "darwin") && os.Getenv("BRIDGECTL_STATE_DIR") != "" {
 		return true, fmt.Errorf("BRIDGECTL_STATE_DIR is set; use --direct to manage this isolated server")
@@ -74,21 +80,29 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	for _, unit := range []string{"bridge.service", "bridgectl.service"} {
 		out, err := serverServiceCommand(5*time.Second, "systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState")
 		if errors.Is(err, exec.ErrNotFound) {
-			return false, nil
+			return true, managedServiceError(action,
+				fmt.Sprintf("cannot %s the bridge server with systemd: systemctl was not found on PATH.", action),
+				"Run bridgectl on a host with a systemd user session, or manage the server directly as shown below.")
 		}
 		if err != nil {
-			return true, fmt.Errorf("inspect systemd user unit %s: %w: %s (use --direct to bypass systemd)", unit, err, strings.TrimSpace(string(out)))
+			return true, managedServiceError(action,
+				fmt.Sprintf("cannot %s the bridge server with systemd: inspecting user unit %s failed: %v: %s", action, unit, err, strings.TrimSpace(string(out))),
+				"Make sure a systemd user session is running for this user. Shells opened with sudo or su have none; log in as the user directly, and run 'loginctl enable-linger $USER' so the user manager keeps running without a login session.")
 		}
 		state, activeState, err := parseSystemdUnitState(out)
 		if err != nil {
-			return true, fmt.Errorf("inspect systemd user unit %s: %w (use --direct to bypass systemd)", unit, err)
+			return true, managedServiceError(action,
+				fmt.Sprintf("cannot %s the bridge server with systemd: user unit %s is unusable: %v", action, unit, err),
+				fmt.Sprintf("Check it with 'systemctl --user status %s'. A masked unit can be restored with 'systemctl --user unmask %s'; after editing a unit file run 'systemctl --user daemon-reload'.", unit, unit))
 		}
 		if state == "loaded" {
 			loaded = append(loaded, systemdUnit{name: unit, activeState: activeState})
 		}
 	}
 	if len(loaded) == 0 {
-		return false, nil
+		return true, managedServiceError(action,
+			fmt.Sprintf("cannot %s the bridge server: no systemd user service is installed (looked for bridge.service and bridgectl.service).", action),
+			"Install the bridgectl .deb package, which provides /usr/lib/systemd/user/bridge.service, or copy packaging/bridge.user.service to ~/.config/systemd/user/bridge.service. Then run:\n  systemctl --user daemon-reload\n  systemctl --user enable --now bridge.service")
 	}
 	selected := loaded[0]
 	if len(loaded) > 1 {
@@ -112,7 +126,9 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	}
 	out, err := serverServiceCommand(2*time.Minute, "systemctl", "--user", action, selected.name)
 	if err != nil {
-		return true, fmt.Errorf("systemctl --user %s %s: %w: %s", action, selected.name, err, strings.TrimSpace(string(out)))
+		return true, managedServiceError(action,
+			fmt.Sprintf("systemctl --user %s %s failed: %v: %s", action, selected.name, err, strings.TrimSpace(string(out))),
+			fmt.Sprintf("See why with 'systemctl --user status %s' and 'journalctl --user -u %s'.", selected.name, selected.name))
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s via systemd.\n", serverActionVerb(action), selected.name)
 	return true, err
@@ -156,9 +172,13 @@ func runLaunchdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	}
 	plist := launchAgentPlistPath(home)
 	if _, err := os.Stat(plist); errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return true, managedServiceError(action,
+			fmt.Sprintf("cannot %s the bridge server: no macOS launch agent is installed (%s not found).", action, plist),
+			"Install the launch agent, which also starts the server at login:\n  bridgectl server install-agent --start")
 	} else if err != nil {
-		return true, fmt.Errorf("inspect launch agent %s: %w", plist, err)
+		return true, managedServiceError(action,
+			fmt.Sprintf("cannot %s the bridge server: inspecting launch agent %s failed: %v", action, plist, err),
+			"Check the file's permissions, or "+reinstallLaunchAgentFix)
 	}
 	if err := checkManagedStartFlags(cmd, action); err != nil {
 		return true, err
@@ -169,7 +189,9 @@ func runLaunchdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	if err != nil {
 		message := strings.ToLower(string(out))
 		if !strings.Contains(message, "could not find service") && !strings.Contains(message, "service not found") {
-			return true, fmt.Errorf("inspect launch agent %s: %w: %s", target, err, strings.TrimSpace(string(out)))
+			return true, managedServiceError(action,
+				fmt.Sprintf("cannot %s the bridge server with launchd: launchctl print %s failed: %v: %s", action, target, err, strings.TrimSpace(string(out))),
+				"Inspect the agent with 'launchctl print "+target+"', or "+reinstallLaunchAgentFix)
 		}
 	}
 	serverRunning := launchAgentServerRunning("")
@@ -193,10 +215,33 @@ func runLaunchdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	}
 	out, err = serverServiceCommand(2*time.Minute, "launchctl", args...)
 	if err != nil {
-		return true, fmt.Errorf("launchctl %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+		return true, managedServiceError(action,
+			fmt.Sprintf("launchctl %s failed: %v: %s", args[0], err, strings.TrimSpace(string(out))),
+			fmt.Sprintf("Check the server log in %s. If the agent is stale or broken, %s", launchAgentLogDir(home), reinstallLaunchAgentFix))
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s via launchd.\n", serverActionVerb(action), launchAgentLabel)
 	return true, err
+}
+
+const reinstallLaunchAgentFix = "reinstall the launch agent:\n  bridgectl server uninstall-agent\n  bridgectl server install-agent --start"
+
+// managedServiceError explains why the OS service manager could not run a
+// server action, how to repair it, and how to bypass it with --direct. A
+// non-direct start or stop never falls back to the direct implementation, so
+// this message is the user's only route to either fix.
+func managedServiceError(action, problem, fix string) error {
+	var b strings.Builder
+	b.WriteString(problem)
+	b.WriteString("\n\nTo fix: ")
+	b.WriteString(fix)
+	if action == "stop" && directServerRunning("") {
+		b.WriteString("\n\nA bridge server is running outside the service manager; stop it with:\n  bridgectl server stop --direct")
+	} else {
+		b.WriteString("\n\nTo run the server without the service manager instead:\n" +
+			"  bridgectl server start --direct   # runs in the foreground; Ctrl-C stops it\n" +
+			"  bridgectl server stop --direct    # stops a server started with --direct")
+	}
+	return errors.New(b.String())
 }
 
 func launchAgentOwnsServer(output []byte) bool {
