@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">Certificate Rotation | Bridgectl</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://orchael.github.io/bridgectl/security/certificate-rotation"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Certificate Rotation | Bridgectl"><meta data-rh="true" name="description" content="Certificate lifetime"><meta data-rh="true" property="og:description" content="Certificate lifetime"><link data-rh="true" rel="canonical" href="https://orchael.github.io/bridgectl/security/certificate-rotation"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/security/certificate-rotation" hreflang="en"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/security/certificate-rotation" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Certificate Rotation","item":"https://orchael.github.io/bridgectl/security/certificate-rotation"}]}</script><link rel="stylesheet" href="/bridgectl/assets/css/styles.4c9ca108.css">
-<script src="/bridgectl/assets/js/runtime~main.07f5dc76.js" defer="defer"></script>
-<script src="/bridgectl/assets/js/main.c17cf592.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/runtime~main.68c33b44.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/main.aa597c7e.js" defer="defer"></script>
 </head>
 <body>
 <svg style="display: none;"><defs>
@@ -71,7 +71,7 @@
 <li class="">from the running server&#x27;s hourly renewal check</li>
 <li class="">on <code>bridgectl identity renew</code></li>
 </ul>
-<p>If the secure server was stopped for longer than the certificate&#x27;s lifetime, local commands fail with <code>the local-client certificate ... expired on ...</code>. Restart the server (<code>bridgectl server start --listen ...</code>) to re-issue it.</p>
+<p>If the secure server was stopped for longer than the certificate&#x27;s lifetime, local commands fail with <code>the local-client certificate ... expired on ...</code>. Restart the server (<code>bridgectl server start --direct --listen ...</code>) to re-issue it.</p>
 <h2 class="anchor anchorTargetStickyNavbar_lel1" id="failure-handling">Failure handling<a href="#failure-handling" class="hash-link" aria-label="Direct link to Failure handling" title="Direct link to Failure handling" translate="no">​</a></h2>
 <ul>
 <li class="">Renewal failures are logged but do not crash the server</li>
