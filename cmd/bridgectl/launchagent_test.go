@@ -307,16 +307,26 @@ func TestInstallAgentSurfacesBootstrapFailure(t *testing.T) {
 }
 
 func TestUninstallAgentWhenNothingInstalled(t *testing.T) {
-	_, bootedOut := withDarwin(t)
+	withDarwin(t)
+	bootoutLaunchAgentFn = func() error { return errors.New("Boot-out failed: 3: No such process") }
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
 	out, err := runCmd(t, newServerUninstallAgentCmd())
 	require.NoError(t, err)
 	require.Contains(t, out, "No launch agent installed")
+}
 
-	// Nothing to boot out, so launchctl must not be invoked at all.
-	require.Zero(t, *bootedOut)
+// A job left loaded after its plist was deleted must still be unloaded, or
+// the follow-up install-agent --start cannot bootstrap a replacement.
+func TestUninstallAgentUnloadsJobWithoutPlist(t *testing.T) {
+	_, bootedOut := withDarwin(t)
+	t.Setenv("HOME", t.TempDir())
+
+	out, err := runCmd(t, newServerUninstallAgentCmd())
+	require.NoError(t, err)
+	require.Contains(t, out, "Unloaded launch agent")
+	require.Equal(t, 1, *bootedOut)
 }
 
 func TestUninstallAgentRemovesPlistAndKeepsLogs(t *testing.T) {

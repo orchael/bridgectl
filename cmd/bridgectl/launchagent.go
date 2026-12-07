@@ -285,6 +285,13 @@ func newServerUninstallAgentCmd() *cobra.Command {
 
 			plistPath := launchAgentPlistPath(home)
 			if _, err := os.Stat(plistPath); os.IsNotExist(err) {
+				// The job can stay loaded after its plist is deleted; unload it
+				// so install-agent can bootstrap a fresh one. A failed bootout
+				// here means nothing was loaded.
+				if bootoutLaunchAgentFn() == nil {
+					fmt.Fprintf(cmd.OutOrStdout(), "Unloaded launch agent %s; its plist %s was already removed\n", launchAgentLabel, plistPath)
+					return nil
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "No launch agent installed at %s\n", plistPath)
 				return nil
 			}
