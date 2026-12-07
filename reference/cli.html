@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">CLI Reference | Bridgectl</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://orchael.github.io/bridgectl/reference/cli"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="CLI Reference | Bridgectl"><meta data-rh="true" name="description" content="The main CLI is bridgectl. Build it with make build-cli."><meta data-rh="true" property="og:description" content="The main CLI is bridgectl. Build it with make build-cli."><link data-rh="true" rel="canonical" href="https://orchael.github.io/bridgectl/reference/cli"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/cli" hreflang="en"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/cli" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"CLI Reference","item":"https://orchael.github.io/bridgectl/reference/cli"}]}</script><link rel="stylesheet" href="/bridgectl/assets/css/styles.4c9ca108.css">
-<script src="/bridgectl/assets/js/runtime~main.68c33b44.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/runtime~main.48d5d38c.js" defer="defer"></script>
 <script src="/bridgectl/assets/js/main.aa597c7e.js" defer="defer"></script>
 </head>
 <body>
@@ -27,33 +27,91 @@ generated permission presets and <code>echo</code>. The offline list reflects th
 environment, which can differ from the server&#x27;s environment. <code>--remote</code> still
 requires a reachable server and the usual client credentials.</p>
 <h2 class="anchor anchorTargetStickyNavbar_lel1" id="updates">Updates<a href="#updates" class="hash-link" aria-label="Direct link to Updates" title="Direct link to Updates" translate="no">​</a></h2>
-<p>Update an apt or Homebrew installation with its package manager:</p>
-<div class="language-bash codeBlockContainer_HeeE theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_S0di"><pre tabindex="0" class="prism-code language-bash codeBlock_npzb thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_Kc8m"><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update </span><span class="token parameter variable" style="color:rgb(191, 199, 213)">--version</span><span class="token plain"> </span><span class="token number" style="color:rgb(247, 140, 108)">1.5</span><span class="token plain">.0</span><br></div></code></pre></div></div>
-<p>The command verifies that the running binary belongs to the <code>bridgectl</code> apt
-package or Homebrew cask before changing anything. Apt refreshes package lists
-and installs the latest available package, or the exact requested version if
-it exists in a configured repository; an explicit version may downgrade the
-package. After refreshing apt metadata, it compares the installed version with
-the selected repository version and skips installation when they match or the
-installed version is newer.
-Homebrew refreshes its tap, compares the installed cask with the tap version,
-and skips installation when the selected version is already installed. For an exact
-Homebrew version, bridgectl creates a temporary cask
-from that release&#x27;s archive and checksum, then installs it through Homebrew.
-Manual and source builds are not self-updated. Finish active sessions before
-updating: the package manager may unload an installed service. Restart the
-service afterward. On macOS, an existing launch agent plist is updated to the
-new Caskroom binary path while keeping its environment; the command prints
-the <code>launchctl</code> commands to reload it after sessions finish.</p>
-<p>To run Bridge login and doctor after updating, add an <code>update</code> section to the
-same repository <code>.bridgectl.yaml</code> file used for pre-agent <code>setup</code> scripts:</p>
+<p>Update an apt or Homebrew installation, restart the server on the new
+version, and check the result:</p>
+<div class="language-bash codeBlockContainer_HeeE theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_S0di"><pre tabindex="0" class="prism-code language-bash codeBlock_npzb thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_Kc8m"><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update </span><span class="token parameter variable" style="color:rgb(191, 199, 213)">--version</span><span class="token plain"> </span><span class="token number" style="color:rgb(247, 140, 108)">1.5</span><span class="token plain">.0</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update </span><span class="token parameter variable" style="color:rgb(191, 199, 213)">--force</span><span class="token plain">           </span><span class="token comment" style="color:rgb(105, 112, 152);font-style:italic"># update even with active sessions (ends them)</span><br></div></code></pre></div></div>
+<p><code>update</code> runs in four steps:</p>
+<ol>
+<li class="">
+<p><strong>Session check.</strong> It lists the local server&#x27;s sessions across all projects.
+If any are starting, running, attached, or stopping, it prints them and
+exits without changing anything, because restarting the server ends them.
+<code>--force</code> continues anyway. A server process that is alive but does not
+answer, or whose sessions cannot be listed, also stops the update unless
+<code>--force</code> is given. A responding server older than 1.9.5, or a dev build
+that reports no version, also stops the update unless <code>--force</code> is given:
+such a server does not refuse new sessions during the update or list
+sessions still in setup, so one could start between the check and the
+restart. When no sessions are active, restart it the way it was started:
+<code>bridgectl server stop</code> and <code>bridgectl server start</code> for a service-managed
+server, or <code>bridgectl server stop --direct</code> and its original start command,
+flags, and environment for one no service manages. Then rerun <code>update</code>. <code>update</code> also records which service owns the
+server process at this point.</p>
+</li>
+<li class="">
+<p><strong>Package upgrade.</strong> The command verifies that the running binary belongs to
+the <code>bridgectl</code> apt package or Homebrew cask before changing anything. Apt
+refreshes package lists and installs the latest available package, or the
+exact requested version if it exists in a configured repository; an explicit
+version may downgrade the package. It skips installation when the installed
+version matches the selected repository version or is newer. Homebrew
+refreshes its tap, compares the installed cask with the tap version, and
+skips installation when the selected version is already installed. For an
+exact Homebrew version, bridgectl creates a temporary cask from that
+release&#x27;s archive and checksum, then installs it through Homebrew. A
+Homebrew downgrade below 1.9.4 is refused while the installed launch agent
+starts the server with <code>--direct</code>, which older releases do not accept;
+remove the agent first with <code>bridgectl server uninstall-agent</code>. On macOS,
+an existing launch agent plist is updated to the new Caskroom binary path
+while keeping its environment. Manual and source builds are not
+self-updated.</p>
+</li>
+<li class="">
+<p><strong>Server restart.</strong> The version check, restart, login, and doctor all use
+the package-owned binary (<code>/usr/bin/bridgectl</code> for apt, the Caskroom binary
+for Homebrew), not whichever <code>bridgectl</code> is first on <code>PATH</code>. When the server
+reports a different version from that binary, or the package manager
+stopped it, <code>update</code> restarts it through the service that owns the server
+process, then waits up to 60 seconds for it to report the new version:</p>
+<ul>
+<li class="">Linux: the systemd user unit, under your own user manager, whose cgroup
+contains the server process,
+<code>bridge.service</code> (package) or <code>bridgectl.service</code> (ai-desktop), with
+<code>systemctl --user daemon-reload</code> and <code>systemctl --user restart</code>.</li>
+<li class="">macOS: the <code>bridgectl server install-agent</code> launch agent, when its job
+runs the server process, with <code>launchctl bootout</code> and <code>launchctl bootstrap</code>. The Homebrew cask&#x27;s uninstall step boots the agent out during
+an upgrade; <code>update</code> bootstraps it again.</li>
+</ul>
+<p>Before restarting it lists sessions again; if any started while the package
+manager ran, it stops (unless <code>--force</code>) and leaves the old server running,
+so rerun <code>bridgectl update</code> once they finish. The service recorded in step
+1 is reused only to bring back a server the package manager stopped; a
+running server, including one that replaced the original during the
+install, must be owned by a verified service at restart time. A server no
+service owns, such as one started by hand or auto-started by a session, is
+not restarted,
+because its original flags cannot be reconstructed; <code>update</code> exits with an
+error that says how to restart it. A server that already runs the installed
+version is left alone, so rerunning <code>update</code> after an earlier package-only
+upgrade just restarts the stale server (when that server is 1.9.5 or
+newer; see step 1). For a server no service owns, the error suggests
+<code>bridgectl server stop --direct</code>.</p>
+</li>
+<li class="">
+<p><strong>Doctor.</strong> <code>doctor</code> runs on the package-owned binary and shows the
+installed and server versions. Skip it with <code>--doctor=false</code>.</p>
+</li>
+</ol>
+<p>To also run Bridge login after updating, or to change the doctor default, add
+an <code>update</code> section to the same repository <code>.bridgectl.yaml</code> file used for
+pre-agent <code>setup</code> scripts:</p>
 <div class="language-yaml codeBlockContainer_HeeE theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_S0di"><pre tabindex="0" class="prism-code language-yaml codeBlock_npzb thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_Kc8m"><div class="token-line" style="color:#bfc7d5"><span class="token key atrule">version</span><span class="token punctuation" style="color:rgb(199, 146, 234)">:</span><span class="token plain"> </span><span class="token number" style="color:rgb(247, 140, 108)">1</span><span class="token plain"></span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain"></span><span class="token key atrule">setup</span><span class="token punctuation" style="color:rgb(199, 146, 234)">:</span><span class="token plain"></span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">  </span><span class="token punctuation" style="color:rgb(199, 146, 234)">-</span><span class="token plain"> echo &quot;repository ready&quot;</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain"></span><span class="token key atrule">update</span><span class="token punctuation" style="color:rgb(199, 146, 234)">:</span><span class="token plain"></span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">  </span><span class="token key atrule">login</span><span class="token punctuation" style="color:rgb(199, 146, 234)">:</span><span class="token plain"> </span><span class="token boolean important" style="color:rgb(255, 88, 116)">true</span><span class="token plain"></span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">  </span><span class="token key atrule">doctor</span><span class="token punctuation" style="color:rgb(199, 146, 234)">:</span><span class="token plain"> </span><span class="token boolean important" style="color:rgb(255, 88, 116)">true</span><span class="token plain"></span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">  </span><span class="token key atrule">bridge</span><span class="token punctuation" style="color:rgb(199, 146, 234)">:</span><span class="token plain"> https</span><span class="token punctuation" style="color:rgb(199, 146, 234)">:</span><span class="token plain">//bridge.orchael.com</span><br></div></code></pre></div></div>
-<p>Both checks default to <code>false</code>, and the Bridge origin defaults to
-<code>https://bridge.orchael.com</code>. Use <code>--config &lt;path&gt;</code> for another repository setup file,
-or override individual settings with <code>--login</code>, <code>--doctor</code>, and <code>--bridge</code>.
-Login uses the existing enrollment unless you explicitly re-enroll with
-<code>bridgectl login --force</code>. Doctor checks the installed CLI and current local
-enrollment. A failing login or doctor check makes <code>update</code> exit with an error.</p>
+<p><code>login</code> defaults to <code>false</code>, <code>doctor</code> defaults to <code>true</code>, and the Bridge origin
+defaults to <code>https://bridge.orchael.com</code>. Use <code>--config &lt;path&gt;</code> for another
+repository setup file, or override individual settings with <code>--login</code>,
+<code>--doctor</code>, and <code>--bridge</code>. Login runs after the restart and uses the existing
+enrollment unless you explicitly re-enroll with <code>bridgectl login --force</code>. A
+failing restart, login, or doctor check makes <code>update</code> exit with an error.</p>
 <p>Update the npm agent CLIs in the user provider runtime:</p>
 <div class="language-bash codeBlockContainer_HeeE theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_S0di"><pre tabindex="0" class="prism-code language-bash codeBlock_npzb thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_Kc8m"><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update agents                   </span><span class="token comment" style="color:rgb(105, 112, 152);font-style:italic"># Claude, Codex, OpenCode</span><span class="token plain"></span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update agents codex             </span><span class="token comment" style="color:rgb(105, 112, 152);font-style:italic"># latest published Codex</span><span class="token plain"></span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update agents claude </span><span class="token parameter variable" style="color:rgb(191, 199, 213)">--version</span><span class="token plain"> </span><span class="token number" style="color:rgb(247, 140, 108)">2.1</span><span class="token plain">.296</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update agents all --claude-version </span><span class="token number" style="color:rgb(247, 140, 108)">2.1</span><span class="token plain">.296 --codex-version </span><span class="token number" style="color:rgb(247, 140, 108)">0.162</span><span class="token plain">.1</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">bridgectl update agents all --runtime-dir /opt/bridgectl</span><br></div></code></pre></div></div>
 <p>The command queries npm for exact package versions and installs them in a
