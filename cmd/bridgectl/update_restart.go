@@ -234,7 +234,7 @@ func prepareUpdate(cmd *cobra.Command, force bool) (plan updatePlan, retErr erro
 		}
 		if !serverHonorsUpdateSafeguards(snap.version) {
 			if !force {
-				return plan, fmt.Errorf("the running server (%s) predates the update safeguards that stop a session from starting during the restart, so update will not restart it automatically. When no sessions are active, restart it with bridgectl server stop and bridgectl server start (add --direct to both for a server no service manages), then rerun bridgectl update, or rerun with --force", displayVersion(snap.version))
+				return plan, fmt.Errorf("the running server (%s) predates the update safeguards that stop a session from starting during the restart, so update will not restart it automatically. When no sessions are active, restart it the way it was started: bridgectl server stop and bridgectl server start for a service-managed server, or bridgectl server stop --direct and its original start command, flags, and environment for one no service manages. Then rerun bridgectl update, or rerun with --force", displayVersion(snap.version))
 			}
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the running server (%s) predates the update safeguards; a session starting during the update may be ended. Continuing because of --force\n", displayVersion(snap.version))
 		}

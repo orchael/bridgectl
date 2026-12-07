@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 
 	"github.com/orchael/bridgectl/internal/config"
@@ -341,6 +342,9 @@ func updateSelfWithManager(cmd *cobra.Command, manager, requested string) error 
 			return nil
 		}
 		if requested != "" {
+			if err := checkLaunchAgentSupportsVersion(target); err != nil {
+				return err
+			}
 			if err := installVersionedBrewCask(cmd, target); err != nil {
 				return err
 			}
@@ -433,6 +437,36 @@ func replaceLaunchAgentProgram(plist []byte, binary string) ([]byte, error) {
 	updated = append(updated, escaped.Bytes()...)
 	updated = append(updated, plist[match[5]:]...)
 	return updated, nil
+}
+
+// launchAgentDirectMinVersion is the first release whose `server start`
+// accepts --direct, which generated launch agents pass.
+const launchAgentDirectMinVersion = "1.9.4"
+
+// checkLaunchAgentSupportsVersion refuses a Homebrew downgrade to a release
+// that cannot run the installed launch agent. The plist refresh keeps the
+// agent's arguments, so an older binary would reject --direct and leave the
+// server down after the restart.
+func checkLaunchAgentSupportsVersion(target string) error {
+	v := "v" + strings.TrimPrefix(target, "v")
+	if !semver.IsValid(v) || semver.Compare(v, "v"+launchAgentDirectMinVersion) >= 0 {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	plist, err := os.ReadFile(launchAgentPlistPath(home))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(plist, []byte("<string>--direct</string>")) {
+		return nil
+	}
+	return fmt.Errorf("bridgectl %s cannot run the installed launch agent, which starts the server with --direct (added in %s). Choose %s or newer, or remove the agent first with bridgectl server uninstall-agent", target, launchAgentDirectMinVersion, launchAgentDirectMinVersion)
 }
 
 func refreshLaunchAgentAfterBrew(cmd *cobra.Command) error {

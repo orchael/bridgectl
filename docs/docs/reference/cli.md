@@ -54,9 +54,10 @@ bridgectl update --force           # update even with active sessions (ends them
    that reports no version, also stops the update unless `--force` is given:
    such a server does not refuse new sessions during the update or list
    sessions still in setup, so one could start between the check and the
-   restart. When no sessions are active, restart it with `bridgectl server
-   stop` and `bridgectl server start` (add `--direct` to both for a server no
-   service manages), then rerun `update`. `update` also records which service owns the
+   restart. When no sessions are active, restart it the way it was started:
+   `bridgectl server stop` and `bridgectl server start` for a service-managed
+   server, or `bridgectl server stop --direct` and its original start command,
+   flags, and environment for one no service manages. Then rerun `update`. `update` also records which service owns the
    server process at this point.
 2. **Package upgrade.** The command verifies that the running binary belongs to
    the `bridgectl` apt package or Homebrew cask before changing anything. Apt
@@ -67,7 +68,10 @@ bridgectl update --force           # update even with active sessions (ends them
    refreshes its tap, compares the installed cask with the tap version, and
    skips installation when the selected version is already installed. For an
    exact Homebrew version, bridgectl creates a temporary cask from that
-   release's archive and checksum, then installs it through Homebrew. On macOS,
+   release's archive and checksum, then installs it through Homebrew. A
+   Homebrew downgrade below 1.9.4 is refused while the installed launch agent
+   starts the server with `--direct`, which older releases do not accept;
+   remove the agent first with `bridgectl server uninstall-agent`. On macOS,
    an existing launch agent plist is updated to the new Caskroom binary path
    while keeping its environment. Manual and source builds are not
    self-updated.

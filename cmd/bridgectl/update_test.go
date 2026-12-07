@@ -610,3 +610,44 @@ func TestUpdateAgentsCommandResolvesAndInstallsExactVersion(t *testing.T) {
 		t.Fatalf("installed binary = %q, %v", got, err)
 	}
 }
+
+func TestCheckLaunchAgentSupportsVersion(t *testing.T) {
+	direct := "<plist><array><string>/x/bridgectl</string><string>server</string><string>start</string><string>--direct</string></array></plist>"
+	legacy := "<plist><array><string>/x/bridgectl</string><string>server</string><string>start</string></array></plist>"
+	tests := []struct {
+		name    string
+		plist   string
+		target  string
+		wantErr bool
+	}{
+		{name: "downgrade below --direct with direct agent", plist: direct, target: "1.5.0", wantErr: true},
+		{name: "v-prefixed downgrade", plist: direct, target: "v1.9.3", wantErr: true},
+		{name: "first release with --direct", plist: direct, target: launchAgentDirectMinVersion},
+		{name: "upgrade", plist: direct, target: "2.0.0"},
+		{name: "legacy agent without --direct", plist: legacy, target: "1.5.0"},
+		{name: "no launch agent", target: "1.5.0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			if tt.plist != "" {
+				path := launchAgentPlistPath(home)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tt.plist), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkLaunchAgentSupportsVersion(tt.target)
+			if tt.wantErr != (err != nil) {
+				t.Fatalf("checkLaunchAgentSupportsVersion(%q) = %v, wantErr %v", tt.target, err, tt.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "uninstall-agent") {
+				t.Fatalf("error %q should name the recovery command", err)
+			}
+		})
+	}
+}
