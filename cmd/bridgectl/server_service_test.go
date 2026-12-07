@@ -260,7 +260,7 @@ func TestSystemdWithoutConfiguredUnitExplainsFix(t *testing.T) {
 		if !handled || err == nil {
 			t.Fatalf("no configured unit %s: handled=%v, err=%v", action, handled, err)
 		}
-		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridge.service", "bridgectl server start --direct", "bridgectl server stop --direct"} {
+		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridge.service", "mkdir -p ~/.config/systemd/user", "ExecStart=" + serviceBinaryPath() + " server start --direct", "bridgectl server start --direct", "bridgectl server stop --direct"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s error %q is missing %q", action, err, want)
 			}
@@ -298,6 +298,34 @@ func TestSystemdActionFailureExplainsFix(t *testing.T) {
 	handled, err := runManagedServerAction(newServerStartCmd(), "start")
 	if !handled || err == nil || !strings.Contains(err.Error(), "journalctl --user -u bridge.service") || !strings.Contains(err.Error(), "--direct") {
 		t.Fatalf("failed start: handled=%v, err=%v", handled, err)
+	}
+}
+
+// A failing manager may still own the healthy server, so a failed stop must
+// not call that server unmanaged or tell the user to bypass its service.
+func TestManagedStopFailureDoesNotClaimServerIsUnmanaged(t *testing.T) {
+	oldOS, oldCommand, oldRunning, oldDirect := currentGOOS, serverServiceCommand, systemdServerRunning, directServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() {
+		currentGOOS, serverServiceCommand, systemdServerRunning, directServerRunning = oldOS, oldCommand, oldRunning, oldDirect
+	})
+	systemdServerRunning = func(string) bool { return true }
+	directServerRunning = func(string) bool { return true }
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=loaded\nActiveState=active\n"), nil
+			}
+			return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+		}
+		return []byte("Access denied"), errors.New("exit status 1")
+	}
+	handled, err := runManagedServerAction(newServerStopCmd(), "stop")
+	if !handled || err == nil || !strings.Contains(err.Error(), "systemctl --user status bridge.service") {
+		t.Fatalf("failed stop: handled=%v, err=%v", handled, err)
+	}
+	if strings.Contains(err.Error(), "outside any service manager") {
+		t.Fatalf("failed managed stop claims the server is unmanaged: %v", err)
 	}
 }
 
@@ -383,7 +411,7 @@ func TestLaunchAgentAbsentExplainsFix(t *testing.T) {
 	}{
 		{action: "start", want: []string{"no macOS launch agent is installed", "bridgectl server install-agent --start", "bridgectl server start --direct"}},
 		{action: "stop", want: []string{"no macOS launch agent is installed", "bridgectl server install-agent --start", "bridgectl server stop --direct"}},
-		{action: "stop", running: true, want: []string{"running outside the service manager", "bridgectl server stop --direct"}},
+		{action: "stop", running: true, want: []string{"running outside any service manager", "bridgectl server stop --direct", "bridgectl server install-agent --start"}},
 	}
 	for _, tt := range tests {
 		directServerRunning = func(string) bool { return tt.running }
