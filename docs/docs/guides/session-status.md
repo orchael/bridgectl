@@ -8,11 +8,25 @@ dashboard, enrollment, telemetry collector, or telemetry opt-in is required.
 
 ## Start and inspect sessions
 
-After upgrading bridgectl, restart the daemon when your sessions have finished:
+After upgrading bridgectl, restart the daemon when your sessions have finished.
+If it runs as the systemd user service or macOS launch agent:
 
 ```bash
 bridgectl server stop
 bridgectl server start
+```
+
+If no service manages it (for example a daemon that `bridgectl session start`
+or `bridgectl .` started for you), stop it directly; the next session command
+starts the updated daemon:
+
+```bash
+bridgectl server stop --direct
+```
+
+Then start a session:
+
+```bash
 bridgectl session start --provider claude ~/repos/my-project
 # In another terminal:
 bridgectl session list

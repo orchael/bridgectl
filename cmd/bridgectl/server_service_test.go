@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -238,20 +239,93 @@ func TestSystemdInspectionErrorDoesNotStartDirectServer(t *testing.T) {
 	cmd := newServerStartCmd()
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	if handled, err := runManagedServerAction(cmd, "start"); !handled || err == nil || !strings.Contains(err.Error(), "use --direct") {
+	if handled, err := runManagedServerAction(cmd, "start"); !handled || err == nil || !strings.Contains(err.Error(), "systemd user session") || !strings.Contains(err.Error(), "bridgectl server start --direct") {
 		t.Fatalf("inspection failure: handled=%v, err=%v", handled, err)
 	}
 }
 
-func TestSystemdWithoutConfiguredUnitUsesDirectFallback(t *testing.T) {
+func TestSystemdWithoutConfiguredUnitExplainsFix(t *testing.T) {
+	oldOS, oldCommand, oldDirect := currentGOOS, serverServiceCommand, directServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, directServerRunning = oldOS, oldCommand, oldDirect })
+	directServerRunning = func(string) bool { return false }
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatalf("must not run systemctl %v without an installed unit", args)
+		}
+		return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+	}
+	for _, action := range []string{"start", "stop"} {
+		handled, err := runManagedServerAction(newServerStartCmd(), action)
+		if !handled || err == nil {
+			t.Fatalf("no configured unit %s: handled=%v, err=%v", action, handled, err)
+		}
+		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridge.service", "mkdir -p ~/.config/systemd/user", systemdExecStart(serviceBinaryPath()), "bridgectl server start --direct", "bridgectl server stop --direct"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s error %q is missing %q", action, err, want)
+			}
+		}
+	}
+}
+
+func TestSystemdMissingSystemctlExplainsFix(t *testing.T) {
 	oldOS, oldCommand := currentGOOS, serverServiceCommand
 	currentGOOS = "linux"
 	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
 	serverServiceCommand = func(_ time.Duration, _ string, _ ...string) ([]byte, error) {
-		return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+		return nil, exec.ErrNotFound
 	}
-	if handled, err := runManagedServerAction(newServerStartCmd(), "start"); handled || err != nil {
-		t.Fatalf("no configured unit: handled=%v, err=%v", handled, err)
+	handled, err := runManagedServerAction(newServerStartCmd(), "start")
+	if !handled || err == nil || !strings.Contains(err.Error(), "systemctl was not found") || !strings.Contains(err.Error(), "--direct") {
+		t.Fatalf("missing systemctl: handled=%v, err=%v", handled, err)
+	}
+}
+
+func TestSystemdActionFailureExplainsFix(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return false }
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=loaded\nActiveState=inactive\n"), nil
+			}
+			return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+		}
+		return []byte("Job for bridge.service failed"), errors.New("exit status 1")
+	}
+	handled, err := runManagedServerAction(newServerStartCmd(), "start")
+	if !handled || err == nil || !strings.Contains(err.Error(), "journalctl --user -u bridge.service") || !strings.Contains(err.Error(), "--direct") {
+		t.Fatalf("failed start: handled=%v, err=%v", handled, err)
+	}
+}
+
+// A failing manager may still own the healthy server, so a failed stop must
+// not call that server unmanaged or tell the user to bypass its service.
+func TestManagedStopFailureDoesNotClaimServerIsUnmanaged(t *testing.T) {
+	oldOS, oldCommand, oldRunning, oldDirect := currentGOOS, serverServiceCommand, systemdServerRunning, directServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() {
+		currentGOOS, serverServiceCommand, systemdServerRunning, directServerRunning = oldOS, oldCommand, oldRunning, oldDirect
+	})
+	systemdServerRunning = func(string) bool { return true }
+	directServerRunning = func(string) bool { return true }
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=loaded\nActiveState=active\n"), nil
+			}
+			return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+		}
+		return []byte("Access denied"), errors.New("exit status 1")
+	}
+	handled, err := runManagedServerAction(newServerStopCmd(), "stop")
+	if !handled || err == nil || !strings.Contains(err.Error(), "systemctl --user status bridge.service") {
+		t.Fatalf("failed stop: handled=%v, err=%v", handled, err)
+	}
+	if strings.Contains(err.Error(), "If you started it with") {
+		t.Fatalf("failed managed stop claims the server is unmanaged: %v", err)
 	}
 }
 
@@ -321,16 +395,91 @@ func TestServerCommandsUseLaunchAgent(t *testing.T) {
 	}
 }
 
-func TestLaunchAgentAbsentUsesDirectFallback(t *testing.T) {
-	oldOS, oldCommand := currentGOOS, serverServiceCommand
+func TestLaunchAgentAbsentExplainsFix(t *testing.T) {
+	oldOS, oldCommand, oldDirect := currentGOOS, serverServiceCommand, directServerRunning
 	currentGOOS = "darwin"
-	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, directServerRunning = oldOS, oldCommand, oldDirect })
 	t.Setenv("HOME", t.TempDir())
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[0] != "print" {
+			t.Fatalf("launchctl %v must not run without an installed agent", args)
+		}
+		return []byte("Could not find service"), errors.New("exit status 113")
+	}
+	tests := []struct {
+		action  string
+		running bool
+		want    []string
+	}{
+		{action: "start", want: []string{"no macOS launch agent is installed", "bridgectl server install-agent --start", "bridgectl server start --direct"}},
+		{action: "stop", want: []string{"no macOS launch agent is installed", "bridgectl server install-agent --start", "bridgectl server stop --direct"}},
+		{action: "stop", running: true, want: []string{"If you started it with", "bridgectl server stop --direct", "bridgectl server install-agent --start"}},
+	}
+	for _, tt := range tests {
+		directServerRunning = func(string) bool { return tt.running }
+		handled, err := runManagedServerAction(newServerStartCmd(), tt.action)
+		if !handled || err == nil {
+			t.Fatalf("no launch agent %s: handled=%v, err=%v", tt.action, handled, err)
+		}
+		for _, want := range tt.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s (running=%v) error %q is missing %q", tt.action, tt.running, err, want)
+			}
+		}
+	}
+}
+
+func TestUnsupportedOSUsesDirectImplementation(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "windows"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
 	serverServiceCommand = func(_ time.Duration, _ string, _ ...string) ([]byte, error) {
-		t.Fatal("launchctl must not run without an installed agent")
+		t.Fatal("no service manager on windows")
 		return nil, nil
 	}
 	if handled, err := runManagedServerAction(newServerStartCmd(), "start"); handled || err != nil {
-		t.Fatalf("no launch agent: handled=%v, err=%v", handled, err)
+		t.Fatalf("windows: handled=%v, err=%v", handled, err)
+	}
+}
+
+func TestLaunchAgentLoadedWithoutPlistIsManaged(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, launchAgentServerRunning
+	currentGOOS = "darwin"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, launchAgentServerRunning = oldOS, oldCommand, oldRunning })
+	home, stateDir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	if err := os.WriteFile(filepath.Join(stateDir, "server.pid"), []byte("1234"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	launchAgentServerRunning = func(string) bool { return true }
+	var last string
+	serverServiceCommand = func(_ time.Duration, name string, args ...string) ([]byte, error) {
+		last = name + " " + strings.Join(args, " ")
+		if args[0] == "print" {
+			return []byte("pid = 1234\n"), nil
+		}
+		return nil, nil
+	}
+	if handled, err := runLaunchdServerAction(newServerStopCmd(), "stop"); !handled || err != nil {
+		t.Fatalf("loaded agent without plist: handled=%v, err=%v", handled, err)
+	}
+	if last != "launchctl bootout "+launchctlDomain()+"/"+launchAgentLabel {
+		t.Fatalf("last launchctl call = %q", last)
+	}
+}
+
+func TestSystemdExecStartQuotesPath(t *testing.T) {
+	tests := map[string]string{
+		"/usr/bin/bridgectl":        `ExecStart="/usr/bin/bridgectl" server start --direct`,
+		"/opt/my apps/bridgectl":    `ExecStart="/opt/my apps/bridgectl" server start --direct`,
+		`/opt/a&b|c'd"e/bridgectl`:  `ExecStart="/opt/a&b|c'd\"e/bridgectl" server start --direct`,
+		"/opt/100%/bridgectl":       `ExecStart="/opt/100%%/bridgectl" server start --direct`,
+		`/opt/back\slash/bridgectl`: `ExecStart="/opt/back\\slash/bridgectl" server start --direct`,
+	}
+	for in, want := range tests {
+		if got := systemdExecStart(in); got != want {
+			t.Errorf("systemdExecStart(%q) = %s, want %s", in, got, want)
+		}
 	}
 }

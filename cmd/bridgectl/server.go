@@ -146,9 +146,11 @@ func newServerStartCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start the bridge server using its configured service or in the foreground",
-		Long: `Start the configured systemd user service or macOS launch agent when installed.
-Use --direct to run the server in the foreground, including when passing
-server configuration flags. In direct mode it runs in local mode on a unix
+		Long: `Start the systemd user service (Linux) or launch agent (macOS) that runs the
+bridge server. If that service is not installed or its manager fails, the
+command reports what went wrong and how to fix it; it does not fall back to
+running the server itself. Use --direct to run the server in the foreground,
+including when passing server configuration flags. In direct mode it runs in local mode on a unix
 socket with no authentication. Use --listen to bind to a TCP address
 with mTLS + JWT for remote access (e.g. over a WireGuard VPN).
 
@@ -387,6 +389,11 @@ func newServerStopCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop",
 		Short: "Stop the bridge server",
+		Long: `Stop the systemd user service (Linux) or launch agent (macOS) that runs the
+bridge server. If that service is not installed or its manager fails, the
+command reports what went wrong and how to fix it; it does not fall back to
+signalling the server process. Use --direct to stop a server started with
+'bridgectl server start --direct'.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !direct {
 				handled, err := runManagedServerAction(cmd, "stop")
