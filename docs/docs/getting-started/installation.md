@@ -42,8 +42,9 @@ the [CLI update reference](../reference/cli.md#updates).
 
 If you upgrade with apt directly, the already running server keeps using the
 old executable until its owning user service restarts. Running `bridgectl
-update` afterward restarts it, or restart the unit your host uses by hand after
-active sessions finish:
+update` afterward restarts it when that server is 1.9.5 or newer; an older
+server predates the update safeguards, so restart the unit your host uses by
+hand after active sessions finish:
 
 ```bash
 bridgectl session list

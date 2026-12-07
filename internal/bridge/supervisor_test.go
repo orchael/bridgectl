@@ -972,7 +972,7 @@ func TestSupervisorStartValidationAndLimits(t *testing.T) {
 	}
 }
 
-func TestSupervisorStartGateAndListIncludesPendingLaunch(t *testing.T) {
+func TestSupervisorStartGateAndListWithPendingLaunch(t *testing.T) {
 	registry := NewRegistry()
 	entered, release := make(chan struct{}), make(chan struct{})
 	provider := &blockedBuildProvider{testProvider: testProvider{id: "fake"}, entered: entered, release: release}
@@ -989,15 +989,31 @@ func TestSupervisorStartGateAndListIncludesPendingLaunch(t *testing.T) {
 
 	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
 	defer sup.Close()
+	// Restarting an ID from a previous daemon lifetime: the pending launch
+	// must replace the historical record, not appear alongside it.
+	sup.histMu.Lock()
+	sup.history["pending"] = SessionInfo{SessionID: "pending", ProjectID: "p", State: SessionStateStopped}
+	sup.histMu.Unlock()
 	startDone := make(chan error, 1)
 	go func() {
 		_, startErr := sup.Start(context.Background(), SessionConfig{SessionID: "pending", ProjectID: "p", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
 		startDone <- startErr
 	}()
 	<-entered
-	items := sup.List("")
+	items := sup.ListWithPending("")
 	if len(items) != 1 || items[0].SessionID != "pending" || items[0].State != SessionStateStarting {
-		t.Fatalf("List during blocked launch = %+v, want pending STARTING entry", items)
+		t.Fatalf("ListWithPending during blocked launch = %+v, want one pending STARTING entry", items)
+	}
+	if got := items[0]; got.Provider != "fake" || got.RepoPath == "" || got.CreatedAt.IsZero() {
+		t.Fatalf("pending entry = %+v, want provider, repo path, and creation time", got)
+	}
+	if got := sup.ListWithPending("other"); len(got) != 0 {
+		t.Fatalf("ListWithPending(other) = %+v, want none", got)
+	}
+	// List feeds Bridge control snapshots and telemetry; a launch still in
+	// setup must not be published there.
+	if got := sup.List(""); len(got) != 1 || got[0].State != SessionStateStopped {
+		t.Fatalf("List during blocked launch = %+v, want only the historical record", got)
 	}
 	close(release)
 	if err := <-startDone; err != nil {

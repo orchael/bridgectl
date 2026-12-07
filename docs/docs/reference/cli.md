@@ -50,8 +50,13 @@ bridgectl update --force           # update even with active sessions (ends them
    exits without changing anything, because restarting the server ends them.
    `--force` continues anyway. A server process that is alive but does not
    answer, or whose sessions cannot be listed, also stops the update unless
-   `--force` is given. `update` also records which service owns the server
-   process at this point.
+   `--force` is given. A responding server older than 1.9.5, or a dev build
+   that reports no version, also stops the update unless `--force` is given:
+   such a server does not refuse new sessions during the update or list
+   sessions still in setup, so one could start between the check and the
+   restart. Restart it with `bridgectl server restart` when no sessions are
+   active, then rerun `update`. `update` also records which service owns the
+   server process at this point.
 2. **Package upgrade.** The command verifies that the running binary belongs to
    the `bridgectl` apt package or Homebrew cask before changing anything. Apt
    refreshes package lists and installs the latest available package, or the
@@ -71,7 +76,8 @@ bridgectl update --force           # update even with active sessions (ends them
    reports a different version from that binary, or the package manager
    stopped it, `update` restarts it through the service that owns the server
    process, then waits up to 60 seconds for it to report the new version:
-   - Linux: the systemd user unit whose cgroup contains the server process,
+   - Linux: the systemd user unit, under your own user manager, whose cgroup
+     contains the server process,
      `bridge.service` (package) or `bridgectl.service` (ai-desktop), with
      `systemctl --user daemon-reload` and `systemctl --user restart`.
    - macOS: the `bridgectl server install-agent` launch agent, when its job
@@ -86,7 +92,9 @@ bridgectl update --force           # update even with active sessions (ends them
    because its original flags cannot be reconstructed; `update` exits with an
    error that says how to restart it. A server that already runs the installed
    version is left alone, so rerunning `update` after an earlier package-only
-   upgrade just restarts the stale server.
+   upgrade just restarts the stale server (when that server is 1.9.5 or
+   newer; see step 1). For a server no service owns, the error suggests
+   `bridgectl server stop --direct`.
 4. **Doctor.** `doctor` runs on the package-owned binary and shows the
    installed and server versions. Skip it with `--doctor=false`.
 

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/semver"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/internal/localserver"
@@ -26,6 +27,13 @@ import (
 // Linux user units that may own the bridgectl server. The package ships
 // bridge.service; managed hosts such as ai-desktop supply bridgectl.service.
 var updateSystemdUnits = []string{"bridge.service", "bridgectl.service"}
+
+// updateSafeguardMinVersion is the first server release that both refuses new
+// launches while update holds its maintenance lease and lists launches still
+// in repository setup. An older server, still running after the package was
+// upgraded separately, honors neither, so a launch could slip in between the
+// final session check and the restart.
+const updateSafeguardMinVersion = "1.9.5"
 
 // serverService names the supervisor that owns the running server process,
 // so `update` can restart it on the new binary with its own configuration.
@@ -65,7 +73,20 @@ var (
 	updateRestartWait       = 60 * time.Second
 	updateRestartPollPeriod = 500 * time.Millisecond
 	updateProcRoot          = "/proc"
+	updateUID               = os.Getuid
+	updateSafeguardVersion  = updateSafeguardMinVersion
 )
+
+// serverHonorsUpdateSafeguards reports whether a server reporting version
+// honors the maintenance lease and lists pending launches. Dev builds report
+// no version and cannot be vouched for.
+func serverHonorsUpdateSafeguards(version string) bool {
+	v := "v" + strings.TrimPrefix(version, "v")
+	if version == "" || !semver.IsValid(v) {
+		return false
+	}
+	return semver.Compare(v, "v"+updateSafeguardVersion) >= 0
+}
 
 func isActiveSessionStatus(s bridgev1.SessionStatus) bool {
 	switch s {
@@ -211,6 +232,12 @@ func prepareUpdate(cmd *cobra.Command, force bool) (plan updatePlan, retErr erro
 			}
 			_, _ = fmt.Fprintf(out, "Continuing because of --force; restarting the server will end %d active session(s).\n", len(active))
 		}
+		if !serverHonorsUpdateSafeguards(snap.version) {
+			if !force {
+				return plan, fmt.Errorf("the running server (%s) predates the update safeguards that stop a session from starting during the restart, so update will not restart it automatically. Restart it with bridgectl server restart when no sessions are active, then rerun bridgectl update, or rerun with --force", displayVersion(snap.version))
+			}
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the running server (%s) predates the update safeguards; a session starting during the update may be ended. Continuing because of --force\n", displayVersion(snap.version))
+		}
 	}
 	if snap.running && snap.pid > 0 {
 		svc, err := updateServiceForPID(ctx, snap.pid)
@@ -316,12 +343,20 @@ func systemdUnitForPID(pid int) (serverService, error) {
 		return serverService{}, err
 	}
 	defer func() { _ = f.Close() }()
+	// Only a unit under this user's own systemd manager is restarted by
+	// `systemctl --user`; a same-named system unit or another user's unit
+	// lives in a different namespace.
+	uid := strconv.Itoa(updateUID())
+	userManager := "/user.slice/user-" + uid + ".slice/user@" + uid + ".service/"
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		// hierarchy-ID:controllers:path, e.g.
 		// 0::/user.slice/user-1000.slice/user@1000.service/app.slice/bridge.service
 		parts := strings.SplitN(scanner.Text(), ":", 3)
 		if len(parts) != 3 {
+			continue
+		}
+		if !strings.HasPrefix(parts[2], userManager) {
 			continue
 		}
 		unit := path.Base(parts[2])
@@ -412,7 +447,7 @@ func restartServerAfterUpdate(cmd *cobra.Command, plan updatePlan, binary string
 		if pid == 0 {
 			pid = plan.before.pid
 		}
-		return fmt.Errorf("bridgectl was updated to %s, but the running server (pid %d) is not run by %s or the launch agent, so update cannot restart it with its original settings. After active sessions finish, stop it with bridgectl server stop and start it the way you started it before", want, pid, strings.Join(updateSystemdUnits, ", "))
+		return fmt.Errorf("bridgectl was updated to %s, but the running server (pid %d) is not run by %s or the launch agent, so update cannot restart it with its original settings. After active sessions finish, stop it with bridgectl server stop --direct and start it the way you started it before", want, pid, strings.Join(updateSystemdUnits, ", "))
 	}
 	if after.responding {
 		// Sessions may have started while the package manager ran.

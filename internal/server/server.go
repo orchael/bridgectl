@@ -371,7 +371,7 @@ func (s *BridgeServer) ListSessions(ctx context.Context, req *bridgev1.ListSessi
 		}
 		projectID = claims.ProjectID
 	}
-	items := s.supervisor.List(projectID)
+	items := s.supervisor.ListWithPending(projectID)
 	resp := &bridgev1.ListSessionsResponse{
 		Sessions: make([]*bridgev1.GetSessionResponse, 0, len(items)),
 	}

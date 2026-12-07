@@ -38,11 +38,13 @@ type fakeUpdateServer struct {
 func (f *fakeUpdateServer) install(t *testing.T) {
 	t.Helper()
 	probe, acquire, list, version, service, restart := updateProbeServer, updateAcquireLease, updateListSessions, updateInstalledVersion, updateServiceForPID, updateRestartService
-	wait, poll := updateRestartWait, updateRestartPollPeriod
+	wait, poll, floor := updateRestartWait, updateRestartPollPeriod, updateSafeguardVersion
 	t.Cleanup(func() {
 		updateProbeServer, updateAcquireLease, updateListSessions, updateInstalledVersion, updateServiceForPID, updateRestartService = probe, acquire, list, version, service, restart
-		updateRestartWait, updateRestartPollPeriod = wait, poll
+		updateRestartWait, updateRestartPollPeriod, updateSafeguardVersion = wait, poll, floor
 	})
+	// The fixtures use small versions; the safeguard floor has its own cases.
+	updateSafeguardVersion = "1.5.0"
 	updateProbeServer = func(context.Context) (serverSnapshot, error) { return f.state, f.probeErr }
 	updateAcquireLease = func() (func(), error) { return func() {}, nil }
 	updateListSessions = func(context.Context) ([]*bridgev1.GetSessionResponse, error) { return f.sessions, f.listErr }
@@ -109,6 +111,9 @@ func TestPrepareUpdate(t *testing.T) {
 		{name: "force continues past unresponsive server", srv: fakeUpdateServer{state: serverSnapshot{running: true, pid: 10}, probeErr: errors.New("not responding"), services: map[int]serverService{10: systemd}}, force: true, wantOut: "not responding", wantService: systemd},
 		{name: "records owning service", srv: fakeUpdateServer{state: running("1.6.0", 10), services: map[int]serverService{10: systemd}}, wantService: systemd},
 		{name: "service lookup failure aborts", srv: fakeUpdateServer{state: running("1.6.0", 10), serviceErr: errors.New("cgroup unreadable")}, wantErr: "cgroup unreadable"},
+		{name: "server older than safeguards aborts", srv: fakeUpdateServer{state: running("1.4.9", 10)}, wantErr: "predates the update safeguards"},
+		{name: "dev server cannot vouch for safeguards", srv: fakeUpdateServer{state: running("", 10)}, wantErr: "unknown (dev build)"},
+		{name: "force continues past older server", srv: fakeUpdateServer{state: running("1.4.9", 10), services: map[int]serverService{10: systemd}}, force: true, wantOut: "predates the update safeguards", wantService: systemd},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -364,6 +369,8 @@ func TestSystemdUnitForPID(t *testing.T) {
 		{name: "cgroup v1 named hierarchy", cgroup: "12:pids:/user.slice\n1:name=systemd:/user.slice/user-1000.slice/user@1000.service/bridge.service\n", want: serverService{kind: "systemd", name: "bridge.service"}},
 		{name: "terminal session, not a unit", cgroup: "0::/user.slice/user-1000.slice/session-3.scope\n"},
 		{name: "isolated dev server in another unit", cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/dev-bridge.service\n"},
+		{name: "system unit with the same name", cgroup: "0::/system.slice/bridge.service\n"},
+		{name: "another user's unit", cgroup: "0::/user.slice/user-1001.slice/user@1001.service/app.slice/bridge.service\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -375,9 +382,9 @@ func TestSystemdUnitForPID(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "cgroup"), []byte(tt.cgroup), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			saved := updateProcRoot
-			t.Cleanup(func() { updateProcRoot = saved })
-			updateProcRoot = root
+			saved, savedUID := updateProcRoot, updateUID
+			t.Cleanup(func() { updateProcRoot, updateUID = saved, savedUID })
+			updateProcRoot, updateUID = root, func() int { return 1000 }
 			got, err := systemdUnitForPID(4242)
 			if err != nil || got != tt.want {
 				t.Fatalf("systemdUnitForPID = %+v, %v; want %+v", got, err, tt.want)
@@ -389,6 +396,25 @@ func TestSystemdUnitForPID(t *testing.T) {
 	updateProcRoot = t.TempDir()
 	if got, err := systemdUnitForPID(1); err != nil || got.kind != "" {
 		t.Fatalf("missing process = %+v, %v", got, err)
+	}
+}
+
+func TestServerHonorsUpdateSafeguards(t *testing.T) {
+	for _, tt := range []struct {
+		version string
+		want    bool
+	}{
+		{updateSafeguardMinVersion, true},
+		{"v" + updateSafeguardMinVersion, true},
+		{"99.0.0", true},
+		{"1.9.4", false},
+		{updateSafeguardMinVersion + "-rc1", false},
+		{"", false},
+		{"garbage", false},
+	} {
+		if got := serverHonorsUpdateSafeguards(tt.version); got != tt.want {
+			t.Errorf("serverHonorsUpdateSafeguards(%q) = %v, want %v", tt.version, got, tt.want)
+		}
 	}
 }
 
