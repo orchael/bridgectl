@@ -10,7 +10,10 @@ A standalone gRPC daemon and SDK that manages AI agent subprocess lifecycles and
 
 Supported providers: **Claude**, **Codex**, **OpenCode**, **Gemini**
 
-To start an agent, run `bridgectl "$PWD"` or just `bridgectl`. Optional
+To start an agent, run `bridgectl "$PWD"` or just `bridgectl`. If a local session
+already runs in that directory, bridgectl shows its status and asks whether
+to use it or start another. `bridgectl session start` always creates a new
+session. Optional
 `~/.config/bridgectl/projects.yaml` settings choose global and per-directory
 defaults; a repository's `.bridgectl.yaml` can override them. No repository
 file is required. See [agent launch configuration](docs/docs/reference/configuration.md#agent-launch-configuration)
@@ -105,10 +108,10 @@ make build-cli
 ### 3. Start the daemon
 
 ```bash
-bin/bridgectl server start
+bin/bridgectl server start --direct
 ```
 
-This starts the bridge in local Unix socket mode. Use `bin/bridgectl server start --listen <tailscale-ip>:9445` when you want secure remote access over Tailscale.
+This starts the bridge in local Unix socket mode. Use `bin/bridgectl server start --direct --listen <tailscale-ip>:9445` when you want secure remote access over Tailscale.
 
 ### 4. Try an interactive session
 
@@ -293,7 +296,7 @@ telemetry:
 ```
 
 ```bash
-bin/bridgectl server start --config config/bridge.yaml
+bin/bridgectl server start --direct --config config/bridge.yaml
 bin/bridgectl telemetry report --events ~/.config/bridgectl/telemetry/segments --since 24h
 bin/bridgectl telemetry export --events ~/.config/bridgectl/telemetry/segments --since 24h --format json
 ```

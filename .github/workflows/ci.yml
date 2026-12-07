@@ -104,6 +104,9 @@ jobs:
       - name: Run bridgectl.exe doctor
         run: ./bridgectl.exe doctor
 
+      - name: Test offline provider listing
+        run: go test ./cmd/bridgectl ./internal/localserver -run 'Test(ProviderListWithoutRunningServer|ProviderListWithoutServerUsesConfig|DiscoverProviderIDs)'
+
   typescript-lint:
     runs-on: ubuntu-latest
     steps:

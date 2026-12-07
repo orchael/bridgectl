@@ -268,16 +268,18 @@ type RateLimitsConfig struct {
 }
 
 type ProviderConfig struct {
-	Binary          string   `yaml:"binary"`
-	Mode            string   `yaml:"mode"` // deprecated: no longer supported; remove from config
-	Args            []string `yaml:"args"`
-	StartupTimeout  string   `yaml:"startup_timeout"`
-	ValidateStartup *bool    `yaml:"validate_startup"`
-	StartupProbe    string   `yaml:"startup_probe"`
-	RequiredEnv     []string `yaml:"required_env"`
-	PTY             *bool    `yaml:"pty"` // deprecated: PTY is the default; remove this field
-	StreamJSON      bool     `yaml:"stream_json"`
-	StripANSI       bool     `yaml:"strip_ansi"`
+	Agent            string   `yaml:"agent"`
+	PermissionPreset string   `yaml:"permission_preset"`
+	Binary           string   `yaml:"binary"`
+	Mode             string   `yaml:"mode"` // deprecated: no longer supported; remove from config
+	Args             []string `yaml:"args"`
+	StartupTimeout   string   `yaml:"startup_timeout"`
+	ValidateStartup  *bool    `yaml:"validate_startup"`
+	StartupProbe     string   `yaml:"startup_probe"`
+	RequiredEnv      []string `yaml:"required_env"`
+	PTY              *bool    `yaml:"pty"` // deprecated: PTY is the default; remove this field
+	StreamJSON       bool     `yaml:"stream_json"`
+	StripANSI        bool     `yaml:"strip_ansi"`
 	// PromptPattern is a regex matched against PTY output lines. When it
 	// matches the first time, AGENT_READY is emitted; on subsequent matches
 	// after output, RESPONSE_COMPLETE is emitted.
@@ -758,6 +760,21 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("config: sessions.subscriber_ttl: %w", err)
 	}
 	for name, provider := range cfg.Providers {
+		switch provider.PermissionPreset {
+		case "":
+			if provider.Agent != "" {
+				return fmt.Errorf("config: providers.%s.agent requires permission_preset", name)
+			}
+		case "inherit", "review", "edit":
+			if provider.Agent != "codex" && provider.Agent != "claude" {
+				return fmt.Errorf("config: providers.%s.agent must be codex or claude", name)
+			}
+			if provider.StreamJSON || provider.Transport == "opencode_server" {
+				return fmt.Errorf("config: providers.%s.permission_preset requires a PTY transport", name)
+			}
+		default:
+			return fmt.Errorf("config: providers.%s.permission_preset must be inherit, review, or edit", name)
+		}
 		if provider.Binary == "" {
 			return fmt.Errorf("config: providers.%s.binary is required", name)
 		}

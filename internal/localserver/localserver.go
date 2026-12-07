@@ -640,7 +640,11 @@ func Start(cfg Config) (*Server, error) {
 			}
 			p = provider.NewOpenCodeServerProvider(osCfg)
 		default:
-			p = sessionProvider(sc, pc.Transport)
+			if pc.PermissionPreset != "" {
+				p = presetSessionProvider(sc, pc.Transport, pc.Agent, pc.PermissionPreset)
+			} else {
+				p = sessionProvider(sc, pc.Transport)
+			}
 		}
 		if err := registry.Register(p); err != nil {
 			logger.Warn("skip config provider", "provider", id, "error", err)
@@ -671,7 +675,8 @@ func Start(cfg Config) (*Server, error) {
 	}
 
 	// Auto-detect additional providers not already registered via config.
-	for _, pd := range detectProviders() {
+	detectedProviders := detectProviders()
+	for _, pd := range detectedProviders {
 		if _, err := registry.Get(pd.ID); err == nil {
 			continue // already registered from config
 		}
@@ -692,6 +697,50 @@ func Start(cfg Config) (*Server, error) {
 			continue
 		}
 		logger.Info("registered provider", "provider", pd.ID, "binary", pd.Binary)
+	}
+
+	// Add the supported presets without changing the user's configuration.
+	// Explicitly configured variants always take precedence.
+	for _, agent := range []string{"codex", "claude"} {
+		var sc provider.StdioConfig
+		var transport string
+		resolvedAgent := agent
+		if pc, ok := configProviderDefs[agent]; ok {
+			if pc.Agent != "" {
+				resolvedAgent = pc.Agent
+			}
+			if pc.StreamJSON || pc.Transport == "opencode_server" {
+				continue
+			}
+			sc = provider.StdioConfig{Binary: pc.Binary, DefaultArgs: pc.Args,
+				StartupTimeout: config.ParseDuration(pc.StartupTimeout, 60*time.Second),
+				StopGrace:      10 * time.Second, StartupProbe: pc.StartupProbe,
+				PromptPattern: pc.PromptPattern, RequiredEnv: pc.RequiredEnv,
+				StripANSI: pc.StripANSI, ProviderRoot: providerRoot}
+			transport = pc.Transport
+		} else {
+			for _, pd := range detectedProviders {
+				if pd.ID == agent {
+					sc = provider.StdioConfig{Binary: pd.Binary, DefaultArgs: pd.Args,
+						StartupTimeout: pd.StartupTimeout, StopGrace: 10 * time.Second,
+						StartupProbe: pd.StartupProbe, PromptPattern: pd.PromptPattern,
+						RequiredEnv: pd.RequiredEnv}
+					break
+				}
+			}
+		}
+		if sc.Binary == "" {
+			continue
+		}
+		for _, preset := range []string{"review", "edit"} {
+			sc.ProviderID = agent + "-" + preset
+			if _, err := registry.Get(sc.ProviderID); err == nil {
+				continue
+			}
+			if err := registry.Register(presetSessionProvider(sc, transport, resolvedAgent, preset)); err != nil {
+				logger.Warn("skip preset provider", "provider", sc.ProviderID, "error", err)
+			}
+		}
 	}
 
 	// Always register the echo provider for testing.
@@ -1574,6 +1623,39 @@ func DiscoverTarget(stateDir string) (target string, mode ServerMode) {
 	return target, mode
 }
 
+// IsServerListening checks whether a recorded local endpoint accepts a
+// connection, without requiring gRPC health or valid client credentials.
+func IsServerListening(stateDir string) bool {
+	if stateDir == "" {
+		stateDir = StateDir()
+	}
+	mode := DiscoverMode(stateDir)
+	if !IsSecureMode(mode) {
+		if conn, err := net.DialTimeout("unix", filepath.Join(stateDir, "server.sock"), 500*time.Millisecond); err == nil {
+			_ = conn.Close()
+			return true
+		}
+	}
+	addrData, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
+	if err != nil {
+		return false
+	}
+	addr := strings.TrimSpace(string(addrData))
+	if addr == "" {
+		return false
+	}
+	network := "tcp"
+	if strings.HasPrefix(addr, "/") {
+		network = "unix"
+	}
+	conn, err := net.DialTimeout(network, addr, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 func discoverTarget(stateDir string) string {
 	// Check the mode file first to avoid a stale unix socket from a
 	// previous crashed local-mode server masking a running secure server.
@@ -1750,6 +1832,46 @@ func KnownProviderIDs() []string {
 		ids = append(ids, pd.ID)
 	}
 	return ids
+}
+
+// DiscoverProviderIDs reports the provider IDs a local server would register
+// from the given config and the caller's PATH, without starting a server or
+// probing provider health. An empty configPath uses auto-detection alone.
+func DiscoverProviderIDs(configPath string) ([]string, error) {
+	var configured map[string]config.ProviderConfig
+	if configPath != "" {
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return nil, fmt.Errorf("load config %q: %w", configPath, err)
+		}
+		configured = cfg.Providers
+	}
+
+	seen := make(map[string]bool)
+	for id := range configured {
+		seen[id] = true
+	}
+	for _, pd := range detectProviders() {
+		seen[pd.ID] = true
+	}
+	for _, agent := range []string{"codex", "claude"} {
+		if pc, explicit := configured[agent]; explicit {
+			if pc.StreamJSON || pc.Transport == "opencode_server" {
+				continue
+			}
+		} else if !seen[agent] {
+			continue
+		}
+		seen[agent+"-review"] = true
+		seen[agent+"-edit"] = true
+	}
+	seen["echo"] = true
+
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func generateInstanceID() string {

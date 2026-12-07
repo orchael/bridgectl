@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 )
 
 const defaultRemotePort = "9445"
+
+var errNoServerRunning = errors.New("no bridgectl server running")
 
 // remoteCredentials holds resolved paths for a remote connection.
 type remoteCredentials struct {
@@ -33,7 +36,7 @@ func connectClient(stateDir string, timeout time.Duration) (*bridgeclient.Client
 
 	target, mode := localserver.DiscoverTarget(stateDir)
 	if target == "" {
-		return nil, fmt.Errorf("no bridgectl server running")
+		return nil, errNoServerRunning
 	}
 
 	return dialClient(target, mode, stateDir, timeout)

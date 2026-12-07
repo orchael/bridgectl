@@ -87,7 +87,7 @@ if [ -n "$STEP_CA_URL" ] && [ -n "$STEP_CA_ROOT" ]; then
 
   # Create a minimal dev-client cert using the Tier-1 path so the entrypoint
   # can produce a client cert for immediate use. The server cert is handled by
-  # bridgectl server start --step-ca-url.
+  # bridgectl server start --direct --step-ca-url.
   if [ ! -f "$CERT_DIR/ca.crt" ]; then
     echo "==> Generating local CA for dev-client credentials..."
     bridge-ca init --name bridge-ca --out "$CERT_DIR"
@@ -292,7 +292,7 @@ if [ "$#" -gt 0 ]; then
   exec_as_bridge "$@"
 fi
 
-BRIDGE_CMD=(bridgectl server start --config "$BRIDGE_CONFIG")
+BRIDGE_CMD=(bridgectl server start --direct --config "$BRIDGE_CONFIG")
 if [ -n "$STEP_CA_URL" ] && [ -n "$STEP_CA_ROOT" ]; then
   BRIDGE_CMD+=(--step-ca-url "$STEP_CA_URL" --step-ca-root "$STEP_CA_ROOT")
   if [ -n "$STEP_CA_PROVISIONER" ]; then

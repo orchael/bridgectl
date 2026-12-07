@@ -267,6 +267,13 @@ func TestBridgeChoiceAndNoninteractiveFailure(t *testing.T) {
 	}
 }
 
+func TestPreflightOptionalBridgeAllowsNoninteractiveStandalone(t *testing.T) {
+	t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
+	if err := preflightBridge(&cobra.Command{}, resolvedLaunch{}, true); err != nil {
+		t.Fatalf("optional Bridge should allow noninteractive standalone launch: %v", err)
+	}
+}
+
 func TestPreflightOptionalBridgeIgnoresMalformedTelemetryCredential(t *testing.T) {
 	t.Setenv("BRIDGECTL_STATE_DIR", t.TempDir())
 	metadataPath, secretPath := bridgeStatePaths()

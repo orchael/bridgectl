@@ -17,7 +17,6 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/google/uuid"
-	"github.com/spf13/cobra"
 	"golang.org/x/term"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -30,62 +29,6 @@ import (
 const detachKey = 0x1d
 
 const maxProviderErrorTail = 16 * 1024
-
-func newRunCmd() *cobra.Command {
-	var (
-		providerName string
-		project      string
-		timeout      time.Duration
-		noTTY        bool
-	)
-
-	cmd := &cobra.Command{
-		Use:        "run [directory]",
-		Short:      "Start an AI agent session in a directory (deprecated: use 'session start')",
-		Deprecated: "use 'bridgectl session start' instead.",
-		Long: `Start a local bridge server (if not already running), create a new
-session with the specified provider, and attach your terminal.
-
-DEPRECATED: This command is deprecated and will be removed in a future release.
-Use 'bridgectl session start' instead, which also supports --remote for
-connecting to remote bridge servers.
-
-Press ctrl-] to detach from the session without stopping it.
-Use 'bridgectl session attach <id>' to reattach later.
-
-Use --no-tty to run without a terminal, reading from stdin and writing to
-stdout. Useful for scripting, piping input, and automated tests.`,
-		Args: cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			dir := "."
-			if len(args) > 0 {
-				dir = args[0]
-			}
-			absDir, err := filepath.Abs(dir)
-			if err != nil {
-				return fmt.Errorf("resolve directory: %w", err)
-			}
-			info, err := os.Stat(absDir)
-			if err != nil {
-				return fmt.Errorf("directory %q: %w", absDir, err)
-			}
-			if !info.IsDir() {
-				return fmt.Errorf("%q is not a directory", absDir)
-			}
-			if noTTY {
-				return runSessionNoTTY(absDir, providerName, project, "", timeout, false, false, "")
-			}
-			return runSession(absDir, providerName, project, "", timeout, false, false, "")
-		},
-	}
-
-	cmd.Flags().StringVarP(&providerName, "provider", "p", "claude", "AI provider (claude, codex, opencode, gemini, echo)")
-	cmd.Flags().StringVar(&project, "project", "local", "project ID")
-	cmd.Flags().DurationVarP(&timeout, "timeout", "t", 30*time.Minute, "session timeout")
-	cmd.Flags().BoolVar(&noTTY, "no-tty", false, "run without a terminal (for scripting and tests)")
-
-	return cmd
-}
 
 func runSession(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
 	// Validate terminal before starting a session to avoid orphaning a
@@ -106,11 +49,6 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if reuse {
-		if err := verifyScopedLaunchSupport(client); err != nil {
-			return err
-		}
-	}
 	client.SetProject(project)
 
 	cols, rows := currentTTYSize()
@@ -120,7 +58,7 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+	started, err := startFreshSession(ctx, client, &bridgev1.StartSessionRequest{
 		ProjectId:            project,
 		SessionId:            sessionID,
 		RepoPath:             dir,
@@ -266,7 +204,7 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 }
 
 // ensureServer ensures a bridge server is running. If none is found, it spawns
-// "bridgectl server start" as a background process in local mode and
+// "bridgectl server start --direct" as a background process in local mode and
 // waits for it to become healthy. For secure mode, the user must start the
 // server explicitly with --listen.
 func ensureServer() error {
@@ -285,12 +223,7 @@ func ensureServer() error {
 		return fmt.Errorf("find executable: %w", err)
 	}
 
-	cmd := exec.Command(self, "server", "start")
-	cmd.Env = withoutMachineCredentials(os.Environ())
-	setDetachedProcess(cmd)
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	cmd.Stdin = nil
+	cmd := localServerStartCommand(self)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start server process: %w", err)
 	}
@@ -306,6 +239,13 @@ func ensureServer() error {
 		}
 	}
 	return fmt.Errorf("server did not start within 5s")
+}
+
+func localServerStartCommand(self string) *exec.Cmd {
+	cmd := exec.Command(self, "server", "start", "--direct")
+	cmd.Env = withoutMachineCredentials(os.Environ())
+	setDetachedProcess(cmd)
+	return cmd
 }
 
 // withoutMachineCredentials drops enrollment secrets so a daemon spawned during
@@ -354,11 +294,6 @@ func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout ti
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if reuse {
-		if err := verifyScopedLaunchSupport(client); err != nil {
-			return err
-		}
-	}
 	client.SetProject(project)
 
 	sessionID := uuid.NewString()
@@ -368,7 +303,7 @@ func runSessionNoTTY(dir, providerName, project, projectAlias string, timeout ti
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	started, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+	started, err := startFreshSession(ctx, client, &bridgev1.StartSessionRequest{
 		ProjectId:            project,
 		SessionId:            sessionID,
 		RepoPath:             dir,
@@ -469,7 +404,7 @@ func appendProviderOutputTail(tail *strings.Builder, payload []byte) {
 }
 
 func codexOutputAuthExpiredError(providerName string, tail *strings.Builder, payload []byte) error {
-	if providerName != "codex" {
+	if !isCodexAuthProvider(providerName) {
 		return nil
 	}
 	appendProviderOutputTail(tail, payload)
@@ -484,10 +419,14 @@ func codexAttachOutputAuthExpiredError(providerName string, tail *strings.Builde
 }
 
 func codexAuthExpiredError(providerName, text string) error {
-	if providerName != "codex" || !looksLikeCodexAuthExpired(text) {
+	if !isCodexAuthProvider(providerName) || !looksLikeCodexAuthExpired(text) {
 		return nil
 	}
 	return errors.New("codex account auth is expired; refresh this desktop's account login (auth.json), or update its secret and reload credentials, then start a new session")
+}
+
+func isCodexAuthProvider(name string) bool {
+	return name == "codex" || name == "codex-review" || name == "codex-edit"
 }
 
 func looksLikeCodexAuthExpired(text string) bool {

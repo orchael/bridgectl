@@ -10,7 +10,7 @@ From the repository root:
 
 ```bash
 make build-cli
-bin/bridgectl server start
+bin/bridgectl server start --direct
 ```
 
 Without `--listen`, the server runs in local mode on a Unix socket with no network listener. Keep this terminal open.
@@ -20,7 +20,7 @@ Without `--listen`, the server runs in local mode on a Unix socket with no netwo
 Open a second terminal:
 
 ```bash
-bin/bridgectl run --provider claude ~/repos/bridge-demo
+bin/bridgectl session start --provider claude ~/repos/bridge-demo
 ```
 
 This creates a session with the chosen provider in the given directory and attaches your terminal as the writer.

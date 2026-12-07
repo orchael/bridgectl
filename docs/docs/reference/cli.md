@@ -17,6 +17,21 @@ See [agent launch configuration](configuration.md#agent-launch-configuration)
 for user defaults, directory settings, optional repository overrides, Bridge
 login, prelaunch scripts, and secret injection.
 
+## List providers
+
+```bash
+bridgectl provider list
+bridgectl provider list --remote my-host.example
+```
+
+This prints provider names, one per line in alphabetical order. With a running
+local server, it asks for registered names without waiting for health or version
+checks. When the local server is stopped, it reads the discovered server config
+and detects installed provider CLIs from the current `PATH`; it also includes
+generated permission presets and `echo`. The offline list reflects this shell's
+environment, which can differ from the server's environment. `--remote` still
+requires a reachable server and the usual client credentials.
+
 ## Updates
 
 Update an apt or Homebrew installation, restart the server on the new
@@ -127,14 +142,14 @@ outside this npm update command. Re-running the packaged
 `install-provider-runtime` script restores the versions pinned in that
 package's manifest.
 
-## Run
+## Start a session
 
-The quickest way to start working. Auto-starts a local server if needed, creates a session, and attaches your terminal:
+Auto-starts a local server if needed, creates a new session, and attaches your terminal:
 
 ```bash
-bridgectl run [directory]
-bridgectl run --provider codex ~/repos/my-project
-bridgectl run --timeout 1h .
+bridgectl session start [directory]
+bridgectl session start --provider codex ~/repos/my-project
+bridgectl session start --timeout 1h .
 ```
 
 | Flag | Short | Default | Description |
@@ -145,6 +160,14 @@ bridgectl run --timeout 1h .
 
 The directory argument defaults to `.` if omitted. Press **Ctrl-]** to detach without stopping the session.
 
+Bare local `bridgectl [directory]` checks for live sessions in that directory first.
+When it finds any, it shows their status and prompts you to select one, start
+a new session, or cancel. Selecting a controlled session offers observe or
+take over. Without a terminal, use `session start` to create a new session or
+`session attach <id>` to attach to an existing one. Bare launches with
+`--remote` create a new session; use `session attach --remote <host> <id>`
+to choose a remote session.
+
 ## Server Commands
 
 ```bash
@@ -152,9 +175,25 @@ bridgectl server init
 bridgectl server start
 bridgectl server status
 bridgectl server stop
+bridgectl server start --direct --config ./bridge.yaml
+bridgectl server stop --direct
 bridgectl server issue-client --name <client-name>
 bridgectl server renew-cert
 ```
+
+`server start` and `server stop` use the configured systemd user unit on Linux
+(`bridge.service` or `bridgectl.service`) or the installed launch agent on macOS.
+If neither is configured, they use the direct process commands. Use `--direct`
+to run the foreground server or signal its PID, including when testing with a
+separate state directory. When `BRIDGECTL_STATE_DIR` is set, `server start` and
+`server stop` require `--direct` so they cannot control the installed service.
+Server configuration flags apply only with `--direct`
+when a managed service is installed; configure the service itself for managed
+starts. The packaged systemd unit and installed launch agent invoke
+`server start --direct` to avoid delegating back to their managers.
+If the service manager cannot be reached, the command reports that error;
+`--direct` remains available for isolated or foreground runs. When both Linux
+user units are installed, only the active one is selected automatically.
 
 Common server flags:
 

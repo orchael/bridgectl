@@ -39,10 +39,10 @@ blocks:
 
 ```bash
 export BRIDGECTL_TEST_DIR="${TMPDIR:-/tmp}/bridgectl-manual-test"
-rm -rf "$BRIDGECTL_TEST_DIR"   # wipe any previous test pass
 export BRIDGECTL_STATE_DIR="$BRIDGECTL_TEST_DIR/state"
 export HOME="$BRIDGECTL_TEST_DIR/home"
 export XDG_CONFIG_HOME="$BRIDGECTL_TEST_DIR/home/.config"
+mkdir "$BRIDGECTL_TEST_DIR"   # fails if a previous pass has not been cleaned up
 mkdir -p "$BRIDGECTL_STATE_DIR" "$XDG_CONFIG_HOME" "$BRIDGECTL_TEST_DIR/project"
 ```
 
@@ -153,7 +153,7 @@ corresponding CLI/credentials available.
 Check the server itself:
 ```bash
 ./bin/bridgectl server status
-./bin/bridgectl server stop
+./bin/bridgectl server stop --direct
 ```
 
 ## Scenario B — Production Bridge (bridge.orchael.com)
@@ -193,7 +193,7 @@ second terminal before `session list` / `attach` / `stop` there.
 Clean up when done testing against production:
 ```bash
 ./bin/bridgectl logout
-./bin/bridgectl server stop
+./bin/bridgectl server stop --direct
 ```
 
 Re-running `login` a second time without `--force` should short-circuit:
@@ -237,7 +237,7 @@ attach` / `session stop` / `logout` sequence from Scenario B.
 | List sessions | `bridgectl session list` | same |
 | Attach | `bridgectl session attach <id>` (`--take-over`, `--release`, or `session watch <id>` for read-only) | same |
 | Stop | `bridgectl session stop <id>` (`-f` to force) | same |
-| Server status/stop | `bridgectl server status` / `bridgectl server stop` | same |
+| Server status/stop | `bridgectl server status` / `bridgectl server stop --direct` | same |
 | Tear down enrollment | — | `bridgectl logout` |
 
 ## Cleanup
@@ -245,8 +245,11 @@ attach` / `session stop` / `logout` sequence from Scenario B.
 Each scenario's state lives entirely under its own `$BRIDGECTL_TEST_DIR`:
 
 ```bash
-./bin/bridgectl server stop 2>/dev/null
-rm -rf "$BRIDGECTL_TEST_DIR"
+server_pid="$(cat "$BRIDGECTL_STATE_DIR/server.pid")"
+./bin/bridgectl server stop --direct &&
+  ! kill -0 "$server_pid" 2>/dev/null &&
+  ./bin/bridgectl server status | grep -q '^Server: not running$' &&
+  rm -rf "$BRIDGECTL_TEST_DIR"
 ```
 
 Nothing outside that directory should ever have been touched. If `doctor`

@@ -310,7 +310,10 @@ message ProviderHealth {
   string error = 3;
 }
 
-message ListProvidersRequest {}
+message ListProvidersRequest {
+  // Return registered names without probing provider health or version.
+  bool names_only = 1;
+}
 
 message ListProvidersResponse {
   repeated ProviderInfo providers = 1;

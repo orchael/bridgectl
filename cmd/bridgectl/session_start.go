@@ -31,16 +31,15 @@ func newSessionStartCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "start [directory]",
-		Short: "Start or resume an AI agent session",
-		Long: `Start or resume a matching AI agent session and attach your terminal.
+		Short: "Start an AI agent session",
+		Long: `Start a new AI agent session and attach your terminal.
 
 Without --remote, this auto-starts a local bridge server (if not already
-running), finds or creates a session, and attaches. The deprecated
-'bridgectl run' command always creates a fresh session.
+running), creates a session, and attaches.
 
 With --remote, this connects to a remote bridge server using mTLS + JWT
-credentials auto-discovered from ~/.config/bridgectl/certs/, finds or
-creates a session via StartSession RPC, and attaches your terminal.
+credentials auto-discovered from ~/.config/bridgectl/certs/, creates a session
+via StartSession RPC, and attaches your terminal.
 
 Press ctrl-] to detach from the session without stopping it.
 Use 'bridgectl session attach <id>' to reattach later.
@@ -49,7 +48,7 @@ Use --no-tty to run without a terminal, reading from stdin and writing to
 stdout. Useful for scripting, piping input, and automated tests.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return startSession(cmd, args, providerName, project, timeout, noTTY, remote, cert, key, jwtKey, serverName, false)
+			return startSession(cmd, args, providerName, project, timeout, noTTY, remote, cert, key, jwtKey, serverName, false, false)
 		},
 	}
 
@@ -84,7 +83,7 @@ func newProviderShortcutCmd(providerName string) *cobra.Command {
 		Short: "Shorthand for 'session start --provider " + providerName + "'",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return startSession(cmd, args, providerName, project, timeout, noTTY, remote, cert, key, jwtKey, serverName, true)
+			return startSession(cmd, args, providerName, project, timeout, noTTY, remote, cert, key, jwtKey, serverName, true, false)
 		},
 	}
 
@@ -98,10 +97,9 @@ func newProviderShortcutCmd(providerName string) *cobra.Command {
 
 // startSession resolves the directory argument (default ".") and
 // dispatches to the local or remote, TTY or non-TTY session-start path.
-// Shared by `session start`, the top-level provider shortcuts
-// (bridgectl claude/codex/...), and bare `bridgectl` invocation so all
-// three stay behaviorally identical.
-func startSession(cmd *cobra.Command, args []string, providerName, project string, timeout time.Duration, noTTY bool, remote, cert, key, jwtKey, serverName string, providerShortcut bool) error {
+// Shared by `session start`, top-level provider shortcuts, and bare
+// `bridgectl` invocation. Bare invocation offers a choice for live sessions.
+func startSession(cmd *cobra.Command, args []string, providerName, project string, timeout time.Duration, noTTY bool, remote, cert, key, jwtKey, serverName string, providerShortcut, chooseExisting bool) error {
 	_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Launch: resolving project configuration")
 	dir := "."
 	if len(args) > 0 {
@@ -112,12 +110,21 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 		return fmt.Errorf("launch configuration failed: %w; agent not started", err)
 	}
 	absDir, providerName, project := launch.Directory, launch.Provider, launch.Project
+	if chooseExisting && remote == "" {
+		choice, err := chooseLiveSession(cmd, launch, noTTY)
+		if err != nil {
+			return err
+		}
+		if choice.sessionID != "" {
+			return attachExistingSession(cmd, launch, choice)
+		}
+	}
 	if remote != "" {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Launch: checking Bridge on remote execution host")
 		if noTTY {
-			return runRemoteSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, true, launch.BridgeRequired, launch.BridgeURL)
+			return runRemoteSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, false, launch.BridgeRequired, launch.BridgeURL)
 		}
-		return runRemoteSession(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, true, launch.BridgeRequired, launch.BridgeURL)
+		return runRemoteSession(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, false, launch.BridgeRequired, launch.BridgeURL)
 	}
 	_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Launch: checking Bridge enrollment")
 	if err := preflightBridge(cmd, launch, noTTY); err != nil {
@@ -126,9 +133,16 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Launch: preparing %s session on execution host (project %s)\n", providerName, project)
 
 	if noTTY {
-		return runSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, true, launch.BridgeRequired, launch.BridgeURL)
+		return runSessionNoTTY(absDir, providerName, project, launch.ProjectAlias, timeout, false, launch.BridgeRequired, launch.BridgeURL)
 	}
-	return runSession(absDir, providerName, project, launch.ProjectAlias, timeout, true, launch.BridgeRequired, launch.BridgeURL)
+	return runSession(absDir, providerName, project, launch.ProjectAlias, timeout, false, launch.BridgeRequired, launch.BridgeURL)
+}
+
+func attachExistingSession(cmd *cobra.Command, launch resolvedLaunch, choice launchChoice) error {
+	if err := preflightBridge(cmd, launch, false); err != nil {
+		return err
+	}
+	return attachSession(choice.sessionID, choice.role, choice.takeOver, "", "", "", "", "")
 }
 
 func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) error {
@@ -149,6 +163,9 @@ func preflightBridge(cmd *cobra.Command, launch resolvedLaunch, noTTY bool) erro
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("bridge preflight failed: %w; agent not started", err)
+		}
+		if noTTY && !launch.BridgeRequired {
+			return nil
 		}
 		if noTTY || !term.IsTerminal(int(os.Stdin.Fd())) {
 			return errors.New("bridge enrollment is missing; create an account at https://bridge.orchael.com and run bridgectl login interactively, then retry; agent not started")

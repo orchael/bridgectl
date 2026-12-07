@@ -76,7 +76,7 @@ run_suite() {
       echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/bridgectl.gpg] file:/opt/aptrepo '"$suite"' main" > /etc/apt/sources.list.d/bridgectl.list
       apt-get update
       apt-get install -y bridgectl
-      /usr/bin/bridgectl server start --config /etc/bridgectl/bridge.yaml >/tmp/bridge.log 2>&1 &
+      /usr/bin/bridgectl server start --direct --config /etc/bridgectl/bridge.yaml >/tmp/bridge.log 2>&1 &
       bridge_pid=$!
       for i in $(seq 1 15); do
         if ! kill -0 "$bridge_pid" 2>/dev/null; then
