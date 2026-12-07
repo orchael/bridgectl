@@ -260,7 +260,7 @@ func TestSystemdWithoutConfiguredUnitExplainsFix(t *testing.T) {
 		if !handled || err == nil {
 			t.Fatalf("no configured unit %s: handled=%v, err=%v", action, handled, err)
 		}
-		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridge.service", "mkdir -p ~/.config/systemd/user", "ExecStart=" + serviceBinaryPath() + " server start --direct", "bridgectl server start --direct", "bridgectl server stop --direct"} {
+		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridge.service", "mkdir -p ~/.config/systemd/user", systemdExecStart(serviceBinaryPath()), "bridgectl server start --direct", "bridgectl server stop --direct"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s error %q is missing %q", action, err, want)
 			}
@@ -324,7 +324,7 @@ func TestManagedStopFailureDoesNotClaimServerIsUnmanaged(t *testing.T) {
 	if !handled || err == nil || !strings.Contains(err.Error(), "systemctl --user status bridge.service") {
 		t.Fatalf("failed stop: handled=%v, err=%v", handled, err)
 	}
-	if strings.Contains(err.Error(), "outside any service manager") {
+	if strings.Contains(err.Error(), "If you started it with") {
 		t.Fatalf("failed managed stop claims the server is unmanaged: %v", err)
 	}
 }
@@ -400,9 +400,11 @@ func TestLaunchAgentAbsentExplainsFix(t *testing.T) {
 	currentGOOS = "darwin"
 	t.Cleanup(func() { currentGOOS, serverServiceCommand, directServerRunning = oldOS, oldCommand, oldDirect })
 	t.Setenv("HOME", t.TempDir())
-	serverServiceCommand = func(_ time.Duration, _ string, _ ...string) ([]byte, error) {
-		t.Fatal("launchctl must not run without an installed agent")
-		return nil, nil
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[0] != "print" {
+			t.Fatalf("launchctl %v must not run without an installed agent", args)
+		}
+		return []byte("Could not find service"), errors.New("exit status 113")
 	}
 	tests := []struct {
 		action  string
@@ -411,7 +413,7 @@ func TestLaunchAgentAbsentExplainsFix(t *testing.T) {
 	}{
 		{action: "start", want: []string{"no macOS launch agent is installed", "bridgectl server install-agent --start", "bridgectl server start --direct"}},
 		{action: "stop", want: []string{"no macOS launch agent is installed", "bridgectl server install-agent --start", "bridgectl server stop --direct"}},
-		{action: "stop", running: true, want: []string{"running outside any service manager", "bridgectl server stop --direct", "bridgectl server install-agent --start"}},
+		{action: "stop", running: true, want: []string{"If you started it with", "bridgectl server stop --direct", "bridgectl server install-agent --start"}},
 	}
 	for _, tt := range tests {
 		directServerRunning = func(string) bool { return tt.running }
@@ -437,5 +439,47 @@ func TestUnsupportedOSUsesDirectImplementation(t *testing.T) {
 	}
 	if handled, err := runManagedServerAction(newServerStartCmd(), "start"); handled || err != nil {
 		t.Fatalf("windows: handled=%v, err=%v", handled, err)
+	}
+}
+
+func TestLaunchAgentLoadedWithoutPlistIsManaged(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, launchAgentServerRunning
+	currentGOOS = "darwin"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, launchAgentServerRunning = oldOS, oldCommand, oldRunning })
+	home, stateDir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	if err := os.WriteFile(filepath.Join(stateDir, "server.pid"), []byte("1234"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	launchAgentServerRunning = func(string) bool { return true }
+	var last string
+	serverServiceCommand = func(_ time.Duration, name string, args ...string) ([]byte, error) {
+		last = name + " " + strings.Join(args, " ")
+		if args[0] == "print" {
+			return []byte("pid = 1234\n"), nil
+		}
+		return nil, nil
+	}
+	if handled, err := runLaunchdServerAction(newServerStopCmd(), "stop"); !handled || err != nil {
+		t.Fatalf("loaded agent without plist: handled=%v, err=%v", handled, err)
+	}
+	if last != "launchctl bootout "+launchctlDomain()+"/"+launchAgentLabel {
+		t.Fatalf("last launchctl call = %q", last)
+	}
+}
+
+func TestSystemdExecStartQuotesPath(t *testing.T) {
+	tests := map[string]string{
+		"/usr/bin/bridgectl":        `ExecStart="/usr/bin/bridgectl" server start --direct`,
+		"/opt/my apps/bridgectl":    `ExecStart="/opt/my apps/bridgectl" server start --direct`,
+		`/opt/a&b|c'd"e/bridgectl`:  `ExecStart="/opt/a&b|c'd\"e/bridgectl" server start --direct`,
+		"/opt/100%/bridgectl":       `ExecStart="/opt/100%%/bridgectl" server start --direct`,
+		`/opt/back\slash/bridgectl`: `ExecStart="/opt/back\\slash/bridgectl" server start --direct`,
+	}
+	for in, want := range tests {
+		if got := systemdExecStart(in); got != want {
+			t.Errorf("systemdExecStart(%q) = %s, want %s", in, got, want)
+		}
 	}
 }

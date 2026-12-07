@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -104,10 +105,9 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 		return true, missingServiceError(action,
 			fmt.Sprintf("cannot %s the bridge server: no systemd user service is installed (looked for bridge.service and bridgectl.service).", action),
 			"Install the bridgectl .deb package, which provides /usr/lib/systemd/user/bridge.service, then run:\n  systemctl --user daemon-reload\n  systemctl --user enable --now bridge.service\n"+
-				"For a binary installed another way, create the unit for it from packaging/bridge.user.service in the bridgectl repository:\n"+
-				"  mkdir -p ~/.config/systemd/user\n"+
-				fmt.Sprintf("  sed 's|^ExecStart=.*|ExecStart=%s server start --direct|' packaging/bridge.user.service > ~/.config/systemd/user/bridge.service\n", serviceBinaryPath())+
-				"  systemctl --user daemon-reload\n  systemctl --user enable --now bridge.service")
+				"For a binary installed another way, copy packaging/bridge.user.service from the bridgectl repository to ~/.config/systemd/user/bridge.service (run 'mkdir -p ~/.config/systemd/user' first) and replace its ExecStart line with:\n"+
+				"  "+systemdExecStart(serviceBinaryPath())+"\n"+
+				"Then run:\n  systemctl --user daemon-reload\n  systemctl --user enable --now bridge.service")
 	}
 	selected := loaded[0]
 	if len(loaded) > 1 {
@@ -176,17 +176,16 @@ func runLaunchdServerAction(cmd *cobra.Command, action string) (bool, error) {
 		return true, fmt.Errorf("locate home directory: %w", err)
 	}
 	plist := launchAgentPlistPath(home)
+	// A job can stay loaded after its plist is deleted (for example by
+	// `brew uninstall --zap` without a bootout), so launchd, not the file,
+	// decides whether the agent exists. bootout and kickstart need no plist.
+	plistMissing := false
 	if _, err := os.Stat(plist); errors.Is(err, os.ErrNotExist) {
-		return true, missingServiceError(action,
-			fmt.Sprintf("cannot %s the bridge server: no macOS launch agent is installed (%s not found).", action, plist),
-			"Install the launch agent, which also starts the server at login:\n  bridgectl server install-agent --start")
+		plistMissing = true
 	} else if err != nil {
 		return true, managedServiceError(
 			fmt.Sprintf("cannot %s the bridge server: inspecting launch agent %s failed: %v", action, plist, err),
 			"Check the file's permissions, or "+reinstallLaunchAgentFix)
-	}
-	if err := checkManagedStartFlags(cmd, action); err != nil {
-		return true, err
 	}
 	target := launchctlDomain() + "/" + launchAgentLabel
 	out, err := serverServiceCommand(5*time.Second, "launchctl", "print", target)
@@ -198,6 +197,14 @@ func runLaunchdServerAction(cmd *cobra.Command, action string) (bool, error) {
 				fmt.Sprintf("cannot %s the bridge server with launchd: launchctl print %s failed: %v: %s", action, target, err, strings.TrimSpace(string(out))),
 				"Inspect the agent with 'launchctl print "+target+"', or "+reinstallLaunchAgentFix)
 		}
+	}
+	if plistMissing && !loaded {
+		return true, missingServiceError(action,
+			fmt.Sprintf("cannot %s the bridge server: no macOS launch agent is installed (%s not found).", action, plist),
+			"Install the launch agent, which also starts the server at login:\n  bridgectl server install-agent --start")
+	}
+	if err := checkManagedStartFlags(cmd, action); err != nil {
+		return true, err
 	}
 	serverRunning := launchAgentServerRunning("")
 	if serverRunning && (!loaded || !launchAgentOwnsServer(out)) {
@@ -243,6 +250,14 @@ func serviceBinaryPath() string {
 	return exe
 }
 
+// systemdExecStart renders an ExecStart line for binary. systemd accepts
+// C-style escapes inside double quotes and expands % specifiers, so the path
+// is quoted and every % doubled; spaces, quotes, and other characters then
+// reach the executable path intact.
+func systemdExecStart(binary string) string {
+	return "ExecStart=" + strconv.Quote(strings.ReplaceAll(binary, "%", "%%")) + " server start --direct"
+}
+
 const directUsage = "To run the server without the service manager instead:\n" +
 	"  bridgectl server start --direct   # runs in the foreground; Ctrl-C stops it\n" +
 	"  bridgectl server stop --direct    # stops a server started with --direct"
@@ -257,11 +272,14 @@ func managedServiceError(problem, fix string) error {
 }
 
 // missingServiceError is managedServiceError for a host with no usable service
-// manager or no installed bridge service. Nothing can own a running server
-// there, so a stop points straight at stop --direct.
+// manager or no installed bridge service. bridgectl cannot prove who owns a
+// running server, so a stop names stop --direct only for a server the user
+// started with --direct.
 func missingServiceError(action, problem, fix string) error {
 	if action == "stop" && directServerRunning("") {
-		return errors.New(problem + "\n\nA bridge server is running outside any service manager; stop it with:\n  bridgectl server stop --direct\n\nTo manage it with the service instead: " + fix)
+		return errors.New(problem + "\n\nTo fix: " + fix + "\n\n" +
+			"A bridge server is running. If you started it with 'bridgectl server start --direct' (or 'bridgectl .' started it for you), stop it with:\n" +
+			"  bridgectl server stop --direct")
 	}
 	return managedServiceError(problem, fix)
 }
