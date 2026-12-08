@@ -5,6 +5,8 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,6 +18,44 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestStopCancelsStalledCertificateRenewal(t *testing.T) {
+	srv := startLocalServer(t, Config{})
+	entered := make(chan struct{})
+	ca := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+	}))
+	defer ca.Close()
+	renewCtx, cancel := context.WithCancel(context.Background())
+	srv.renewCancel = cancel
+	srv.renewDone = make(chan struct{})
+	go func() {
+		defer close(srv.renewDone)
+		client := &http.Client{Transport: renewalTransport(&StepCAConfig{requestContext: renewCtx}, http.DefaultTransport)}
+		resp, err := client.Get(ca.URL)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("renewal did not reach CA")
+	}
+	stopped := make(chan struct{})
+	go func() { srv.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown waited for stalled certificate authority")
+	}
+	select {
+	case <-srv.renewDone:
+	default:
+		t.Fatal("renewal still running after shutdown")
+	}
+}
 
 // startLocalServer starts a server in local mode using a temp state dir and
 // returns the server and a cleanup function.

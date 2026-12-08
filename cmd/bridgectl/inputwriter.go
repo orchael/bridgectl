@@ -84,44 +84,50 @@ func (w *inputWriter) Run() {
 
 	timer := time.NewTimer(flushInterval)
 	timer.Stop()
+	processData := func(data []byte) bool {
+		// Check for detach key before buffering, including data drained after
+		// EOF. The reader can queue both data and EOF before this loop runs.
+		if w.cfg.DetachKey != 0 {
+			if idx := bytes.IndexByte(data, w.cfg.DetachKey); idx >= 0 {
+				if idx > 0 {
+					w.mu.Lock()
+					w.buf.Write(data[:idx])
+					w.mu.Unlock()
+				}
+				w.flush()
+				if w.cfg.OnDetach != nil {
+					w.cfg.OnDetach()
+				}
+				return true
+			}
+		}
+
+		w.mu.Lock()
+		w.buf.Write(data)
+		size := w.buf.Len()
+		w.mu.Unlock()
+
+		if size >= maxBatchSize {
+			timer.Stop()
+			w.flush()
+		} else {
+			// Reset timer to coalesce more bytes within the interval.
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(flushInterval)
+		}
+		return false
+	}
 
 	for {
 		select {
 		case data := <-readCh:
-			// Check for detach key before buffering.
-			if w.cfg.DetachKey != 0 {
-				if idx := bytes.IndexByte(data, w.cfg.DetachKey); idx >= 0 {
-					// Buffer everything before the detach key, flush, then detach.
-					if idx > 0 {
-						w.mu.Lock()
-						w.buf.Write(data[:idx])
-						w.mu.Unlock()
-					}
-					w.flush()
-					if w.cfg.OnDetach != nil {
-						w.cfg.OnDetach()
-					}
-					return
-				}
-			}
-
-			w.mu.Lock()
-			w.buf.Write(data)
-			size := w.buf.Len()
-			w.mu.Unlock()
-
-			if size >= maxBatchSize {
-				timer.Stop()
-				w.flush()
-			} else {
-				// Reset timer to coalesce more bytes within the interval.
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(flushInterval)
+			if processData(data) {
+				return
 			}
 
 		case <-timer.C:
@@ -133,9 +139,9 @@ func (w *inputWriter) Run() {
 			for {
 				select {
 				case data := <-readCh:
-					w.mu.Lock()
-					w.buf.Write(data)
-					w.mu.Unlock()
+					if processData(data) {
+						return
+					}
 				default:
 					break drain
 				}

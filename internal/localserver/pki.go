@@ -1,6 +1,7 @@
 package localserver
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/tls"
@@ -315,6 +316,7 @@ func pkiRequestedSANsChanged(mat *PKIMaterial, certsDir string, serverSANs []str
 // EnsurePKI delegates certificate issuance to the Step CA instance instead of
 // generating a self-signed CA. The `step` CLI must be on PATH.
 type StepCAConfig struct {
+	requestContext context.Context // optional bound for background renewal HTTP requests
 	// URL is the Step CA server URL (e.g. "https://step-ca.internal:443").
 	URL string
 	// RootPath is the path to the Step CA root certificate used to verify
@@ -854,8 +856,17 @@ func RenewServerCert(stateDir string, serverSANs []string, logger *slog.Logger, 
 // It is used both for state-dir managed certificates and for explicit TLS
 // certificate paths loaded from config.
 func RenewServerCertMaterial(mat *PKIMaterial, serverSANs []string, logger *slog.Logger, stepCA *StepCAConfig, certValidity time.Duration) error {
+	return renewServerCertMaterialContext(context.Background(), mat, serverSANs, logger, stepCA, certValidity)
+}
+
+func renewServerCertMaterialContext(ctx context.Context, mat *PKIMaterial, serverSANs []string, logger *slog.Logger, stepCA *StepCAConfig, certValidity time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if stepCA != nil && stepCA.URL != "" {
-		return renewServerCertStepCA(mat, serverSANs, logger, stepCA)
+		bounded := *stepCA
+		bounded.requestContext = ctx
+		return renewServerCertStepCA(mat, serverSANs, logger, &bounded)
 	}
 	return renewServerCertAutoGen(mat, serverSANs, logger, certValidity)
 }
@@ -1136,6 +1147,9 @@ func renewServerCertStepCA(mat *PKIMaterial, serverSANs []string, logger *slog.L
 	// /renew endpoint. This works for any provisioner type (JWK, ACME, etc.)
 	// and does not require the provisioner password or an HTTP-01 challenge.
 	if err := renewCertMTLSFn(stepCA, mat.ServerCertPath, mat.ServerKeyPath, logger); err != nil {
+		if stepCA.requestContext != nil && stepCA.requestContext.Err() != nil {
+			return stepCA.requestContext.Err()
+		}
 		// mTLS renewal fails when the existing certificate has expired past
 		// Step CA's acceptance window. Fall back to a full provisioner-based
 		// certificate request (JWK or ACME) which authenticates independently.

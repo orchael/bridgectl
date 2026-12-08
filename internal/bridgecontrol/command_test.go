@@ -83,6 +83,35 @@ func TestMAR66UnknownOutcomeNeverRetries(t *testing.T) {
 	}
 }
 
+func TestCommandUnknownReplayAfterSeal(t *testing.T) {
+	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	lease := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	calls := 0
+	cfg := Config{Credential: "test", CommandPath: t.TempDir(), InstructionFunc: func(context.Context, string, string, string) error {
+		calls++
+		return context.DeadlineExceeded
+	}}
+	c := New(cfg)
+	c.organizationID, c.installationID = org, inst
+	cmd := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, SessionID: sid, UserID: uuid.NewString(), Action: "instruct", Text: "run", ExpiresAt: time.Now().Add(20 * time.Second)}
+	if got := c.executeCommand(context.Background(), cmd); got.Status != "unknown" {
+		t.Fatalf("initial command: %+v", got)
+	}
+	if code := c.sealSessionInput(org, inst, sid, lease); code != "" {
+		t.Fatalf("seal: %s", code)
+	}
+	c = New(cfg)
+	c.organizationID, c.installationID = org, inst
+	if got := c.executeCommand(context.Background(), cmd); got.Status != "unknown" || calls != 1 {
+		t.Fatalf("replay after seal: %+v, calls %d", got, calls)
+	}
+	changed := cmd
+	changed.Text = "different"
+	if got := c.executeCommand(context.Background(), changed); got.Code != "idempotency_conflict" || calls != 1 {
+		t.Fatalf("conflicting replay: %+v, calls %d", got, calls)
+	}
+}
+
 func TestMAR66BoundedErrors(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

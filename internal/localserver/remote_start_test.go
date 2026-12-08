@@ -42,8 +42,12 @@ func TestRemoteStartUsesSessionRPCOnIsolatedServer(t *testing.T) {
 	if err != nil || info.SessionID != id {
 		t.Fatalf("session missing: %+v %v", info, err)
 	}
-	if err := srv.supervisor.Stop(id, true); err != nil {
-		t.Fatal(err)
+	stop := newRemoteStopFunc(srv.supervisor, testLogger(), "test", server.RateLimitConfig{}, nil, nil)
+	if code := status.Code(stop(ctx, bridgecontrol.StopRequest{SessionID: uuid.NewString(), UserID: uuid.NewString()})); code != codes.NotFound {
+		t.Fatalf("missing remote stop code = %s, want NotFound", code)
+	}
+	if err := stop(ctx, bridgecontrol.StopRequest{SessionID: id, UserID: uuid.NewString()}); err != nil {
+		t.Fatalf("remote stop: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nbridge:\n  required: true\n  url: https://bridge.example\n"), 0600); err != nil {
 		t.Fatal(err)

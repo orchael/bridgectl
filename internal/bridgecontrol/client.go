@@ -41,11 +41,24 @@ var minIdleReadTimeout = 30 * time.Second
 // enrollment has no control endpoint/credential, per the "no Bridge
 // configuration means no control connection is attempted" invariant.
 type Config struct {
-	StartFunc          func(context.Context, StartRequest) error
-	TerminalSupervisor func() *bridge.Supervisor
-	CommandPath        string
-	ObserveFunc        func(string, uint64, int, int) (bridge.ActivityWindow, error)
-	InstructionFunc    func(context.Context, string, string, string) error
+	StartFunc func(context.Context, StartRequest) error
+	// Scoped callbacks require protected containment and an authoritative,
+	// session-long lease hold with rollback-resistant state. The Desktops effect
+	// reservation alone is not a hold. No production implementation currently
+	// supplies these guarantees. The match callback must verify the complete
+	// lease and session binding before input is sealed or stop is dispatched.
+	ScopedStartFunc          func(context.Context, StartRequest) error
+	ScopedStopFunc           func(context.Context, LeaseSealRequest) error
+	ScopedSessionMatchesFunc func(context.Context, LeaseSealRequest) (bool, error)
+	StopFunc                 func(context.Context, StopRequest) error
+	TerminalSupervisor       func() *bridge.Supervisor
+	CommandPath              string
+	ObserveFunc              func(string, uint64, int, int) (bridge.ActivityWindow, error)
+	InstructionFunc          func(context.Context, string, string, string) error
+	// ScopedInstructionFunc must hold independently verified current lease and
+	// rollback-resistant authority across input. No production implementation
+	// is registered; a reservation or status check is insufficient.
+	ScopedInstructionFunc func(context.Context, Command) error
 	// DiagnoseFunc returns the canonical schema-versioned diagnostic report
 	// for a session as JSON (see DiagnosticRequest). nil disables the
 	// diagnose_session capability.
@@ -106,12 +119,16 @@ type queuedNotification struct {
 type Client struct {
 	commandMu      sync.Mutex
 	startMu        sync.Mutex
+	leaseMu        sync.Mutex
 	workerMu       sync.Mutex
 	workerWG       sync.WaitGroup
 	workerStopping bool
 	workerCtx      context.Context
 	workerCancel   context.CancelFunc
 	workerSlots    chan struct{}
+	commandSlots   chan struct{}
+	stopSlots      chan struct{}
+	sealSlots      chan struct{}
 	// identityMu guards organizationID/installationID independently of
 	// commandMu: executeCommand holds commandMu for the lifetime of a
 	// dispatched remote action, up to 30s (see command.go). setStatus reads
@@ -184,6 +201,9 @@ func New(cfg Config) *Client {
 		workerCtx:        workerCtx,
 		workerCancel:     workerCancel,
 		workerSlots:      make(chan struct{}, 16),
+		commandSlots:     make(chan struct{}, 4),
+		stopSlots:        make(chan struct{}, 8),
+		sealSlots:        make(chan struct{}, 8),
 		cfg:              cfg,
 		revisions:        NewRevisionStore(cfg.RevisionPath),
 		interactions:     NewRevisionStore(interactionRevisionPath(cfg.RevisionPath)),
@@ -479,9 +499,35 @@ func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInter
 // (concurrent Read+Write from separate goroutines is explicitly supported).
 // Each read is individually bounded by idleTimeout so a peer that stops
 // responding entirely (rather than closing cleanly) is still detected.
+const commandQueueCapacity = 16
+
 func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout time.Duration, errCh chan<- error) {
 	terminals := &terminalManager{supervisor: c.cfg.TerminalSupervisor, ttl: 15 * time.Second}
 	defer terminals.close()
+	commandCtx, commandCancel := context.WithCancel(ctx)
+	defer commandCancel()
+	// One bounded queue per connection preserves command order while keeping
+	// the reader free to admit a stop during a slow instruction or approval.
+	commandQueue := make(chan Command, commandQueueCapacity)
+	startCommandWorker := func() bool {
+		return c.launchWorker(c.commandSlots, func(workerCtx context.Context) {
+			for {
+				select {
+				case <-workerCtx.Done():
+					return
+				case <-commandCtx.Done():
+					return
+				case command := <-commandQueue:
+					if commandCtx.Err() != nil {
+						return
+					}
+					result := c.executeCommand(commandCtx, command)
+					_ = c.writeEnvelope(commandCtx, conn, "command_result", result)
+				}
+			}
+		})
+	}
+	commandWorker := startCommandWorker()
 	for {
 		rctx, cancel := context.WithTimeout(ctx, idleTimeout)
 		_, data, err := conn.Read(rctx)
@@ -520,6 +566,26 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 				// A duplicate of an already-running request may reach this limit;
 				// do not claim a definitive rejection while its outcome is unknown.
 				_ = c.writeEnvelope(ctx, conn, "start_session_result", CommandResult{ID: request.ID, Status: "unknown", Code: "delivery_unknown"})
+			}
+		case "lease_seal":
+			var request LeaseSealRequest
+			if json.Unmarshal(env.Payload, &request) != nil {
+				continue
+			}
+			if !c.launchSealWorker(func(workerCtx context.Context) {
+				_ = c.writeEnvelope(workerCtx, conn, "lease_seal_result", c.executeLeaseSeal(workerCtx, request))
+			}) {
+				_ = c.writeEnvelope(ctx, conn, "lease_seal_result", CommandResult{ID: request.ID, Status: "unknown", Code: "seal_unconfirmed"})
+			}
+		case "stop_session":
+			var request StopRequest
+			if json.Unmarshal(env.Payload, &request) != nil {
+				continue
+			}
+			if !c.launchStopWorker(func(workerCtx context.Context) {
+				_ = c.writeEnvelope(workerCtx, conn, "stop_session_result", c.executeStop(workerCtx, request))
+			}) {
+				_ = c.writeEnvelope(ctx, conn, "stop_session_result", CommandResult{ID: request.ID, Status: "unknown", Code: "delivery_unknown"})
 			}
 		case "terminal_cancel":
 			var request struct {
@@ -566,9 +632,22 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			if json.Unmarshal(env.Payload, &command) != nil {
 				continue
 			}
-			result := c.executeCommand(ctx, command)
-			if err := c.writeEnvelope(ctx, conn, "command_result", result); err != nil {
-				return
+			if !commandWorker {
+				// Prior connections may still be draining. Retry admission when
+				// another command arrives after their worker slots free up.
+				commandWorker = startCommandWorker()
+			}
+			if !commandWorker {
+				// The same ID may already be executing on an older connection.
+				_ = c.writeEnvelope(ctx, conn, "command_result", CommandResult{ID: command.ID, Status: "unknown", Code: "delivery_unknown"})
+				continue
+			}
+			select {
+			case commandQueue <- command:
+			default:
+				// Saturation cannot distinguish a new command from a duplicate
+				// of one that already reached the worker or durable ledger.
+				_ = c.writeEnvelope(ctx, conn, "command_result", CommandResult{ID: command.ID, Status: "unknown", Code: "delivery_unknown"})
 			}
 		case msgError:
 			var p errorPayload
@@ -709,7 +788,7 @@ func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
 	if len(version) > maxBridgectlVersion {
 		version = version[:maxBridgectlVersion]
 	}
-	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "codex_turn_result": c.cfg.ObserveFunc != nil})
+	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.canStop(), "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
 	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{BridgectlVersion: version, Capabilities: caps})
 }
 
