@@ -2473,7 +2473,9 @@ func TestShutdownWaitsForTerminalStoreWrite(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	blocked := &blockingTerminalStore{SessionStore: store, entered: make(chan struct{}), release: make(chan struct{})}
-	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStore(blocked))
+	telemetryObserver := &telemetrySpy{ended: make(chan struct{}), closed: make(chan struct{})}
+	controlObserver := newControlSpy()
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStore(blocked), WithTelemetry(telemetryObserver), WithControlObserver(controlObserver))
 	if _, err := sup.Start(context.Background(), SessionConfig{ProjectID: "project", SessionID: "persist-before-return", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -2486,6 +2488,22 @@ func TestShutdownWaitsForTerminalStoreWrite(t *testing.T) {
 	case <-ctx.Done():
 		close(blocked.release)
 		t.Fatal("terminal write did not start")
+	}
+	select {
+	case <-telemetryObserver.ended:
+	default:
+		t.Fatal("terminal telemetry was delayed behind persistence")
+	}
+	states := controlObserver.states()
+	if len(states) == 0 || states[len(states)-1] != SessionStateStopped {
+		t.Fatalf("terminal control notification was delayed behind persistence: %v", states)
+	}
+	select {
+	case <-telemetryObserver.closed:
+		t.Fatal("telemetry closed before persistence completed")
+	case <-controlObserver.closeSeen:
+		t.Fatal("control observer closed before persistence completed")
+	default:
 	}
 	select {
 	case err := <-done:

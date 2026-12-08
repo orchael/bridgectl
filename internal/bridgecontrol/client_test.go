@@ -458,6 +458,7 @@ func TestStopIsReadWhileUnrelatedCommandBlocks(t *testing.T) {
 	org, inst := uuid.NewString(), uuid.NewString()
 	entered, release := make(chan struct{}), make(chan struct{})
 	stopResult := make(chan CommandResult, 1)
+	duplicateResult := make(chan CommandResult, 1)
 	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
 		if _, err := serverReadEnvelope(conn); err != nil {
 			t.Errorf("hello: %v", err)
@@ -503,6 +504,28 @@ func TestStopIsReadWhileUnrelatedCommandBlocks(t *testing.T) {
 			return
 		}
 		stopResult <- result
+		for i := 0; i < commandQueueCapacity; i++ {
+			queued := command
+			queued.ID = uuid.NewString()
+			if err := serverWriteEnvelope(conn, "command", queued.ID, queued); err != nil {
+				t.Errorf("fill command queue: %v", err)
+				return
+			}
+		}
+		if err := serverWriteEnvelope(conn, "command", "duplicate", command); err != nil {
+			t.Errorf("send executing duplicate: %v", err)
+			return
+		}
+		env, err = serverReadEnvelope(conn)
+		if err != nil || env.Type != "command_result" {
+			t.Errorf("duplicate result: type=%s err=%v", env.Type, err)
+			return
+		}
+		if err := json.Unmarshal(env.Payload, &result); err != nil {
+			t.Errorf("decode duplicate result: %v", err)
+			return
+		}
+		duplicateResult <- result
 	})
 	defer fs.Close()
 	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return nil })
@@ -526,6 +549,14 @@ func TestStopIsReadWhileUnrelatedCommandBlocks(t *testing.T) {
 		}
 	case <-time.After(testTimeout):
 		t.Fatal("stop was blocked by unrelated instruction")
+	}
+	select {
+	case result := <-duplicateResult:
+		if result.Status != "unknown" || result.Code != "delivery_unknown" {
+			t.Fatalf("saturated executing duplicate: %+v", result)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("saturated duplicate received no result")
 	}
 }
 

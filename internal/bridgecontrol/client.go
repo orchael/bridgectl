@@ -499,6 +499,8 @@ func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInter
 // (concurrent Read+Write from separate goroutines is explicitly supported).
 // Each read is individually bounded by idleTimeout so a peer that stops
 // responding entirely (rather than closing cleanly) is still detected.
+const commandQueueCapacity = 16
+
 func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout time.Duration, errCh chan<- error) {
 	terminals := &terminalManager{supervisor: c.cfg.TerminalSupervisor, ttl: 15 * time.Second}
 	defer terminals.close()
@@ -506,7 +508,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 	defer commandCancel()
 	// One bounded queue per connection preserves command order while keeping
 	// the reader free to admit a stop during a slow instruction or approval.
-	commandQueue := make(chan Command, 16)
+	commandQueue := make(chan Command, commandQueueCapacity)
 	commandWorker := c.launchWorker(c.commandSlots, func(workerCtx context.Context) {
 		for {
 			select {
@@ -628,13 +630,16 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 				continue
 			}
 			if !commandWorker {
-				_ = c.writeEnvelope(ctx, conn, "command_result", CommandResult{ID: command.ID, Status: "rejected", Code: "server_or_provider_unavailable"})
+				// The same ID may already be executing on an older connection.
+				_ = c.writeEnvelope(ctx, conn, "command_result", CommandResult{ID: command.ID, Status: "unknown", Code: "delivery_unknown"})
 				continue
 			}
 			select {
 			case commandQueue <- command:
 			default:
-				_ = c.writeEnvelope(ctx, conn, "command_result", CommandResult{ID: command.ID, Status: "rejected", Code: "resource_limit"})
+				// Saturation cannot distinguish a new command from a duplicate
+				// of one that already reached the worker or durable ledger.
+				_ = c.writeEnvelope(ctx, conn, "command_result", CommandResult{ID: command.ID, Status: "unknown", Code: "delivery_unknown"})
 			}
 		case msgError:
 			var p errorPayload

@@ -249,8 +249,9 @@ remain mandatory.
 The Desktops `effects` POST at `d62667f` records an effect while holding its
 lease transaction; it releases that lock before the response and is not a
 session-long hold. GET returns reconciliation state, not permission to execute.
-The current daemon control `Command` has no lease or effect binding for input.
-No production scoped start/stop backend is registered. These facts prevent a
+The daemon control `Command` now carries an `ExecutionInput` lease and effect
+binding, but no production authority backend validates and holds that binding.
+No production scoped start/stop backend is registered. These gaps prevent a
 safe runtime integration using the existing API alone.
 
 For Desktops to coordinate implementation, the minimum missing operation is an

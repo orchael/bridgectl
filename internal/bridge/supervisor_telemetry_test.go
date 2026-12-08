@@ -17,6 +17,7 @@ type telemetrySpy struct {
 	outputs []telemetryOutput
 	inputs  [][]byte
 	ended   chan struct{}
+	closed  chan struct{}
 }
 
 type telemetryOutput struct {
@@ -30,7 +31,12 @@ func (s *telemetrySpy) SessionEnded(telemetry.Session) {
 		close(s.ended)
 	}
 }
-func (*telemetrySpy) Close(context.Context) error { return nil }
+func (s *telemetrySpy) Close(context.Context) error {
+	if s.closed != nil {
+		close(s.closed)
+	}
+	return nil
+}
 func (s *telemetrySpy) ObserveProviderChunk(_ telemetry.Session, stream telemetry.StreamType, data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

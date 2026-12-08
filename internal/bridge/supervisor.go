@@ -410,6 +410,7 @@ func (s *Supervisor) monitorRecoveredProcess(ms *managedSession) {
 			ms.terminalWrites++
 			info := ms.info
 			ms.mu.Unlock()
+			s.notifyControl(info)
 			s.persistTerminal(ms, info)
 			return
 		}
@@ -1331,12 +1332,12 @@ func (s *Supervisor) waitLoop(ms *managedSession) {
 	ms.telemetryMu.Lock()
 	ms.cancel()
 	ms.mu.Unlock()
-	s.persistTerminal(ms, infoCopy)
 	if s.telemetry != nil {
 		s.telemetry.SessionEnded(tsession)
 	}
 	ms.telemetryMu.Unlock()
 	s.notifyControl(infoCopy)
+	s.persistTerminal(ms, infoCopy)
 }
 
 func (s *Supervisor) Stop(sessionID string, force bool) error {
@@ -1391,8 +1392,8 @@ func (s *Supervisor) StopContext(ctx context.Context, sessionID string, force bo
 					stoppedInfo := ms.info
 					ms.terminalWrites++
 					ms.mu.Unlock()
-					s.persistTerminal(ms, stoppedInfo)
 					s.notifyControl(stoppedInfo)
+					s.persistTerminal(ms, stoppedInfo)
 					return
 				}
 				time.Sleep(100 * time.Millisecond)
@@ -1407,8 +1408,8 @@ func (s *Supervisor) StopContext(ctx context.Context, sessionID string, force bo
 			stoppedInfo := ms.info
 			ms.terminalWrites++
 			ms.mu.Unlock()
-			s.persistTerminal(ms, stoppedInfo)
 			s.notifyControl(stoppedInfo)
+			s.persistTerminal(ms, stoppedInfo)
 		}()
 		return nil
 	}
