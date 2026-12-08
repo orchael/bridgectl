@@ -25,6 +25,13 @@ ships a user unit named `bridge.service`; it does not ship a system unit named
 `bridgectl.service`. If your host supplies a custom user unit, such as an
 ai-desktop's `bridgectl.service`, use that unit instead and do not enable both.
 
+If you configure AWS secrets for agent sessions, install
+[`env-secrets`](https://github.com/markcallen/env-secrets) for the same login
+user (`npm install -g env-secrets`) and make sure its executable is on the
+server's `PATH`. The macOS `bridgectl server install-agent` command and
+`make check-deps` check for it. The installer warns if it is missing, and the
+server blocks launches that require secrets until it is installed.
+
 ## Upgrade a running server
 
 As the bridge login user, run:

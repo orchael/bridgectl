@@ -178,6 +178,51 @@ func TestSecretWrapperUsesHostExecutableBeforeRepositorySetup(t *testing.T) {
 	}
 }
 
+func TestConfiguredSecretFetchFailureIsActionableAndCanBeBypassedForOneLaunch(t *testing.T) {
+	repo, wrapperDir := t.TempDir(), t.TempDir()
+	wrapper := filepath.Join(wrapperDir, "env-secrets")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapperDir)
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	runner := workingWrapperRunner{path: wrapper}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(runner))
+	defer sup.Close()
+
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "failed-secret", RepoPath: repo, Options: map[string]string{"provider": "fake"}})
+	if err == nil || !strings.Contains(err.Error(), SecretLoadFailureMarker) || !strings.Contains(err.Error(), "region, profile") {
+		t.Fatalf("secret retrieval failure = %v", err)
+	}
+
+	info, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "skip-secret", RepoPath: repo, Options: map[string]string{"provider": "fake"}, SkipSecrets: true})
+	if err != nil {
+		t.Fatalf("one-launch bypass failed: %v", err)
+	}
+	sup.mu.RLock()
+	ms := sup.sessions[info.SessionID]
+	sup.mu.RUnlock()
+	if ms == nil || ms.startConfig.SecretWrapped {
+		t.Fatalf("bypass session retained secret wrapper: %+v", ms)
+	}
+}
+
+func TestMissingEnvSecretsReportsInstallGuidance(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(failingSecretRunner{}))
+	defer sup.Close()
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "missing-env-secrets", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+	if err == nil || !strings.Contains(err.Error(), SecretLoadFailureMarker) || !strings.Contains(err.Error(), "npm install -g env-secrets") {
+		t.Fatalf("missing env-secrets error = %v", err)
+	}
+}
+
 type missingBinaryProvider struct {
 	testProvider
 	path string

@@ -77,7 +77,7 @@ func runRemoteSession(dir, providerName, project, projectAlias string, timeout t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	started, err := startFreshSession(ctx, client, &bridgev1.StartSessionRequest{
+	started, err := startFreshSessionWithSecretPrompt(ctx, client, &bridgev1.StartSessionRequest{
 		ProjectId:            project,
 		SessionId:            sessionID,
 		RepoPath:             dir,
@@ -88,7 +88,7 @@ func runRemoteSession(dir, providerName, project, projectAlias string, timeout t
 		RequireBridgeControl: requireBridge,
 		ProjectAlias:         projectAlias,
 		ExpectedBridgeUrl:    expectedBridgeURL,
-	})
+	}, os.Stdin, os.Stderr)
 	if err != nil {
 		return formatStartSessionError(err)
 	}

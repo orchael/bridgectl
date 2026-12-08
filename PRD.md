@@ -18,6 +18,14 @@ machine name so login does not depend on the OS hostname. Secret values from an 
 into the agent child process, not into persistent daemon configuration or
 session metadata.
 
+AWS secret sources can be configured as user-wide defaults and overridden by
+directory mappings or repository config. When a configured source cannot be
+resolved, bridgectl must not start the agent silently without those values. An
+interactive CLI may offer a one-launch retry without configured secret sources;
+noninteractive launches fail closed. Installers and setup checks diagnose
+whether `env-secrets` is available on the execution host and explain how to
+install it.
+
 `bridgectl config verify [directory]` checks the user launch configuration
 (`projects.yaml`) and the repository `.bridgectl.yaml` that a launch in that
 directory would use (nearest from the directory up to its Git root), with the

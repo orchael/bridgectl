@@ -598,14 +598,22 @@ func TestSecretWrapperUsesEffectiveConfigWithoutFetchingSecrets(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	user := "defaults:\n  secrets:\n    aws:\n      names: [user/agent]\n      region: us-west-2\n"
+	user := "defaults:\n  secrets:\n    aws:\n      names: [user/agent]\n      region: us-west-2\n      profile: default-agent\n"
 	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c := NewCoordinator(Options{Enabled: true})
 	args, err := c.SecretWrapper(repo)
-	if err != nil || strings.Join(args, " ") != "env-secrets aws --secret user/agent --region us-west-2 --no-shell --" {
-		t.Fatalf("user secret wrapper = %v, %v", args, err)
+	if err != nil || strings.Join(args, " ") != "env-secrets aws --secret user/agent --region us-west-2 --profile default-agent --no-shell --" {
+		t.Fatalf("default secret wrapper = %v, %v", args, err)
+	}
+	user = fmt.Sprintf("defaults:\n  secrets:\n    aws:\n      names: [user/agent]\n      region: us-west-2\n      profile: default-agent\ndirectories:\n  %q:\n    secrets:\n      aws:\n        names: [directory/agent]\n        region: us-east-2\n", repo)
+	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, err = c.SecretWrapper(repo)
+	if err != nil || strings.Join(args, " ") != "env-secrets aws --secret directory/agent --region us-east-2 --no-shell --" {
+		t.Fatalf("directory secret wrapper = %v, %v", args, err)
 	}
 	writeSetup(t, repo, "version: 1\nsecrets:\n  aws:\n    names: [repo/agent]\n")
 	args, err = c.SecretWrapper(repo)
