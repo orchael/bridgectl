@@ -35,18 +35,25 @@ bridgectl config verify --file ./p.yaml # check another user configuration file
   is fine.
 
 Both are parsed strictly, so unknown or misspelled keys are reported. It also
-validates `shell`, `timeout`, `setup`, `env` keys, directory keys, project
-paths, `secrets.aws.names`, and the repository file's `version: 1`.
+validates `shell`, `timeout` (a positive duration), `setup`, `env` keys,
+directory keys, project paths, `secrets.aws.names`, and the repository file's
+`version: 1`. A project without `path` is a valid alias for use with an
+explicit directory.
 
 `--full` also checks the environment the server launches agents in:
 
 - every `directories` key and project `path` exists;
-- `env-secrets` is on the server's PATH (on macOS, the PATH recorded in the
-  installed launch agent; on Linux, the systemd user manager's PATH; otherwise
-  the current shell's PATH);
-- each distinct AWS secret source, from either file, can be retrieved using
-  the same `env-secrets aws ... --no-shell` wrapper a launch uses. Values are
-  never printed.
+- each `timeout` fits the server's `repo_setup.max_timeout` (15m by default);
+- each distinct AWS secret source, from either file, can be retrieved by the
+  server. The check uses the installed service's environment: on macOS, the
+  `EnvironmentVariables` in the launch agent plist; on Linux, the systemd user
+  manager's environment plus `Environment=` from `bridge.service` or
+  `bridgectl.service`. It selects `env-secrets` with the daemon's own trust
+  rules (absolute PATH entries only, nothing inside the repository) and runs
+  the same `env-secrets aws ... --no-shell` wrapper a launch uses, from the
+  directory the launch would run in. Values are never printed. With no
+  installed service, the shell's environment is used and the output says that
+  server credentials were not verified.
 
 The command exits non-zero if any check fails.
 

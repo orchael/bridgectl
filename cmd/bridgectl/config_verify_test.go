@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeUserLaunchConfig(t *testing.T, body string) string {
@@ -80,11 +81,14 @@ func TestUserLaunchConfigRejectsUnknownSecretKeys(t *testing.T) {
 func fakeVerifyEnv(t *testing.T) *verifyEnv {
 	t.Helper()
 	return &verifyEnv{
-		daemonPath: func() (string, string) { return "/fake/bin", "test" },
-		lookPath: func(name, path string) (string, error) {
-			return "/fake/bin/" + name, nil
+		serverEnv: func() serverEnvironment {
+			return serverEnvironment{Env: []string{"PATH=/fake/bin", "HOME=/fake/home"}, Source: "test", Found: true}
 		},
-		fetchSecrets: func(ctx context.Context, wrapper []string, path string) error { return nil },
+		maxSetupTimeout: func() (time.Duration, string) { return 15 * time.Minute, "test" },
+		resolveWrapper: func(wrapper, env []string, workDir string) ([]string, error) {
+			return append([]string{"/fake/bin/" + wrapper[0]}, wrapper[1:]...), nil
+		},
+		fetchSecrets: func(context.Context, []string, []string, string) error { return nil },
 	}
 }
 
@@ -148,7 +152,7 @@ func TestVerifyLaunchConfigMissingFile(t *testing.T) {
 func TestVerifyLaunchConfigBasicDoesNotTouchEnvironment(t *testing.T) {
 	writeUserLaunchConfig(t, "directories:\n  /does/not/exist:\n    secrets:\n      aws:\n        names: [a]\n")
 	env := fakeVerifyEnv(t)
-	env.fetchSecrets = func(context.Context, []string, string) error {
+	env.fetchSecrets = func(context.Context, []string, []string, string) error {
 		t.Fatal("basic verify must not fetch secrets")
 		return nil
 	}
@@ -198,10 +202,12 @@ projects:
 	}
 	env := fakeVerifyEnv(t)
 	var fetched []string
-	env.fetchSecrets = func(_ context.Context, wrapper []string, daemonPath string) error {
-		if daemonPath != "/fake/bin" || wrapper[0] != "/fake/bin/env-secrets" {
-			t.Errorf("wrapper %v run with PATH %q", wrapper, daemonPath)
+	workDirs := map[string]string{}
+	env.fetchSecrets = func(_ context.Context, wrapper, serverEnv []string, workDir string) error {
+		if serverEnv[0] != "PATH=/fake/bin" || wrapper[0] != "/fake/bin/env-secrets" {
+			t.Errorf("wrapper %v run with env %q", wrapper, serverEnv)
 		}
+		workDirs[wrapper[3]] = workDir
 		joined := strings.Join(wrapper, " ")
 		fetched = append(fetched, joined)
 		if strings.Contains(joined, "--secret bad") {
@@ -224,6 +230,10 @@ projects:
 	if !strings.Contains(text, "bad") || !strings.Contains(text, "could not be retrieved") {
 		t.Errorf("secret failure not reported:\n%s", text)
 	}
+	// A directory-scoped source is resolved from that directory.
+	if workDirs["good"] != canonicalLaunchPath(present) {
+		t.Errorf("good source workDir = %q, want %q", workDirs["good"], present)
+	}
 	// defaults and project "same" share a source; it is fetched once.
 	if len(fetched) != 3 {
 		t.Errorf("fetched %d sources, want 3: %v", len(fetched), fetched)
@@ -238,8 +248,10 @@ projects:
 func TestVerifyLaunchConfigFullMissingEnvSecrets(t *testing.T) {
 	writeUserLaunchConfig(t, "defaults:\n  secrets:\n    aws:\n      names: [a]\n")
 	env := fakeVerifyEnv(t)
-	env.lookPath = func(string, string) (string, error) { return "", errors.New("not found") }
-	env.fetchSecrets = func(context.Context, []string, string) error {
+	env.resolveWrapper = func([]string, []string, string) ([]string, error) {
+		return nil, errors.New("env-secrets is not a trusted executable on the host PATH: not found")
+	}
+	env.fetchSecrets = func(context.Context, []string, []string, string) error {
 		t.Fatal("must not fetch without env-secrets")
 		return nil
 	}
@@ -252,7 +264,7 @@ func TestVerifyLaunchConfigFullMissingEnvSecrets(t *testing.T) {
 	}
 }
 
-func TestLaunchAgentPathFromPlist(t *testing.T) {
+func TestLaunchAgentEnvFromPlist(t *testing.T) {
 	spec, err := newLaunchAgentSpec("/opt/bin/bridgectl", "/Users/me", "/a&b:/usr/bin")
 	if err != nil {
 		t.Fatal(err)
@@ -261,11 +273,12 @@ func TestLaunchAgentPathFromPlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := launchAgentPathFromPlist(data); got != "/opt/bin:/a&b:/usr/bin" {
-		t.Fatalf("PATH = %q", got)
+	got := strings.Join(launchAgentEnvFromPlist(data), "\n")
+	if got != "PATH=/opt/bin:/a&b:/usr/bin\nHOME=/Users/me" {
+		t.Fatalf("env = %q", got)
 	}
-	if got := launchAgentPathFromPlist([]byte("<plist/>")); got != "" {
-		t.Fatalf("PATH from empty plist = %q", got)
+	if got := launchAgentEnvFromPlist([]byte("<plist/>")); len(got) != 0 {
+		t.Fatalf("env from empty plist = %q", got)
 	}
 }
 
@@ -274,7 +287,7 @@ func TestConfigVerifyCommandWiring(t *testing.T) {
 	cmd := newConfigCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"verify"})
+	cmd.SetArgs([]string{"verify", t.TempDir()})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("verify: %v\n%s", err, out.String())
 	}
@@ -356,7 +369,7 @@ func TestVerifyFullChecksRepoSecrets(t *testing.T) {
 	dir := writeRepoConfig(t, "version: 1\nsecrets:\n  aws:\n    names: [repo/secret]\n    profile: p\n")
 	env := fakeVerifyEnv(t)
 	var fetched []string
-	env.fetchSecrets = func(_ context.Context, wrapper []string, _ string) error {
+	env.fetchSecrets = func(_ context.Context, wrapper, _ []string, _ string) error {
 		fetched = append(fetched, strings.Join(wrapper, " "))
 		return errors.New("exit status 1")
 	}
@@ -372,20 +385,102 @@ func TestVerifyFullChecksRepoSecrets(t *testing.T) {
 	}
 }
 
-func TestLookPathIn(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "tool")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+func TestVerifyAllowsPathlessProjectAlias(t *testing.T) {
+	writeUserLaunchConfig(t, "projects:\n  crew:\n    id: crew\n    provider: claude\n")
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir()}, fakeVerifyEnv(t)); err != nil {
+		t.Fatalf("pathless alias must verify: %v\n%s", err, out.String())
+	}
+}
+
+func TestVerifyTimeoutUsesServerMaximum(t *testing.T) {
+	writeUserLaunchConfig(t, "defaults:\n  timeout: 20m\ndirectories:\n  /tmp:\n    timeout: 5m\n")
+	var out bytes.Buffer
+	// No upper bound without --full: the limit belongs to the server.
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir()}, fakeVerifyEnv(t)); err != nil {
+		t.Fatalf("basic verify: %v\n%s", err, out.String())
+	}
+	env := fakeVerifyEnv(t)
+	env.maxSetupTimeout = func() (time.Duration, string) { return 30 * time.Minute, "bridge.yaml" }
+	out.Reset()
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err != nil {
+		t.Fatalf("20m within a 30m server limit: %v\n%s", err, out.String())
+	}
+	env.maxSetupTimeout = func() (time.Duration, string) { return 10 * time.Minute, "bridge.yaml" }
+	out.Reset()
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err == nil {
+		t.Fatalf("20m must exceed a 10m server limit:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "defaults: timeout 20m0s exceeds") || strings.Contains(out.String(), "5m0s exceeds") {
+		t.Fatalf("output = %s", out.String())
+	}
+}
+
+func TestVerifyWithoutServerServiceSaysCredentialsUnverified(t *testing.T) {
+	writeUserLaunchConfig(t, "defaults:\n  secrets:\n    aws:\n      names: [a]\n")
+	env := fakeVerifyEnv(t)
+	env.serverEnv = func() serverEnvironment {
+		return serverEnvironment{Env: []string{"PATH=/fake/bin"}, Source: "current shell"}
+	}
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err != nil {
+		t.Fatalf("verify: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Server credentials are not verified") {
+		t.Fatalf("output = %s", out.String())
+	}
+}
+
+// The real resolver must refuse an env-secrets that lives in the repository,
+// even when the server PATH points into it, and never run it.
+func TestVerifyRefusesRepositoryEnvSecrets(t *testing.T) {
+	writeUserLaunchConfig(t, "")
+	dir := writeRepoConfig(t, "version: 1\nsecrets:\n  aws:\n    names: [repo/secret]\n")
+	repoBin := filepath.Join(filepath.Dir(filepath.Dir(dir)), "bin")
+	if err := os.MkdirAll(repoBin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "plain"), nil, 0o644); err != nil {
+	marker := filepath.Join(t.TempDir(), "ran")
+	if err := os.WriteFile(filepath.Join(repoBin, "env-secrets"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := lookPathIn("tool", "::"+dir); err != nil || got != bin {
-		t.Fatalf("lookPathIn = %q, %v", got, err)
+	env := fakeVerifyEnv(t)
+	env.serverEnv = func() serverEnvironment {
+		return serverEnvironment{Env: []string{"PATH=" + repoBin}, Source: "test", Found: true}
 	}
-	if _, err := lookPathIn("plain", dir); err == nil {
-		t.Fatal("non-executable file must not match")
+	env.resolveWrapper = defaultVerifyEnv().resolveWrapper
+	env.fetchSecrets = fetchSecretSource
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Dir: dir, Full: true}, env); err == nil {
+		t.Fatalf("repository env-secrets must be refused:\n%s", out.String())
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("repository env-secrets was executed")
+	}
+}
+
+func TestSystemdServiceEnvironment(t *testing.T) {
+	run := func(args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "--user show bridge.service -p LoadState -p Environment":
+			return []byte("LoadState=not-found\nEnvironment=\n"), nil
+		case "--user show bridgectl.service -p LoadState -p Environment":
+			return []byte("LoadState=loaded\nEnvironment=HOME=/home/me PATH=/svc/bin \"NOTE=a b\"\n"), nil
+		case "--user show-environment":
+			return []byte("PATH=/usr/bin\nAWS_PROFILE=work\n"), nil
+		}
+		return nil, errors.New("unexpected " + strings.Join(args, " "))
+	}
+	env, unit, ok := systemdServiceEnvironment(run)
+	if !ok || unit != "bridgectl.service" {
+		t.Fatalf("unit = %q, %v", unit, ok)
+	}
+	if got := strings.Join(env, ","); got != "PATH=/svc/bin,AWS_PROFILE=work,HOME=/home/me,NOTE=a b" {
+		t.Fatalf("env = %q", got)
+	}
+	none := func(...string) ([]byte, error) { return []byte("LoadState=not-found\n"), nil }
+	if _, _, ok := systemdServiceEnvironment(none); ok {
+		t.Fatal("no loaded unit must report not found")
 	}
 }
 
@@ -398,15 +493,26 @@ func TestFetchSecretSourceUsesServerPathAndExitStatus(t *testing.T) {
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	serverBin, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverEnv := []string{"PATH=" + serverBin + ":/missing/bin:/bin", "HOME=" + dir}
+	work := t.TempDir()
 	ok := []string{script, "aws", "--secret", "good", "--no-shell", "--"}
-	if err := fetchSecretSource(context.Background(), ok, "/server/bin:/usr/bin:/bin"); err != nil {
+	if err := fetchSecretSource(context.Background(), ok, serverEnv, work); err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	if got, _ := os.ReadFile(marker); string(got) != "/server/bin:/usr/bin:/bin" {
+	// The daemon's PATH filtering applies: missing entries are dropped.
+	sysBin, err := filepath.EvalSymlinks("/bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(marker); string(got) != serverBin+":"+sysBin {
 		t.Fatalf("env-secrets ran with PATH %q", got)
 	}
 	bad := []string{script, "aws", "--secret", "bad", "--no-shell", "--"}
-	if err := fetchSecretSource(context.Background(), bad, "/usr/bin:/bin"); err == nil {
+	if err := fetchSecretSource(context.Background(), bad, serverEnv, work); err == nil {
 		t.Fatal("expected failure for nonzero exit")
 	}
 }

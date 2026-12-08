@@ -24,9 +24,12 @@ directory would use (nearest from the directory up to its Git root), with the
 same strict parsing for both. It validates shell, timeout, setup, env keys,
 directory and project paths, secret source settings, and the repository file
 version. `--full` also checks that configured directories and project paths
-exist, that `env-secrets` is on the installed server service's PATH, and that
-each distinct AWS secret source from either file can be retrieved through the
-same `env-secrets ... --no-shell` wrapper a launch uses. Secret values are
+exist, that timeouts fit the server's `repo_setup.max_timeout`, and that each
+distinct AWS secret source from either file can be retrieved using the
+installed server service's environment, the daemon's trusted-wrapper
+resolution, and the same `env-secrets ... --no-shell` wrapper a launch uses.
+Without an installed service it says that server credentials were not
+verified. Secret values are
 never printed. The command exits non-zero when any check fails.
 
 Acceptance criteria:
@@ -41,6 +44,8 @@ Acceptance criteria:
 - `config verify` without `--full` touches no directories, binaries, or AWS.
 - `config verify --full` fetches each distinct secret source once and reports
   which configuration entries use it.
+- `config verify --full` never runs an `env-secrets` the daemon would refuse,
+  such as one inside the repository.
 
 ## 1. Overview
 

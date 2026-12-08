@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/config"
+	"github.com/orchael/bridgectl/internal/localserver"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -22,7 +25,7 @@ import (
 func newConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "Inspect launch configuration (projects.yaml)",
+		Short: "Inspect launch configuration (projects.yaml, .bridgectl.yaml)",
 	}
 	cmd.AddCommand(newConfigVerifyCmd())
 	return cmd
@@ -41,9 +44,10 @@ parsed strictly, so unknown or misspelled keys are reported, and their
 settings are validated.
 
 With --full, also check the environment the server will launch agents in:
-configured directories and project paths exist, env-secrets is on the
-server's PATH, and every configured AWS secret source, from either file, can
-be retrieved. Secret values are never printed.`,
+configured directories and project paths exist, setup timeouts fit the
+server's repo_setup.max_timeout, a trusted env-secrets is on the server's
+PATH, and every configured AWS secret source, from either file, can be
+retrieved with the server's environment. Secret values are never printed.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
@@ -54,25 +58,41 @@ be retrieved. Secret values are never printed.`,
 		},
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "configuration file (default: projects.yaml in the bridgectl config directory)")
-	cmd.Flags().BoolVar(&full, "full", false, "also check directories, env-secrets, and secret retrieval")
+	cmd.Flags().BoolVar(&full, "full", false, "also check directories, timeouts, env-secrets, and secret retrieval")
 	return cmd
+}
+
+// serverEnvironment is the environment the installed server service runs
+// with. Found is false when no service was found and the caller's own
+// environment stands in for it.
+type serverEnvironment struct {
+	Env    []string
+	Source string
+	Found  bool
 }
 
 // verifyEnv isolates the host interactions of --full so tests can run them
 // without launchd, systemd, env-secrets, or AWS.
 type verifyEnv struct {
-	// daemonPath returns the PATH the server launches agents with and where
-	// that value came from.
-	daemonPath func() (path, source string)
-	// lookPath resolves name against an explicit PATH list.
-	lookPath func(name, path string) (string, error)
-	// fetchSecrets runs wrapper (env-secrets ... --no-shell --) around a
-	// harmless child and reports whether the secrets were retrieved.
-	fetchSecrets func(ctx context.Context, wrapper []string, path string) error
+	serverEnv func() serverEnvironment
+	// maxSetupTimeout returns the server's repo_setup.max_timeout and where
+	// it came from.
+	maxSetupTimeout func() (time.Duration, string)
+	// resolveWrapper selects a trusted executable for wrapper[0] the way the
+	// daemon does for a session in workDir.
+	resolveWrapper func(wrapper, env []string, workDir string) ([]string, error)
+	// fetchSecrets runs the resolved wrapper (env-secrets ... --no-shell --)
+	// around a harmless child and reports whether the secrets were retrieved.
+	fetchSecrets func(ctx context.Context, wrapper, env []string, workDir string) error
 }
 
 func defaultVerifyEnv() *verifyEnv {
-	return &verifyEnv{daemonPath: serverDaemonPath, lookPath: lookPathIn, fetchSecrets: fetchSecretSource}
+	return &verifyEnv{
+		serverEnv:       installedServerEnvironment,
+		maxSetupTimeout: serverMaxSetupTimeout,
+		resolveWrapper:  bridge.ResolveSecretWrapper,
+		fetchSecrets:    fetchSecretSource,
+	}
 }
 
 type verifyReport struct {
@@ -82,6 +102,10 @@ type verifyReport struct {
 
 func (r *verifyReport) ok(format string, args ...any) {
 	_, _ = fmt.Fprintf(r.out, "  ✓ "+format+"\n", args...)
+}
+
+func (r *verifyReport) note(format string, args ...any) {
+	_, _ = fmt.Fprintf(r.out, "  - "+format+"\n", args...)
 }
 
 func (r *verifyReport) fail(format string, args ...any) {
@@ -100,25 +124,40 @@ type verifyOptions struct {
 
 // verifyPlan accumulates what --full checks across both files.
 type verifyPlan struct {
-	paths   []verifyPath
-	order   []string
-	sources map[string]*verifySource
+	dir      string
+	paths    []verifyPath
+	timeouts []verifyTimeout
+	order    []string
+	sources  map[string]*verifySource
 }
 
 type verifyPath struct{ label, path string }
 
+type verifyTimeout struct {
+	label string
+	value time.Duration
+}
+
 type verifySource struct {
 	labels []string
 	aws    *launchAWSSecrets
+	// workDir is where a launch using this source runs; the daemon refuses a
+	// wrapper that resolves inside that repository.
+	workDir string
 }
 
-func (p *verifyPlan) addSecrets(label string, s launchSettings) {
+// addSettings records what --full must check for one settings block. workDir
+// is the directory a launch using these settings runs in.
+func (p *verifyPlan) addSettings(label, workDir string, s launchSettings) {
+	if d, err := time.ParseDuration(s.Timeout); err == nil && d > 0 {
+		p.timeouts = append(p.timeouts, verifyTimeout{label, d})
+	}
 	if s.Secrets == nil || s.Secrets.AWS == nil || len(s.Secrets.AWS.Names) == 0 {
 		return
 	}
 	key := strings.Join(secretWrapperArgs(s.Secrets.AWS), "\x00")
 	if p.sources[key] == nil {
-		p.sources[key] = &verifySource{aws: s.Secrets.AWS}
+		p.sources[key] = &verifySource{aws: s.Secrets.AWS, workDir: workDir}
 		p.order = append(p.order, key)
 	}
 	p.sources[key].labels = append(p.sources[key].labels, label)
@@ -126,13 +165,26 @@ func (p *verifyPlan) addSecrets(label string, s launchSettings) {
 
 func runConfigVerify(out io.Writer, opts verifyOptions, env *verifyEnv) error {
 	r := &verifyReport{out: out}
-	plan := &verifyPlan{sources: map[string]*verifySource{}}
+	dir := opts.Dir
+	if dir == "" {
+		dir = "."
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return fmt.Errorf("directory %q: %w", abs, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%q is not a directory", abs)
+	}
+	plan := &verifyPlan{dir: canonicalLaunchPath(abs), sources: map[string]*verifySource{}}
 	if err := verifyUserFile(r, plan, opts.UserFile); err != nil {
 		return err
 	}
-	if err := verifyRepoFile(r, plan, opts.Dir); err != nil {
-		return err
-	}
+	verifyRepoFile(r, plan, abs)
 	if opts.Full {
 		_, _ = fmt.Fprintln(out, "environment")
 		verifyEnvironment(r, plan, env)
@@ -151,7 +203,7 @@ func verifyUserFile(r *verifyReport, plan *verifyPlan, file string) error {
 	_, _ = fmt.Fprintf(r.out, "user configuration %s\n", path)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) && file == "" {
-		_, _ = fmt.Fprintln(r.out, "  - not present; launch uses built-in defaults")
+		r.note("not present; launch uses built-in defaults")
 		return nil
 	}
 	if err != nil {
@@ -167,11 +219,12 @@ func verifyUserFile(r *verifyReport, plan *verifyPlan, file string) error {
 
 	before := r.problems
 	validateLaunchSettings(r, "defaults", cfg.Defaults)
-	plan.addSecrets("defaults", cfg.Defaults)
+	plan.addSettings("defaults", plan.dir, cfg.Defaults)
 	dirKeys := sortedKeys(cfg.Directories)
 	seen := make(map[string]string, len(dirKeys))
 	for _, key := range dirKeys {
 		label := fmt.Sprintf("directories[%q]", key)
+		workDir := plan.dir
 		path, err := expandProjectPath(key)
 		if err != nil || !filepath.IsAbs(path) {
 			r.fail("directory key %q must be absolute or start with ~/", key)
@@ -181,27 +234,30 @@ func verifyUserFile(r *verifyReport, plan *verifyPlan, file string) error {
 				r.fail("directory keys %q and %q resolve to the same path", previous, key)
 			}
 			seen[canonical] = key
+			workDir = canonical
 			plan.paths = append(plan.paths, verifyPath{"directory " + path, path})
 		}
 		validateLaunchSettings(r, label, cfg.Directories[key])
-		plan.addSecrets(label, cfg.Directories[key])
+		plan.addSettings(label, workDir, cfg.Directories[key])
 	}
 	projectNames := sortedKeys(cfg.Projects)
 	for _, name := range projectNames {
 		entry := cfg.Projects[name]
 		label := fmt.Sprintf("projects[%q]", name)
+		workDir := plan.dir
+		// A project without a path is a valid alias used with an explicit
+		// directory (bridgectl --project name DIR).
 		if entry.Path != "" {
 			path, err := expandProjectPath(entry.Path)
 			if err != nil || !filepath.IsAbs(path) {
 				r.fail("project %q path %q must be absolute or start with ~/", name, entry.Path)
 			} else {
+				workDir = canonicalLaunchPath(path)
 				plan.paths = append(plan.paths, verifyPath{fmt.Sprintf("project %q path %s", name, path), path})
 			}
-		} else if entry.Remote == "" {
-			r.fail("project %q needs a path or a remote", name)
 		}
 		validateLaunchSettings(r, label, entry.launchSettings)
-		plan.addSecrets(label, entry.launchSettings)
+		plan.addSettings(label, workDir, entry.launchSettings)
 	}
 	if r.problems == before {
 		r.ok("settings valid (%d directories, %d projects)", len(dirKeys), len(projectNames))
@@ -209,30 +265,17 @@ func verifyUserFile(r *verifyReport, plan *verifyPlan, file string) error {
 	return nil
 }
 
-func verifyRepoFile(r *verifyReport, plan *verifyPlan, dir string) error {
-	if dir == "" {
-		dir = "."
-	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return fmt.Errorf("directory %q: %w", abs, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%q is not a directory", abs)
-	}
-	path, data, err := findLaunchConfigFile(canonicalLaunchPath(abs))
+func verifyRepoFile(r *verifyReport, plan *verifyPlan, abs string) {
+	path, data, err := findLaunchConfigFile(plan.dir)
 	if err != nil {
 		_, _ = fmt.Fprintf(r.out, "repository configuration for %s\n", abs)
 		r.fail("%v", err)
-		return nil
+		return
 	}
 	if path == "" {
-		_, _ = fmt.Fprintf(r.out, "repository configuration\n  - no .bridgectl.yaml for %s\n", abs)
-		return nil
+		_, _ = fmt.Fprintln(r.out, "repository configuration")
+		r.note("no .bridgectl.yaml for %s", abs)
+		return
 	}
 	_, _ = fmt.Fprintf(r.out, "repository configuration %s\n", path)
 	var cfg launchConfig
@@ -240,7 +283,7 @@ func verifyRepoFile(r *verifyReport, plan *verifyPlan, dir string) error {
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		r.fail("parse: %v", err)
-		return nil
+		return
 	}
 	r.ok("YAML parses")
 	before := r.problems
@@ -248,11 +291,10 @@ func verifyRepoFile(r *verifyReport, plan *verifyPlan, dir string) error {
 		r.fail("version must be 1 (got %d)", cfg.Version)
 	}
 	validateLaunchSettings(r, ".bridgectl.yaml", cfg.launchSettings)
-	plan.addSecrets(".bridgectl.yaml", cfg.launchSettings)
+	plan.addSettings(".bridgectl.yaml", plan.dir, cfg.launchSettings)
 	if r.problems == before {
 		r.ok("settings valid")
 	}
-	return nil
 }
 
 func verifyResult(r *verifyReport) error {
@@ -263,6 +305,9 @@ func verifyResult(r *verifyReport) error {
 	return fmt.Errorf("configuration has %d problem(s)", r.problems)
 }
 
+// validateLaunchSettings checks what can be known from the file alone. The
+// timeout's upper bound is the server's repo_setup.max_timeout, checked by
+// --full.
 func validateLaunchSettings(r *verifyReport, label string, s launchSettings) {
 	switch s.Shell {
 	case "", "bash", "sh":
@@ -272,8 +317,6 @@ func validateLaunchSettings(r *verifyReport, label string, s launchSettings) {
 	if s.Timeout != "" {
 		if d, err := time.ParseDuration(s.Timeout); err != nil || d <= 0 {
 			r.fail("%s: timeout %q is not a positive duration such as 30s", label, s.Timeout)
-		} else if d > 15*time.Minute {
-			r.fail("%s: timeout %q exceeds the 15m maximum", label, s.Timeout)
 		}
 	}
 	for i, line := range s.Setup {
@@ -315,30 +358,42 @@ func verifyEnvironment(r *verifyReport, plan *verifyPlan, env *verifyEnv) {
 	for _, p := range plan.paths {
 		checkDirectory(r, p.label, p.path)
 	}
-	path, pathSource := env.daemonPath()
-	bin, err := env.lookPath("env-secrets", path)
-	if err != nil {
-		if len(plan.order) == 0 {
-			_, _ = fmt.Fprintf(r.out, "  - env-secrets not found on the server PATH (%s); not needed, no secrets configured\n", pathSource)
-			return
+	if len(plan.timeouts) > 0 {
+		limit, source := env.maxSetupTimeout()
+		for _, t := range plan.timeouts {
+			if t.value > limit {
+				r.fail("%s: timeout %s exceeds the server's repo_setup.max_timeout %s (%s)", t.label, t.value, limit, source)
+			}
 		}
-		r.fail("env-secrets not found on the server PATH (%s); install it with `npm install -g env-secrets`, then reinstall the server service so it picks up the PATH", pathSource)
+	}
+
+	server := env.serverEnv()
+	if server.Found {
+		r.ok("server environment from %s", server.Source)
+	} else {
+		r.note("no installed server service found; using this shell's environment (%s). Server credentials are not verified", server.Source)
+	}
+	if len(plan.order) == 0 {
+		r.note("no secret sources configured")
 		return
 	}
-	r.ok("env-secrets found at %s (server PATH from %s)", bin, pathSource)
-
 	for _, key := range plan.order {
 		src := plan.sources[key]
-		wrapper := append([]string{bin}, secretWrapperArgs(src.aws)...)
 		desc := describeSecretSource(src.aws)
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		err := env.fetchSecrets(ctx, wrapper, path)
-		cancel()
+		users := strings.Join(src.labels, ", ")
+		wrapper, err := env.resolveWrapper(append([]string{"env-secrets"}, secretWrapperArgs(src.aws)...), server.Env, src.workDir)
 		if err != nil {
-			r.fail("secrets %s could not be retrieved (used by %s): %v; check `aws sts get-caller-identity%s` and that the secret exists in that region", desc, strings.Join(src.labels, ", "), err, profileFlag(src.aws))
+			r.fail("secrets %s (used by %s): %v; install it with `npm install -g env-secrets` outside the repository, then reinstall the server service so it picks up the PATH", desc, users, err)
 			continue
 		}
-		r.ok("secrets %s retrieved (used by %s)", desc, strings.Join(src.labels, ", "))
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		err = env.fetchSecrets(ctx, wrapper, server.Env, src.workDir)
+		cancel()
+		if err != nil {
+			r.fail("secrets %s could not be retrieved with %s (used by %s): %v; check `aws sts get-caller-identity%s` as the server's user and that the secret exists in that region", desc, wrapper[0], users, err, profileFlag(src.aws))
+			continue
+		}
+		r.ok("secrets %s retrieved with %s (used by %s)", desc, wrapper[0], users)
 	}
 }
 
@@ -403,56 +458,137 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-func lookPathIn(name, pathList string) (string, error) {
-	for _, dir := range filepath.SplitList(pathList) {
-		if dir == "" {
-			continue
-		}
-		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate, nil
-		}
+// serverMaxSetupTimeout reads repo_setup.max_timeout from the server config
+// the local server would load, falling back to the built-in default.
+func serverMaxSetupTimeout() (time.Duration, string) {
+	const fallback = 15 * time.Minute
+	path := defaultServerConfigPath(localserver.StateDir())
+	if path == "" {
+		return fallback, "built-in default"
 	}
-	return "", fmt.Errorf("%s not found", name)
+	cfg, err := config.Load(path)
+	if err != nil {
+		return fallback, "built-in default; " + path + " did not load"
+	}
+	return config.ParseDuration(cfg.RepoSetup.MaxTimeout, fallback), path
 }
 
-// serverDaemonPath reports the PATH the installed server service runs with,
-// because that, not the caller's shell PATH, is what env-secrets must be on.
-func serverDaemonPath() (string, string) {
-	if runtime.GOOS == "darwin" {
+// installedServerEnvironment returns the environment the installed server
+// service runs with, because that, not the caller's shell, is what launches
+// resolve env-secrets and AWS credentials from.
+func installedServerEnvironment() serverEnvironment {
+	switch runtime.GOOS {
+	case "darwin":
 		if home, err := os.UserHomeDir(); err == nil {
 			plist := launchAgentPlistPath(home)
 			if data, err := os.ReadFile(plist); err == nil {
-				if path := launchAgentPathFromPlist(data); path != "" {
-					return path, plist
+				if env := launchAgentEnvFromPlist(data); len(env) > 0 {
+					return serverEnvironment{Env: env, Source: plist, Found: true}
 				}
 			}
 		}
-	}
-	if runtime.GOOS == "linux" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if out, err := exec.CommandContext(ctx, "systemctl", "--user", "show-environment").Output(); err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				if path, ok := strings.CutPrefix(line, "PATH="); ok && path != "" {
-					return path, "systemd user manager"
-				}
-			}
+	case "linux":
+		if env, unit, ok := systemdServiceEnvironment(systemctlOutput); ok {
+			return serverEnvironment{Env: env, Source: "systemd user unit " + unit, Found: true}
 		}
 	}
-	return os.Getenv("PATH"), "current shell; no installed server service found"
+	return serverEnvironment{Env: os.Environ(), Source: "current shell"}
 }
 
-// launchAgentPathFromPlist extracts EnvironmentVariables.PATH from a plist
-// rendered by renderLaunchAgentPlist: the <string> following <key>PATH</key>
-// inside the EnvironmentVariables dict.
-func launchAgentPathFromPlist(data []byte) string {
+func systemctlOutput(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "systemctl", args...).Output()
+}
+
+// systemdServiceEnvironment selects the loaded bridge.service or
+// bridgectl.service and returns the user manager's environment overlaid with
+// that unit's Environment= settings.
+func systemdServiceEnvironment(run func(args ...string) ([]byte, error)) ([]string, string, bool) {
+	for _, unit := range []string{"bridge.service", "bridgectl.service"} {
+		out, err := run("--user", "show", unit, "-p", "LoadState", "-p", "Environment")
+		if err != nil {
+			continue
+		}
+		var loaded bool
+		var unitEnv []string
+		for _, line := range strings.Split(string(out), "\n") {
+			if v, ok := strings.CutPrefix(line, "LoadState="); ok {
+				loaded = strings.TrimSpace(v) == "loaded"
+			}
+			if v, ok := strings.CutPrefix(line, "Environment="); ok {
+				unitEnv = splitSystemdEnvironment(v)
+			}
+		}
+		if !loaded {
+			continue
+		}
+		base, err := run("--user", "show-environment")
+		if err != nil {
+			continue
+		}
+		merged := map[string]string{}
+		var order []string
+		for _, entry := range append(strings.Split(strings.TrimSpace(string(base)), "\n"), unitEnv...) {
+			key, value, ok := strings.Cut(entry, "=")
+			if !ok || key == "" {
+				continue
+			}
+			if _, seen := merged[key]; !seen {
+				order = append(order, key)
+			}
+			merged[key] = value
+		}
+		env := make([]string, 0, len(order))
+		for _, key := range order {
+			env = append(env, key+"="+merged[key])
+		}
+		return env, unit, true
+	}
+	return nil, "", false
+}
+
+// splitSystemdEnvironment splits `systemctl show -p Environment` output,
+// which separates assignments by spaces and double-quotes those containing
+// spaces.
+func splitSystemdEnvironment(value string) []string {
+	var out []string
+	var cur strings.Builder
+	quoted, escaped := false, false
+	for _, c := range value {
+		switch {
+		case escaped:
+			cur.WriteRune(c)
+			escaped = false
+		case c == '\\':
+			escaped = true
+		case c == '"':
+			quoted = !quoted
+		case c == ' ' && !quoted:
+			if cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(c)
+		}
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// launchAgentEnvFromPlist extracts the EnvironmentVariables dict from a plist
+// rendered by renderLaunchAgentPlist as KEY=VALUE entries.
+func launchAgentEnvFromPlist(data []byte) []string {
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	inEnv, wantPath, lastKey := false, false, ""
+	var env []string
+	inEnv, lastKey, envKey := false, "", ""
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return ""
+			return env
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -462,38 +598,38 @@ func launchAgentPathFromPlist(data []byte) string {
 			case "key", "string":
 				var text string
 				if dec.DecodeElement(&text, &t) != nil {
-					return ""
+					return env
 				}
 				if t.Name.Local == "key" {
-					lastKey, wantPath = text, inEnv && text == "PATH"
-				} else if wantPath {
-					return text
+					lastKey, envKey = text, ""
+					if inEnv {
+						envKey = text
+					}
+				} else if inEnv && envKey != "" {
+					env = append(env, envKey+"="+text)
+					envKey = ""
 				}
 			}
 		case xml.EndElement:
-			if t.Name.Local == "dict" {
-				inEnv = false
+			if t.Name.Local == "dict" && inEnv {
+				return env
 			}
 		}
 	}
 }
 
-// fetchSecretSource runs the same wrapper a launch uses around this binary's
-// --version, so retrieval is proven without the values reaching any output.
-func fetchSecretSource(ctx context.Context, wrapper []string, path string) error {
+// fetchSecretSource runs the resolved wrapper around this binary's --version,
+// with the environment and working directory a launch would use, so retrieval
+// is proven without the values reaching any output.
+func fetchSecretSource(ctx context.Context, wrapper, serverEnv []string, workDir string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	args := append(append([]string(nil), wrapper[1:]...), self, "--version")
 	cmd := exec.CommandContext(ctx, wrapper[0], args...)
-	env := make([]string, 0, len(os.Environ())+1)
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "PATH=") {
-			env = append(env, entry)
-		}
-	}
-	cmd.Env = append(env, "PATH="+path)
+	cmd.Dir = workDir
+	cmd.Env = bridge.SecretProcessEnv(nil, serverEnv, workDir)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
