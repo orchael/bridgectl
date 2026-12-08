@@ -45,10 +45,14 @@ func TestStartFreshSessionPromptsAndRetriesWithoutSecretsOnAcceptance(t *testing
 }
 
 func TestStartFreshSessionStopsWhenSecretBypassDeclined(t *testing.T) {
-	client := &secretFailureClient{result: status.Error(codes.FailedPrecondition, bridge.SecretLoadFailureMarker)}
-	_, err := startFreshSessionWithSecretPrompt(context.Background(), client, &bridgev1.StartSessionRequest{}, strings.NewReader("no\n"), &strings.Builder{})
-	if err == nil || !strings.Contains(err.Error(), "launch cancelled") || len(client.starts) != 1 {
+	client := &secretFailureClient{result: status.Error(codes.FailedPrecondition, bridge.SecretLoadFailureMarker+": env-secrets is unavailable; install it with npm install -g env-secrets")}
+	var out strings.Builder
+	_, err := startFreshSessionWithSecretPrompt(context.Background(), client, &bridgev1.StartSessionRequest{}, strings.NewReader("no\n"), &out)
+	if err == nil || !strings.Contains(err.Error(), "launch cancelled") || !strings.Contains(err.Error(), "env-secrets is unavailable") || len(client.starts) != 1 {
 		t.Fatalf("decline result = %v, requests = %d", err, len(client.starts))
+	}
+	if !strings.Contains(out.String(), "install it with npm install -g env-secrets") {
+		t.Fatalf("missing actionable server diagnosis: %q", out.String())
 	}
 }
 

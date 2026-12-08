@@ -87,15 +87,16 @@ directories:
 
 `defaults.secrets` applies to all directories. The most-specific matching
 `directories` entry replaces that secret source; repository `.bridgectl.yaml`
-can replace it again. Include `region` and `profile` in an override when those
-settings should differ from the defaults. The daemon runs `env-secrets aws
+can replace it again. Each override replaces the entire secret source, so
+repeat any required `region` and `profile` even when they match the defaults.
+The daemon runs `env-secrets aws
 --no-shell` on the execution host. Install `env-secrets` on the daemon's host
 PATH before launching a project; a PATH added by repository setup cannot select
 the credential-bearing wrapper. Install it with `npm install -g env-secrets`
 ([project instructions](https://github.com/markcallen/env-secrets)).
 
-`bridgectl server install-agent` and `make check-deps` check that
-`env-secrets` is available. If a configured secret cannot be loaded, the CLI
+`bridgectl server install-agent` warns when `env-secrets` is missing, and
+`make check-deps` checks for it. If a configured secret cannot be loaded, the CLI
 does not start the agent. An interactive launch explains likely AWS
 configuration issues and asks whether to retry once without the configured
 secret sources. Declining cancels the launch. Noninteractive launches stop

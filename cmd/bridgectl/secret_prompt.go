@@ -23,6 +23,9 @@ func startFreshSessionWithSecretPrompt(ctx context.Context, client scopedSession
 	if _, writeErr := fmt.Fprintln(out, "WARNING: configured secrets could not be loaded. The agent has not started."); writeErr != nil {
 		return nil, writeErr
 	}
+	if _, writeErr := fmt.Fprintf(out, "Execution host reported: %s\n", status.Convert(err).Message()); writeErr != nil {
+		return nil, writeErr
+	}
 	if _, writeErr := fmt.Fprintln(out, "Check the configured AWS secret name, region, profile, and execution-host permissions."); writeErr != nil {
 		return nil, writeErr
 	}
@@ -34,7 +37,7 @@ func startFreshSessionWithSecretPrompt(ctx context.Context, client scopedSession
 		return nil, fmt.Errorf("read secret loading choice: %w", readErr)
 	}
 	if !strings.EqualFold(strings.TrimSpace(answer), "y") && !strings.EqualFold(strings.TrimSpace(answer), "yes") {
-		return nil, errors.New("launch cancelled; agent not started")
+		return nil, fmt.Errorf("launch cancelled; agent not started: %w", err)
 	}
 
 	req.SkipSecrets = true

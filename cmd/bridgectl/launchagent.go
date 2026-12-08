@@ -215,7 +215,7 @@ Logs are written to ~/Library/Logs/bridgectl/.`,
 				return errLaunchAgentUnsupported()
 			}
 			if _, err := lookPathEnvSecretsFn("env-secrets"); err != nil {
-				return fmt.Errorf("env-secrets is required on the server PATH; install it with `npm install -g env-secrets` (https://github.com/markcallen/env-secrets), then rerun `bridgectl server install-agent`")
+				fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: env-secrets is missing from the server PATH. Install it with `npm install -g env-secrets` (https://github.com/markcallen/env-secrets) before launching projects configured with secrets.")
 			}
 
 			exePath, err := os.Executable()

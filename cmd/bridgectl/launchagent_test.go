@@ -234,13 +234,13 @@ func withDarwin(t *testing.T) (bootstrapped *[]string, bootedOut *int) {
 	return &calls, &boots
 }
 
-func TestInstallAgentRequiresEnvSecrets(t *testing.T) {
+func TestInstallAgentWarnsWhenEnvSecretsIsMissing(t *testing.T) {
 	withDarwin(t)
 	lookPathEnvSecretsFn = func(string) (string, error) { return "", exec.ErrNotFound }
-	_, err := runCmd(t, newServerInstallAgentCmd())
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "env-secrets is required")
-	require.Contains(t, err.Error(), "npm install -g env-secrets")
+	out, err := runCmd(t, newServerInstallAgentCmd())
+	require.NoError(t, err)
+	require.Contains(t, out, "WARNING: env-secrets is missing")
+	require.Contains(t, out, "npm install -g env-secrets")
 }
 
 func runCmd(t *testing.T, cmd *cobra.Command, args ...string) (string, error) {
