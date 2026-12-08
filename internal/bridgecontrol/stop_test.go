@@ -5,10 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestStopDurableClaimAndScope(t *testing.T) {
@@ -35,6 +38,131 @@ func TestStopDurableClaimAndScope(t *testing.T) {
 	changed.SessionID = uuid.NewString()
 	if r := c.executeStop(context.Background(), changed); r.Code != "idempotency_conflict" || calls != 1 {
 		t.Fatalf("changed replay: %+v, calls %d", r, calls)
+	}
+}
+
+func TestStopRejectsWrongTenantAndUnsupported(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	request := StopRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(time.Second)}
+	calls := 0
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StopFunc: func(context.Context, StopRequest) error { calls++; return nil }})
+	c.organizationID, c.installationID = org, inst
+	other := request
+	other.OrganizationID = uuid.NewString()
+	if r := c.executeStop(context.Background(), other); r.Status != "rejected" || r.Code != "wrong_installation" {
+		t.Fatalf("cross tenant: %+v", r)
+	}
+	c.cfg.StopFunc = nil
+	if r := c.executeStop(context.Background(), request); r.Status != "rejected" || r.Code != "unsupported" {
+		t.Fatalf("unsupported: %+v", r)
+	}
+	if calls != 0 {
+		t.Fatalf("dispatched %d unauthorized stops", calls)
+	}
+}
+
+func TestStopCapabilityRequiresHandlerAndWritableLedger(t *testing.T) {
+	path := t.TempDir()
+	stop := func(context.Context, StopRequest) error { return nil }
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want bool
+	}{
+		{"ready", Config{StopFunc: stop, CommandPath: filepath.Join(path, "ledger")}, true},
+		{"no handler", Config{CommandPath: path}, false},
+		{"no ledger", Config{StopFunc: stop}, false},
+		{"unwritable ledger", Config{StopFunc: stop, CommandPath: filepath.Join(path, "file")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "unwritable ledger" {
+				if err := os.WriteFile(tc.cfg.CommandPath, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := New(tc.cfg).canStop(); got != tc.want {
+				t.Fatalf("canStop = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStopExplicitRPCRejectionAndUnknownDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantStatus, wantCode string
+		err                        error
+	}{
+		{"missing", "rejected", "session_unavailable", status.Error(codes.NotFound, "missing")},
+		{"denied", "rejected", "permission_denied", status.Error(codes.PermissionDenied, "denied")},
+		{"limited", "rejected", "resource_limit", status.Error(codes.ResourceExhausted, "limited")},
+		{"unavailable", "rejected", "server_or_provider_unavailable", status.Error(codes.Unavailable, "unavailable")},
+		{"deadline", "unknown", "delivery_unknown", context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			org, inst := uuid.NewString(), uuid.NewString()
+			calls := 0
+			cfg := Config{Credential: "test", CommandPath: t.TempDir(), StopFunc: func(context.Context, StopRequest) error { calls++; return tc.err }}
+			request := StopRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(10 * time.Second)}
+			c := New(cfg)
+			c.organizationID, c.installationID = org, inst
+			if r := c.executeStop(context.Background(), request); r.Status != tc.wantStatus || r.Code != tc.wantCode {
+				t.Fatalf("first stop: %+v", r)
+			}
+			c = New(cfg)
+			c.organizationID, c.installationID = org, inst
+			if r := c.executeStop(context.Background(), request); r.Status != tc.wantStatus || r.Code != tc.wantCode || calls != 1 {
+				t.Fatalf("replayed stop: %+v, calls %d", r, calls)
+			}
+		})
+	}
+}
+
+func TestStopDuplicateDuringDispatchAndAfterReconnect(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StopFunc: func(context.Context, StopRequest) error {
+		calls.Add(1)
+		close(entered)
+		<-release
+		return nil
+	}}
+	request := StopRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(10 * time.Second)}
+	c := New(cfg)
+	c.organizationID, c.installationID = org, inst
+	first := make(chan CommandResult, 1)
+	go func() { first <- c.executeStop(context.Background(), request) }()
+	<-entered
+	if r := c.executeStop(context.Background(), request); r.Status != "unknown" || r.Code != "delivery_unknown" {
+		t.Fatalf("in-flight replay: %+v", r)
+	}
+	close(release)
+	if r := <-first; r.Status != "accepted" {
+		t.Fatalf("first result: %+v", r)
+	}
+	c = New(cfg) // A new control connection or daemon must use the same ledger.
+	c.organizationID, c.installationID = org, inst
+	if r := c.executeStop(context.Background(), request); r.Status != "accepted" || calls.Load() != 1 {
+		t.Fatalf("reconnected replay: %+v, calls %d", r, calls.Load())
+	}
+}
+
+func TestStopDisconnectedBeforeClaimCanRetryAfterReconnect(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	calls := 0
+	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StopFunc: func(context.Context, StopRequest) error { calls++; return nil }}
+	request := StopRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(10 * time.Second)}
+	c := New(cfg)
+	c.organizationID, c.installationID = org, inst
+	offline, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := c.executeStop(offline, request); r.Status != "rejected" || r.Code != "server_or_provider_unavailable" || calls != 0 {
+		t.Fatalf("offline: %+v, calls %d", r, calls)
+	}
+	c = New(cfg)
+	c.organizationID, c.installationID = org, inst
+	if r := c.executeStop(context.Background(), request); r.Status != "accepted" || calls != 1 {
+		t.Fatalf("reconnected: %+v, calls %d", r, calls)
 	}
 }
 

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // StopRequest identifies one graceful stop in an enrolled installation.
@@ -26,6 +28,23 @@ type StopRequest struct {
 
 func (c *Client) executeStop(ctx context.Context, p StopRequest) CommandResult {
 	return c.executeStopWith(ctx, p, c.cfg.StopFunc)
+}
+
+func (c *Client) canStop() bool {
+	if c.cfg.StopFunc == nil || c.cfg.CommandPath == "" {
+		return false
+	}
+	if err := os.MkdirAll(c.cfg.CommandPath, 0700); err != nil {
+		return false
+	}
+	file, err := os.CreateTemp(c.cfg.CommandPath, ".stop-capability-*")
+	if err != nil {
+		return false
+	}
+	name := file.Name()
+	err = file.Close()
+	removeErr := os.Remove(name)
+	return err == nil && removeErr == nil
 }
 
 func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc func(context.Context, StopRequest) error) CommandResult {
@@ -105,8 +124,21 @@ func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc fu
 		result.Status = "accepted"
 		result.Code = ""
 	} else {
-		// A stop may already have reached the supervisor even on error.
+		// Only explicit local RPC rejections are definitive. Cancellation and
+		// other errors may have occurred after the supervisor accepted the stop.
 		result = record.Result
+		if rpcStatus, ok := status.FromError(err); ok {
+			switch rpcStatus.Code() {
+			case codes.InvalidArgument, codes.NotFound:
+				result.Status, result.Code = "rejected", "session_unavailable"
+			case codes.PermissionDenied, codes.Unauthenticated:
+				result.Status, result.Code = "rejected", "permission_denied"
+			case codes.ResourceExhausted:
+				result.Status, result.Code = "rejected", "resource_limit"
+			case codes.Unavailable, codes.FailedPrecondition:
+				result.Status, result.Code = "rejected", "server_or_provider_unavailable"
+			}
+		}
 	}
 	record.Result = result
 	c.startMu.Lock()

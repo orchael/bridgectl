@@ -150,9 +150,13 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 	if json.Unmarshal(data, &credential) != nil || !ControlCredentialPattern.MatchString(credential.ControlCredential) {
 		return nil, fmt.Errorf("invalid or missing control credential")
 	}
+	var stopFunc func(context.Context, bridgecontrol.StopRequest) error
+	if sup != nil {
+		stopFunc = newRemoteStopFunc(sup, logger, version, limits, fallbacks, shared)
+	}
 	return bridgecontrol.New(bridgecontrol.Config{
 		StartFunc:          newRemoteStartFunc(sup, stateDir, logger, version, limits, fallbacks, shared),
-		StopFunc:           newRemoteStopFunc(sup, logger, version, limits, fallbacks, shared),
+		StopFunc:           stopFunc,
 		TerminalSupervisor: func() *bridge.Supervisor { return sup },
 		CommandPath:        filepath.Join(stateDir, "bridge-control-commands"),
 		ObserveFunc: func(id string, after uint64, events, bytes int) (bridge.ActivityWindow, error) {
