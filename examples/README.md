@@ -8,7 +8,7 @@ Start the bridge server first:
 
 ```bash
 # Local mode (auto TLS, no Step CA required)
-bridgectl server start
+bridgectl server start --direct
 
 # Or with Step CA for remote access — see docs/step-ca.md
 ```
@@ -17,7 +17,7 @@ For **remote** examples (`chat-ca`, `sessions --remote`, `web --remote`), you ne
 
 ### Obtaining a client certificate
 
-If you have a Step CA instance running (e.g. started by `bridgectl server start --step-ca-url`), you can obtain a client certificate directly:
+If you have a Step CA instance running (e.g. started by `bridgectl server start --direct --step-ca-url`), you can obtain a client certificate directly:
 
 ```bash
 bridgectl client init --step-ca-url https://your-step-ca:443

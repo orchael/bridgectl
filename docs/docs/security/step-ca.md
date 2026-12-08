@@ -27,7 +27,7 @@ The server obtains its TLS certificate from Step CA automatically.
 ### Manual setup
 
 ```bash
-bridgectl server start \
+bridgectl server start --direct \
   --listen 0.0.0.0:9445 \
   --san myhost.example.com \
   --step-ca-url https://step-ca.example.com \
@@ -117,8 +117,10 @@ When using the Step CA provider, bridgectl handles certificate renewal automatic
 Manual renewal:
 
 ```bash
-bridgectl identity renew
+bridgectl server renew-cert
 ```
+
+This renews the server certificate. Remote clients enrolled through Step CA have their own Step CA certificates and renew them with `bridgectl client renew`. The `local-client` certificate used by same-machine bridgectl commands is different: it comes from a local CA, not Step CA, and the server renews it automatically. See [Certificate rotation](certificate-rotation.md#local-client-certificate).
 
 ## Troubleshooting
 

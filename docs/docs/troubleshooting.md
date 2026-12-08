@@ -13,7 +13,7 @@ no bridgectl server running
 Start the server in another terminal:
 
 ```bash
-bin/bridgectl server start
+bin/bridgectl server start --direct
 ```
 
 If the server is running in secure TCP mode, check:
@@ -47,7 +47,7 @@ bin/bridgectl client enroll \
 The remote hostname must appear in the bridge server certificate SANs. Start the server with the Tailscale DNS name:
 
 ```bash
-bin/bridgectl server start \
+bin/bridgectl server start --direct \
   --listen 100.x.y.z:9445 \
   --san machine.tailnet-name.ts.net
 ```

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 
 	"github.com/orchael/bridgectl/internal/config"
@@ -33,7 +34,7 @@ type updateConfig struct {
 }
 
 func loadUpdateConfig(path string) (updateConfig, error) {
-	cfg := updateConfig{Bridge: productionBridgeURL}
+	cfg := updateConfig{Bridge: productionBridgeURL, Doctor: true}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return cfg, nil
@@ -137,15 +138,37 @@ func aptOwnsBinary(output string) bool {
 	return false
 }
 
+// brewOwnsBinary reports whether binary lives in the bridgectl Caskroom under
+// prefix. Callers pass a symlink-resolved binary, so the prefix is resolved
+// too in case `brew --prefix` reports a path that goes through a symlink.
 func brewOwnsBinary(prefix, binary string) bool {
-	return prefix != "" && strings.HasPrefix(binary, filepath.Join(prefix, "Caskroom", "bridgectl")+string(os.PathSeparator))
+	if prefix == "" {
+		return false
+	}
+	for _, p := range []string{prefix, canonicalLaunchPath(prefix)} {
+		if strings.HasPrefix(binary, filepath.Join(p, "Caskroom", "bridgectl")+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func newUpdateCmd() *cobra.Command {
 	var versionFlag, configPath, bridgeFlag string
-	var loginFlag, doctorFlag bool
+	var loginFlag, doctorFlag, forceFlag bool
 	cmd := &cobra.Command{
-		Use: "update", Short: "Update the installed bridgectl package",
+		Use:   "update",
+		Short: "Update the installed bridgectl package and restart the server on it",
+		Long: `Update the installed bridgectl package, restart the server on the new
+version, and run doctor.
+
+update refuses to run while sessions are active, because restarting the server
+ends them. Pass --force to update and restart anyway.
+
+The server is restarted through whatever supervises it: the active systemd user
+unit on Linux (bridge.service or bridgectl.service), the launch agent on macOS,
+A server that no service owns is not restarted, because its original
+settings cannot be reconstructed; update reports how to restart it by hand.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadUpdateConfig(configPath)
@@ -166,19 +189,38 @@ func newUpdateCmd() *cobra.Command {
 				return err
 			}
 			cfg.Bridge = origin
-			if err := updateSelf(cmd, versionFlag); err != nil {
+			if versionFlag != "" && !updateVersionPattern.MatchString(versionFlag) {
+				return fmt.Errorf("invalid version %q", versionFlag)
+			}
+			manager, err := installedPackageManager(cmd.Context())
+			if err != nil {
+				return err
+			}
+			plan, err := prepareUpdate(cmd, forceFlag)
+			if err != nil {
+				return err
+			}
+			defer plan.release()
+			if err := updateSelfWithManager(cmd, manager, versionFlag); err != nil {
+				return err
+			}
+			binary, err := packageBinary(cmd.Context(), manager)
+			if err != nil {
+				return err
+			}
+			if err := restartServerAfterUpdate(cmd, plan, binary, forceFlag); err != nil {
 				return err
 			}
 			if cfg.Login {
 				if enrollment, err := readEnrollmentMetadata(); err == nil && strings.TrimRight(enrollment.BridgeURL, "/") != strings.TrimRight(cfg.Bridge, "/") {
 					return fmt.Errorf("already enrolled with %s; use bridgectl login %s --force to change Bridge", enrollment.BridgeURL, cfg.Bridge)
 				}
-				if _, err := runUpdateCommand(cmd.Context(), cmd, "bridgectl", "login", cfg.Bridge); err != nil {
+				if _, err := runUpdateCommand(cmd.Context(), cmd, binary, "login", cfg.Bridge); err != nil {
 					return fmt.Errorf("bridge login: %w", err)
 				}
 			}
 			if cfg.Doctor {
-				if _, err := runUpdateCommand(cmd.Context(), cmd, "bridgectl", "doctor"); err != nil {
+				if _, err := runUpdateCommand(cmd.Context(), cmd, binary, "doctor"); err != nil {
 					return err
 				}
 			}
@@ -188,7 +230,8 @@ func newUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&versionFlag, "version", "", "package version to install (default: latest)")
 	cmd.Flags().StringVar(&configPath, "config", ".bridgectl.yaml", "repository setup configuration file")
 	cmd.Flags().BoolVar(&loginFlag, "login", false, "log into Bridge after updating")
-	cmd.Flags().BoolVar(&doctorFlag, "doctor", false, "run doctor after updating")
+	cmd.Flags().BoolVar(&doctorFlag, "doctor", true, "run doctor after updating (--doctor=false to skip)")
+	cmd.Flags().BoolVar(&forceFlag, "force", false, "update and restart the server even when sessions are active (ends them)")
 	cmd.Flags().StringVar(&bridgeFlag, "bridge", "", "Bridge HTTPS origin for login")
 	cmd.AddCommand(newUpdateAgentsCmd())
 	return cmd
@@ -299,6 +342,9 @@ func updateSelfWithManager(cmd *cobra.Command, manager, requested string) error 
 			return nil
 		}
 		if requested != "" {
+			if err := checkLaunchAgentSupportsVersion(target); err != nil {
+				return err
+			}
 			if err := installVersionedBrewCask(cmd, target); err != nil {
 				return err
 			}
@@ -309,7 +355,10 @@ func updateSelfWithManager(cmd *cobra.Command, manager, requested string) error 
 		}
 		out, err := updateOutput(ctx, "brew", "outdated", "--cask", "--quiet", "bridgectl")
 		if err != nil {
-			return err
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || out == "" {
+				return err
+			}
 		}
 		if out == "" {
 			if err := refreshLaunchAgentAfterBrew(cmd); err != nil {
@@ -325,7 +374,7 @@ func updateSelfWithManager(cmd *cobra.Command, manager, requested string) error 
 			return err
 		}
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "bridgectl package updated with %s; restart the server after active sessions finish.\n", manager)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "bridgectl package updated with %s.\n", manager)
 	return nil
 }
 
@@ -390,6 +439,36 @@ func replaceLaunchAgentProgram(plist []byte, binary string) ([]byte, error) {
 	return updated, nil
 }
 
+// launchAgentDirectMinVersion is the first release whose `server start`
+// accepts --direct, which generated launch agents pass.
+const launchAgentDirectMinVersion = "1.9.4"
+
+// checkLaunchAgentSupportsVersion refuses a Homebrew downgrade to a release
+// that cannot run the installed launch agent. The plist refresh keeps the
+// agent's arguments, so an older binary would reject --direct and leave the
+// server down after the restart.
+func checkLaunchAgentSupportsVersion(target string) error {
+	v := "v" + strings.TrimPrefix(target, "v")
+	if !semver.IsValid(v) || semver.Compare(v, "v"+launchAgentDirectMinVersion) >= 0 {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	plist, err := os.ReadFile(launchAgentPlistPath(home))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(plist, []byte("<string>--direct</string>")) {
+		return nil
+	}
+	return fmt.Errorf("bridgectl %s cannot run the installed launch agent, which starts the server with --direct (added in %s). Choose %s or newer, or remove the agent first with bridgectl server uninstall-agent", target, launchAgentDirectMinVersion, launchAgentDirectMinVersion)
+}
+
 func refreshLaunchAgentAfterBrew(cmd *cobra.Command) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -406,20 +485,11 @@ func refreshLaunchAgentAfterBrew(cmd *cobra.Command) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("launch agent plist is not a regular file: %s", plistPath)
 	}
-	binary, err := exec.LookPath("bridgectl")
+	// Resolve the cask's binary through the Homebrew prefix, not PATH, so a
+	// different bridgectl earlier on PATH cannot stand in for the package.
+	binary, err := packageBinary(cmd.Context(), "brew")
 	if err != nil {
 		return err
-	}
-	binary, err = filepath.EvalSymlinks(binary)
-	if err != nil {
-		return err
-	}
-	prefix, err := updateOutput(cmd.Context(), "brew", "--prefix")
-	if err != nil {
-		return err
-	}
-	if !brewOwnsBinary(prefix, binary) {
-		return fmt.Errorf("updated bridgectl is not in the Homebrew Caskroom: %s", binary)
 	}
 	plist, err := os.ReadFile(plistPath)
 	if err != nil {
@@ -452,7 +522,7 @@ func refreshLaunchAgentAfterBrew(cmd *cobra.Command) error {
 	if err := os.Rename(tmp.Name(), plistPath); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated launch agent binary to %s. After active sessions finish, reload it with:\n  launchctl bootout gui/$(id -u)/%s\n  launchctl bootstrap gui/$(id -u) %s\n", binary, launchAgentLabel, plistPath)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated launch agent binary to %s.\n", binary)
 	return nil
 }
 

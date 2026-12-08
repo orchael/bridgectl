@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// SecretLoadFailureMarker is included in StartSession failures that are safe
+// for the CLI to offer a one-launch retry without configured secret sources.
+const SecretLoadFailureMarker = "configured secrets could not be loaded"
+
 // ResolveSecretWrapper finds the wrapper on the execution host's PATH before
 // repository setup. Credential-bearing wrappers may not run from the repo.
 func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, error) {
@@ -71,11 +75,16 @@ func wrapperRepoRoot(workDir string) (string, bool) {
 	}
 }
 
+// untrustedWrapperPath reports whether path, which callers have already
+// resolved with filepath.EvalSymlinks, lies inside the session's repository
+// (or working directory). workDir and home are resolved too, so a symlinked
+// spelling of the repository (e.g. /tmp vs /private/tmp on macOS) cannot hide
+// a repository-provided wrapper.
 func untrustedWrapperPath(path, workDir string) bool {
 	if workDir == "" {
 		return false
 	}
-	root, isRepo := wrapperRepoRoot(workDir)
+	root, isRepo := wrapperRepoRoot(canonicalSessionDirectory(workDir))
 	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return false
@@ -83,7 +92,7 @@ func untrustedWrapperPath(path, workDir string) bool {
 	if !isRepo {
 		home, err := os.UserHomeDir()
 		if err == nil {
-			userBin := filepath.Join(home, ".local", "bin")
+			userBin := canonicalSessionDirectory(filepath.Join(home, ".local", "bin"))
 			binRel, err := filepath.Rel(userBin, path)
 			if err == nil && binRel != ".." && !strings.HasPrefix(binRel, ".."+string(os.PathSeparator)) {
 				return false
@@ -242,6 +251,7 @@ type SessionConfig struct {
 	CheckBridgeReady  func() error      // transient execution-host readiness check
 	SecretWrapped     bool
 	SecretWrapper     []string // transient execution-host arguments; never secret values
+	SkipSecrets       bool     // one-launch user-approved bypass for configured secret sources
 	// Fallbacks is an ordered list of provider IDs to try if the primary
 	// provider (Options["provider"]) is unavailable. At most 2 entries are
 	// meaningful; extras are silently ignored.

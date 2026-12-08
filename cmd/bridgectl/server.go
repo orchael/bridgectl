@@ -126,6 +126,7 @@ func newServerCmd() *cobra.Command {
 
 func newServerStartCmd() *cobra.Command {
 	var (
+		direct                        bool
 		listenAddr                    string
 		securityMode                  string
 		serverSANs                    []string
@@ -144,8 +145,12 @@ func newServerStartCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "start",
-		Short: "Start the bridge server in the foreground",
-		Long: `Start the bridge server. By default it runs in local mode on a unix
+		Short: "Start the bridge server using its configured service or in the foreground",
+		Long: `Start the systemd user service (Linux) or launch agent (macOS) that runs the
+bridge server. If that service is not installed or its manager fails, the
+command reports what went wrong and how to fix it; it does not fall back to
+running the server itself. Use --direct to run the server in the foreground,
+including when passing server configuration flags. In direct mode it runs in local mode on a unix
 socket with no authentication. Use --listen to bind to a TCP address
 with mTLS + JWT for remote access (e.g. over a WireGuard VPN).
 
@@ -157,6 +162,12 @@ certificate issuance to a Step CA instance instead of auto-generating.
 The 'step' CLI must be on PATH. Suitable for teams with existing OIDC
 infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !direct && !inServerService() {
+				handled, err := runManagedServerAction(cmd, "start")
+				if handled || err != nil {
+					return err
+				}
+			}
 			if localserver.IsServerRunning("") {
 				return fmt.Errorf("server already running")
 			}
@@ -254,6 +265,7 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 	}
 
 	cmd.Flags().StringVar(&securityMode, "mode", "", "security mode: local, tls, or mtls (default: auto-detect from --listen)")
+	cmd.Flags().BoolVar(&direct, "direct", false, "run the server directly in the foreground, bypassing the OS service manager")
 	cmd.Flags().StringVar(&listenAddr, "listen", "", "TCP address for secure mode (e.g. 10.0.0.1:9445 or 0.0.0.0:9445)")
 	cmd.Flags().StringSliceVar(&serverSANs, "san", nil, "additional server cert SANs (DNS names or IPs)")
 	cmd.Flags().StringVar(&configPath, "config", "", "path to YAML config file (merged with flag values; flags take precedence)")
@@ -373,10 +385,22 @@ func newServerStatusCmd() *cobra.Command {
 }
 
 func newServerStopCmd() *cobra.Command {
+	var direct bool
 	cmd := &cobra.Command{
 		Use:   "stop",
 		Short: "Stop the bridge server",
+		Long: `Stop the systemd user service (Linux) or launch agent (macOS) that runs the
+bridge server. If that service is not installed or its manager fails, the
+command reports what went wrong and how to fix it; it does not fall back to
+signalling the server process. Use --direct to stop a server started with
+'bridgectl server start --direct'.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !direct {
+				handled, err := runManagedServerAction(cmd, "stop")
+				if handled || err != nil {
+					return err
+				}
+			}
 			pidData, err := os.ReadFile(localserver.PIDPath())
 			if err != nil {
 				return fmt.Errorf("no server PID file found (is the server running?)")
@@ -423,6 +447,7 @@ func newServerStopCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&direct, "direct", false, "signal the server process directly, bypassing the OS service manager")
 	return cmd
 }
 
@@ -555,6 +580,14 @@ for interactive authentication. The 'step' CLI must be on PATH.`,
 	return cmd
 }
 
+// defaultConfigHint names the config file renew-cert read, or the default.
+func defaultConfigHint(configPath string) string {
+	if configPath != "" {
+		return configPath
+	}
+	return "bridge.yaml"
+}
+
 func newServerRenewCertCmd() *cobra.Command {
 	var (
 		configPath                    string
@@ -592,6 +625,7 @@ immediate renewal (e.g. when the cert has already expired).`,
 				}
 			}
 			var certValidity time.Duration
+			explicitTLS := false
 			mat := localserver.LoadPKIMaterial(stateDir)
 			if configPath != "" {
 				fileCfg, err := config.Load(configPath)
@@ -602,6 +636,7 @@ immediate renewal (e.g. when the cert has already expired).`,
 						return fmt.Errorf("config %q must set both tls.cert and tls.key or neither", configPath)
 					}
 					if fileCfg.TLS.Cert != "" {
+						explicitTLS = true
 						mat.ServerCertPath = fileCfg.TLS.Cert
 						mat.ServerKeyPath = fileCfg.TLS.Key
 					}
@@ -619,6 +654,22 @@ immediate renewal (e.g. when the cert has already expired).`,
 					}
 					if stepCAProvisionerPasswordFile == "" && fileCfg.StepCA.ProvisionerPasswordFile != "" {
 						stepCAProvisionerPasswordFile = fileCfg.StepCA.ProvisionerPasswordFile
+					}
+					// The v1.1 security block (security.certificates.stepca)
+					// is the documented form; flags still take precedence.
+					if sc := localserver.StepCAConfigFromProvider(fileCfg.Security); sc != nil {
+						if stepCAURL == "" {
+							stepCAURL = sc.URL
+						}
+						if stepCARootPath == "" {
+							stepCARootPath = sc.RootPath
+						}
+						if stepCAProvisioner == "" {
+							stepCAProvisioner = sc.Provisioner
+						}
+						if stepCAProvisionerPasswordFile == "" {
+							stepCAProvisionerPasswordFile = sc.ProvisionerPasswordFile
+						}
 					}
 					if fileCfg.Server.Listen != "" {
 						serverSANs = localserver.BuildServerSANs(fileCfg.Server.Listen, serverSANs)
@@ -655,6 +706,19 @@ immediate renewal (e.g. when the cert has already expired).`,
 					RootPath:                stepCARootPath,
 					Provisioner:             stepCAProvisioner,
 					ProvisionerPasswordFile: stepCAProvisionerPasswordFile,
+				}
+			}
+
+			// Without Step CA settings, renewal re-issues from the local CA.
+			// Only do that for auto-generated PKI: remote clients of a Step CA
+			// or externally issued certificate trust that issuer, not the
+			// local CA.
+			if stepCA == nil {
+				switch mode := readPKIModeForIdentity(localserver.CertsDir(stateDir)); {
+				case mode == "stepca":
+					return fmt.Errorf("the server certificate was issued by Step CA, but no Step CA settings were found; set step_ca in %s or pass --step-ca-url and --step-ca-root", defaultConfigHint(configPath))
+				case explicitTLS || mode != "auto":
+					return fmt.Errorf("the server certificate is managed outside bridgectl; renew it with its issuer, or configure step_ca to let bridgectl renew it")
 				}
 			}
 

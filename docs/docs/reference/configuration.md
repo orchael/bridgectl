@@ -75,11 +75,32 @@ defaults:
     aws:
       names: [my/agent/secret]
       region: us-west-2
+      profile: work
+directories:
+  "/home/me/work/payments":
+    secrets:
+      aws:
+        names: [payments/agent]
+        region: us-east-2
+        profile: production-readonly
 ```
 
-The daemon runs `env-secrets aws --no-shell` on the execution host. Install
-`env-secrets` on the daemon's host PATH before launching a project; a PATH
-added by repository setup cannot select the credential-bearing wrapper.
+`defaults.secrets` applies to all directories. The most-specific matching
+`directories` entry replaces that secret source; repository `.bridgectl.yaml`
+can replace it again. Each override replaces the entire secret source, so
+repeat any required `region` and `profile` even when they match the defaults.
+The daemon runs `env-secrets aws
+--no-shell` on the execution host. Install `env-secrets` on the daemon's host
+PATH before launching a project; a PATH added by repository setup cannot select
+the credential-bearing wrapper. Install it with `npm install -g env-secrets`
+([project instructions](https://github.com/markcallen/env-secrets)).
+
+`bridgectl server install-agent` warns when `env-secrets` is missing, and
+`make check-deps` checks for it. If a configured secret cannot be loaded, the CLI
+does not start the agent. An interactive launch explains likely AWS
+configuration issues and asks whether to retry once without the configured
+secret sources. Declining cancels the launch. Noninteractive launches stop
+without prompting. The retry does not modify saved configuration.
 For wrapped sessions, the wrapper and agent use the host PATH and HOME rather
 than PATH and HOME supplied by repository setup. The daemon checks
 the secret source before creating the session and fetches again for the agent
@@ -98,15 +119,20 @@ launch. A remote launch checks Bridge control on the execution host. Without
 local enrollment, an interactive local launch asks whether to log in,
 continue locally when allowed, or cancel, and points to
 `https://bridge.orchael.com` for account creation. A noninteractive launch
-never opens a browser or prompts; it reports the login command and exits
-before starting an agent when enrollment is missing.
+never opens a browser or prompts. Without enrollment, it proceeds locally
+when Bridge is optional and exits with a login instruction when Bridge is
+required.
 
-For bare `bridgectl`, `bridgectl [directory]`, provider shortcuts, and
-`session start`, an existing live session with the same project, provider,
-and directory on that daemon is reused. Concurrent matching starts are
-serialized. If setup or secret configuration changed since that session
-started, the launch fails and asks you to stop the old session first. The
-deprecated `bridgectl run` command continues to create a new session.
+`session start` and provider shortcuts create a new session, including when
+another session already runs in the same directory. Bare local `bridgectl` and
+`bridgectl [directory]` look for live sessions in the resolved project and
+directory. If any exist, an interactive menu shows each session's provider,
+runtime and interaction status, and whether it has a controller. The user
+can attach, observe, take control, start a new session, or cancel. With no
+matching session, bare invocation starts one. If stdin is not a terminal,
+bare invocation reports the existing session and asks the caller to use
+`session start` or `session attach` explicitly. Bare `bridgectl --remote`
+creates a new session; use `session attach --remote` to select a remote session.
 
 `bridgectl server start` can load YAML from:
 
@@ -272,7 +298,7 @@ snapshot after automatic token refresh; the local `auth.json` is authoritative.
 Use `--db-path` to persist session metadata and PTY chunks:
 
 ```bash
-bin/bridgectl server start --db-path ~/.config/bridgectl/sessions.db
+bin/bridgectl server start --direct --db-path ~/.config/bridgectl/sessions.db
 ```
 
 On restart, terminal session history can be replayed as terminal history.
@@ -283,3 +309,71 @@ is independently capped at 1 MiB per request and 1,000 records. The local
 `max_segment_bytes` limit remains 10 MiB by default; the repository smoke-test
 `config.yaml` now uses that same limit. See [Telemetry](../guides/telemetry.md) for
 checkpoint scope, fragment reconstruction, and retry behavior.
+
+## Agent permission presets
+
+Codex and Claude Code use the same provider naming pattern. Use the bare
+agent name to inherit host settings, or add `-review` or `-edit` to select
+a preset. The daemon automatically registers both presets for detected or
+configured Codex and Claude providers, unless an entry with that name already
+exists. Explicit configuration overrides the automatic entry.
+
+| Preset | Codex | Claude Code |
+|---|---|---|
+| `inherit` | Host defaults | Host defaults |
+| `review` | Read-only sandbox, no approval requests | Plan mode |
+| `edit` | Workspace-write sandbox, on-request approvals | Accept Edits mode |
+
+Claude Code configures its shell sandbox separately. Enable it in Claude
+settings on the host if you need filesystem and network restrictions on
+shell commands. Plan mode limits source edits through Claude's tools.
+Codex's review preset sets its filesystem sandbox to read-only.
+
+To override the automatically registered entries, add them to the daemon’s
+`providers` map. Keep any existing executable paths and launcher arguments
+when adapting the example. Automatic presets inherit the base provider’s
+configuration; remove conflicting permission flags from its arguments.
+Automatic presets are not created for stream JSON or OpenCode server transports.
+
+```yaml
+providers:
+  codex:
+    binary: codex
+  codex-review:
+    binary: codex
+    agent: codex
+    permission_preset: review
+  codex-edit:
+    binary: codex
+    agent: codex
+    permission_preset: edit
+  claude:
+    binary: claude
+  claude-review:
+    binary: claude
+    agent: claude
+    permission_preset: review
+  claude-edit:
+    binary: claude
+    agent: claude
+    permission_preset: edit
+```
+
+Restart the execution daemon and select a provider by name:
+
+```bash
+bridgectl session start --provider codex-review /path/to/checkout
+bridgectl session start --provider codex-edit /path/to/checkout
+bridgectl session start --provider claude-review /path/to/checkout
+bridgectl session start --provider claude-edit /path/to/checkout
+```
+
+Each provider ID matches its own sessions. Starting with an ID that already
+has an active session can reattach to it. The presets set launch defaults.
+Managed agent settings and in-session changes still apply. Remove any
+conflicting permission flags from the provider's args.
+
+Use `/status` in Codex to check the active session. For structured Codex
+sessions, set `logging.level: info` in the daemon config or start the daemon
+with `--log-level info`. The daemon's `Codex thread permissions` event records the sandbox
+and approval policy reported at thread start, resume, or fork.

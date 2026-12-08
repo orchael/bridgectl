@@ -10,12 +10,21 @@ Prelaunch scripts run on the agent execution host, with repository scripts
 allowed to override user scripts. Missing Bridge enrollment is presented as
 an interactive login or standalone choice when standalone use is allowed;
 noninteractive startup never prompts. A configured required Bridge connection
-fails closed. Matching live sessions are reused without rerunning setup, and
-changed setup configuration is reported rather than silently applying to an
-existing process. The user's launch configuration can assign a stable Bridge
+fails closed. Explicit `session start` creates a new session. Bare local
+`bridgectl` checks for live sessions in the selected directory and asks the user whether
+to attach, observe, take control, start a new session, or cancel. The user's
+launch configuration can assign a stable Bridge
 machine name so login does not depend on the OS hostname. Secret values from an external secret source are injected
 into the agent child process, not into persistent daemon configuration or
 session metadata.
+
+AWS secret sources can be configured as user-wide defaults and overridden by
+directory mappings or repository config. When a configured source cannot be
+resolved, bridgectl must not start the agent silently without those values. An
+interactive CLI may offer a one-launch retry without configured secret sources;
+noninteractive launches fail closed. Installers and setup checks diagnose
+whether `env-secrets` is available on the execution host and explain how to
+install it.
 
 ## 1. Overview
 
@@ -202,7 +211,7 @@ Terminal gap acceptance criteria (#306):
 
 Local attach redraw acceptance criteria (#307):
 - On a terminal, `bridgectl session attach`/`watch` clear the local screen (soft reset, clear, home) after `ATTACHED`, so attaching from a shell leaves no shell characters in the redrawn app.
-- On `REPLAY_GAP`, `session attach`, `run` and remote `session start` clear the screen and then draw the server's checkpoint (or live output when none exists); a gap shows a clean, possibly blank, screen followed by live output.
+- On `REPLAY_GAP`, `session attach` and `session start` clear the screen and then draw the server's checkpoint (or live output when none exists); a gap shows a clean, possibly blank, screen followed by live output.
 - The gap notice is printed on stderr after the terminal is restored (immediately when stdout is not a terminal), never inside the app's screen, and carries no sequence numbers (those are logged at debug level).
 
 Writer message acceptance criteria (#308):
@@ -368,7 +377,8 @@ The bridge must be installable on supported Ubuntu hosts through a signed apt re
 - The published apt repository is consumable with standard `apt` commands on supported Ubuntu releases.
 - A clean Ubuntu host can install `bridgectl`, start the systemd service, and pass a basic daemon health check.
 - A clean Ubuntu container can run the packaged provider runtime installer as a non-root login user and install provider CLIs into the user-owned runtime directory without mutating `/opt/bridgectl`.
-- After an apt upgrade, `bridgectl doctor` identifies a running daemon whose version differs from the installed CLI and directs the user to restart the owning user service after active sessions finish. Installation documentation distinguishes the package's `bridge.service` user unit from custom units such as an ai-desktop's `bridgectl.service`.
+- During `bridgectl update`, a per-state-directory maintenance lease blocks new session launches from the preflight check through restart and health verification. The session safeguard includes launches still running setup. Without `--force`, an unhealthy server or any active/in-flight session aborts before package changes; with `--force`, update can restart an unhealthy server only through the service verified to own its PID.
+- `bridgectl update` probes and lists sessions successfully in local, TLS-only, and mutual-TLS modes. It restarts only the service that owns the server process; unmanaged servers are not restarted with guessed configuration. Installation documentation distinguishes the package's `bridge.service` user unit from custom units such as an ai-desktop's `bridgectl.service`.
 - `bridgectl doctor` and `config.ValidateNodeRuntime` treat the `.nvmrc` Node major as a minimum, consistent with `package.json` `"engines": {"node": ">=24"}`: a newer major on `PATH` passes, an older one is reported (#305).
 - The release workflow includes smoke coverage that validates apt installation in containers and on an EC2 host.
 - `README.md` and `docs/` describe package installation, runtime prerequisites, and service behavior accurately.

@@ -41,12 +41,23 @@ func TestSessionStartCmd_FlagDefaults(t *testing.T) {
 		t.Fatalf("default no-tty = %v, want false", noTTY)
 	}
 
+	if cmd.Flags().Lookup("resume") != nil {
+		t.Fatal("session start must always create a new session")
+	}
+
 	remote, err := cmd.Flags().GetString("remote")
 	if err != nil {
 		t.Fatalf("get remote flag: %v", err)
 	}
 	if remote != "" {
 		t.Fatalf("default remote = %q, want empty", remote)
+	}
+}
+
+func TestProviderShortcutStartsFresh(t *testing.T) {
+	cmd := newProviderShortcutCmd("codex")
+	if cmd.Flags().Lookup("resume") != nil {
+		t.Fatal("provider shortcut must always create a new session")
 	}
 }
 
@@ -109,26 +120,6 @@ func TestSessionStartCmd_NotADirectory(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "is not a directory") {
 		t.Fatalf("error should say 'is not a directory', got: %v", err)
-	}
-}
-
-func TestRunCmd_IsDeprecated(t *testing.T) {
-	cmd := newRunCmd()
-	if cmd.Deprecated == "" {
-		t.Fatal("run command should be marked as deprecated")
-	}
-	if !strings.Contains(cmd.Deprecated, "session start") {
-		t.Fatalf("deprecation message should reference 'session start', got: %q", cmd.Deprecated)
-	}
-}
-
-func TestRunCmd_LongDescriptionMentionsDeprecation(t *testing.T) {
-	cmd := newRunCmd()
-	if !strings.Contains(cmd.Long, "DEPRECATED") {
-		t.Fatal("long description should mention DEPRECATED")
-	}
-	if !strings.Contains(cmd.Long, "session start") {
-		t.Fatal("long description should mention 'session start' as replacement")
 	}
 }
 

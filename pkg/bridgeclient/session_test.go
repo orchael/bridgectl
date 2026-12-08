@@ -21,6 +21,7 @@ type fakeRPCClient struct {
 	resizeResp    *bridgev1.ResizeSessionResponse
 	healthResp    *bridgev1.HealthResponse
 	providersResp *bridgev1.ListProvidersResponse
+	providersReq  *bridgev1.ListProvidersRequest
 	diagnoseResp  *bridgev1.DiagnoseSessionResponse
 	err           error
 }
@@ -52,7 +53,8 @@ func (f *fakeRPCClient) ResizeSession(context.Context, *bridgev1.ResizeSessionRe
 func (f *fakeRPCClient) Health(context.Context, *bridgev1.HealthRequest, ...grpc.CallOption) (*bridgev1.HealthResponse, error) {
 	return f.healthResp, f.err
 }
-func (f *fakeRPCClient) ListProviders(context.Context, *bridgev1.ListProvidersRequest, ...grpc.CallOption) (*bridgev1.ListProvidersResponse, error) {
+func (f *fakeRPCClient) ListProviders(_ context.Context, req *bridgev1.ListProvidersRequest, _ ...grpc.CallOption) (*bridgev1.ListProvidersResponse, error) {
+	f.providersReq = req
 	return f.providersResp, f.err
 }
 func (f *fakeRPCClient) ClaimWriter(context.Context, *bridgev1.ClaimWriterRequest, ...grpc.CallOption) (*bridgev1.ClaimWriterResponse, error) {
@@ -128,6 +130,13 @@ func TestClientSessionMethods(t *testing.T) {
 	providersResp, err := c.ListProviders(context.Background())
 	if err != nil || len(providersResp.GetProviders()) != 1 {
 		t.Fatalf("ListProviders resp=%+v err=%v", providersResp, err)
+	}
+	if fake.providersReq.GetNamesOnly() {
+		t.Fatal("ListProviders unexpectedly requested names only")
+	}
+	_, err = c.ListProviderNames(context.Background())
+	if err != nil || !fake.providersReq.GetNamesOnly() {
+		t.Fatalf("ListProviderNames request=%+v err=%v", fake.providersReq, err)
 	}
 }
 

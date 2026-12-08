@@ -45,7 +45,7 @@ dev-server-start: build
 		echo "Starting repository-local bridgectl with isolated state: $(DEV_STATE_DIR)"; \
 		echo "pprof debug endpoint: http://$(DEV_PPROF_ADDR)/debug/pprof/ (see 'make dev-server-cpu-profile')"; \
 		$(LOAD_AGENTS_ENV); \
-		nohup env BRIDGECTL_STATE_DIR="$(DEV_STATE_DIR)" BRIDGECTL_PPROF_ADDR="$(DEV_PPROF_ADDR)" "$(CURDIR)/$(BRIDGE_CLI)" server start --config "$(DEV_CONFIG)" >"$(DEV_LOG)" 2>&1 & \
+		nohup env BRIDGECTL_STATE_DIR="$(DEV_STATE_DIR)" BRIDGECTL_PPROF_ADDR="$(DEV_PPROF_ADDR)" "$(CURDIR)/$(BRIDGE_CLI)" server start --direct --config "$(DEV_CONFIG)" >"$(DEV_LOG)" 2>&1 & \
 		for i in 1 2 3 4 5 6 7 8 9 10; do \
 			sleep 0.2; \
 			if $(DEV_BRIDGECTL) server status 2>/dev/null | grep -q "Server: running"; then exit 0; fi; \
@@ -69,7 +69,7 @@ dev-server-goroutines:
 
 dev-server-stop: build
 	@if $(DEV_BRIDGECTL) server status 2>/dev/null | grep -q "Server: running"; then \
-		$(DEV_BRIDGECTL) server stop; \
+		$(DEV_BRIDGECTL) server stop --direct; \
 	else \
 		echo "Repository-local bridgectl server is not running."; \
 	fi

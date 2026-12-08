@@ -10,7 +10,7 @@ Terminal 1, start the bridge server:
 
 ```bash
 make build-cli
-bin/bridgectl server start
+bin/bridgectl server start --direct
 ```
 
 Terminal 2, start the web UI in production mode:

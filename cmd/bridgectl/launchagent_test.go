@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -78,7 +79,7 @@ func TestNewLaunchAgentSpecUsesTheRunningBinaryPath(t *testing.T) {
 			spec, err := newLaunchAgentSpec(exe, "/Users/example", "/usr/bin:/bin")
 			require.NoError(t, err)
 			require.Equal(t, exe, spec.Program)
-			require.Equal(t, []string{"server", "start"}, spec.Args)
+			require.Equal(t, []string{"server", "start", "--direct"}, spec.Args)
 
 			out, err := renderLaunchAgentPlist(spec)
 			require.NoError(t, err)
@@ -209,9 +210,10 @@ func TestLaunchAgentPaths(t *testing.T) {
 func withDarwin(t *testing.T) (bootstrapped *[]string, bootedOut *int) {
 	t.Helper()
 
-	origGOOS, origBootstrap, origBootout := currentGOOS, bootstrapLaunchAgentFn, bootoutLaunchAgentFn
+	origGOOS, origLookPath, origBootstrap, origBootout := currentGOOS, lookPathEnvSecretsFn, bootstrapLaunchAgentFn, bootoutLaunchAgentFn
 	t.Cleanup(func() {
 		currentGOOS = origGOOS
+		lookPathEnvSecretsFn = origLookPath
 		bootstrapLaunchAgentFn = origBootstrap
 		bootoutLaunchAgentFn = origBootout
 	})
@@ -219,6 +221,7 @@ func withDarwin(t *testing.T) (bootstrapped *[]string, bootedOut *int) {
 	calls := []string{}
 	boots := 0
 	currentGOOS = "darwin"
+	lookPathEnvSecretsFn = func(string) (string, error) { return "/usr/local/bin/env-secrets", nil }
 	bootstrapLaunchAgentFn = func(plistPath string) error {
 		calls = append(calls, plistPath)
 		return nil
@@ -229,6 +232,15 @@ func withDarwin(t *testing.T) (bootstrapped *[]string, bootedOut *int) {
 	}
 
 	return &calls, &boots
+}
+
+func TestInstallAgentWarnsWhenEnvSecretsIsMissing(t *testing.T) {
+	withDarwin(t)
+	lookPathEnvSecretsFn = func(string) (string, error) { return "", exec.ErrNotFound }
+	out, err := runCmd(t, newServerInstallAgentCmd())
+	require.NoError(t, err)
+	require.Contains(t, out, "WARNING: env-secrets is missing")
+	require.Contains(t, out, "npm install -g env-secrets")
 }
 
 func runCmd(t *testing.T, cmd *cobra.Command, args ...string) (string, error) {
@@ -307,16 +319,26 @@ func TestInstallAgentSurfacesBootstrapFailure(t *testing.T) {
 }
 
 func TestUninstallAgentWhenNothingInstalled(t *testing.T) {
-	_, bootedOut := withDarwin(t)
+	withDarwin(t)
+	bootoutLaunchAgentFn = func() error { return errors.New("Boot-out failed: 3: No such process") }
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
 	out, err := runCmd(t, newServerUninstallAgentCmd())
 	require.NoError(t, err)
 	require.Contains(t, out, "No launch agent installed")
+}
 
-	// Nothing to boot out, so launchctl must not be invoked at all.
-	require.Zero(t, *bootedOut)
+// A job left loaded after its plist was deleted must still be unloaded, or
+// the follow-up install-agent --start cannot bootstrap a replacement.
+func TestUninstallAgentUnloadsJobWithoutPlist(t *testing.T) {
+	_, bootedOut := withDarwin(t)
+	t.Setenv("HOME", t.TempDir())
+
+	out, err := runCmd(t, newServerUninstallAgentCmd())
+	require.NoError(t, err)
+	require.Contains(t, out, "Unloaded launch agent")
+	require.Equal(t, 1, *bootedOut)
 }
 
 func TestUninstallAgentRemovesPlistAndKeepsLogs(t *testing.T) {

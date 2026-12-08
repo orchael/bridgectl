@@ -19,11 +19,11 @@ import (
 // Launch settings are separate from daemon configuration. The repository file
 // can set session defaults without changing a running daemon.
 type launchSettings struct {
-	Shell   string            `yaml:"shell"`
-	Setup   []string          `yaml:"setup"`
-	Env     map[string]string `yaml:"env"`
-	Timeout string            `yaml:"timeout"`
-	Secrets *yaml.Node        `yaml:"secrets"`
+	Shell   string                `yaml:"shell"`
+	Setup   []string              `yaml:"setup"`
+	Env     map[string]string     `yaml:"env"`
+	Timeout string                `yaml:"timeout"`
+	Secrets *launchSecretSettings `yaml:"secrets"`
 	Project struct {
 		ID string `yaml:"id"`
 	} `yaml:"project"`
@@ -34,6 +34,19 @@ type launchSettings struct {
 		Required *bool  `yaml:"required"`
 		URL      string `yaml:"url"`
 	} `yaml:"bridge"`
+}
+
+// launchSecretSettings mirrors the supported user-config secret shape. The
+// launch resolver does not fetch secrets, but it must accept the same config
+// file as the project setup coordinator.
+type launchSecretSettings struct {
+	AWS *launchAWSSecretSettings `yaml:"aws"`
+}
+
+type launchAWSSecretSettings struct {
+	Names   []string `yaml:"names"`
+	Region  string   `yaml:"region"`
+	Profile string   `yaml:"profile"`
 }
 
 type launchConfig struct {
@@ -110,6 +123,8 @@ func isolatedGitEnv() []string {
 }
 
 func projectForDirectory(cfg *userLaunchConfig, dir, wantedID string) (string, projectEntry, bool, error) {
+	// Project paths are compared after resolving symlinks, so dir must be too.
+	dir = canonicalLaunchPath(dir)
 	var selected projectEntry
 	var selectedName string
 	best := -1

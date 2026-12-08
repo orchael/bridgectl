@@ -163,6 +163,7 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		Fallbacks:    s.providerFallbacks[req.Provider],
 		InitialCols:  req.InitialCols,
 		InitialRows:  req.InitialRows,
+		SkipSecrets:  req.SkipSecrets,
 	}
 	if err := s.supervisor.SnapshotSetup(&sessionCfg); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "launch configuration on execution host: %v; agent not started", err)
@@ -371,7 +372,7 @@ func (s *BridgeServer) ListSessions(ctx context.Context, req *bridgev1.ListSessi
 		}
 		projectID = claims.ProjectID
 	}
-	items := s.supervisor.List(projectID)
+	items := s.supervisor.ListWithPending(projectID)
 	resp := &bridgev1.ListSessionsResponse{
 		Sessions: make([]*bridgev1.GetSessionResponse, 0, len(items)),
 	}
@@ -678,7 +679,7 @@ func mapBridgeError(err error, op string) error {
 		return status.Errorf(codes.ResourceExhausted, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrClientNotAttached), errors.Is(err, bridge.ErrClientMismatch):
 		return status.Errorf(codes.PermissionDenied, "%s: %v", op, err)
-	case errors.Is(err, bridge.ErrProviderUnavailable), errors.Is(err, bridge.ErrSessionRecoveryUnavailable), errors.Is(err, bridge.ErrSupervisorShuttingDown):
+	case errors.Is(err, bridge.ErrProviderUnavailable), errors.Is(err, bridge.ErrSessionRecoveryUnavailable), errors.Is(err, bridge.ErrSupervisorShuttingDown), errors.Is(err, bridge.ErrServerUpdating):
 		return status.Errorf(codes.Unavailable, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrRepoSetupFailed), errors.Is(err, bridge.ErrBridgeUnavailable):
 		return status.Errorf(codes.FailedPrecondition, "%s: %v", op, err)
@@ -769,6 +770,13 @@ func (s *BridgeServer) ReleaseWriter(ctx context.Context, req *bridgev1.ReleaseW
 
 func (s *BridgeServer) ListProviders(ctx context.Context, req *bridgev1.ListProvidersRequest) (*bridgev1.ListProvidersResponse, error) {
 	ids := s.registry.List()
+	if req.GetNamesOnly() {
+		items := make([]*bridgev1.ProviderInfo, 0, len(ids))
+		for _, id := range ids {
+			items = append(items, &bridgev1.ProviderInfo{Provider: id})
+		}
+		return &bridgev1.ListProvidersResponse{Providers: items}, nil
+	}
 	results := s.registry.HealthAll(ctx)
 	items := make([]*bridgev1.ProviderInfo, 0, len(ids))
 	for _, id := range ids {

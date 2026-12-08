@@ -36,8 +36,11 @@ func recoverAgentRuntime(runtimeDir string) error {
 	if err := json.Unmarshal(data, &txn); err != nil {
 		return fmt.Errorf("read agent update transaction: %w", err)
 	}
-	parent := filepath.Dir(runtimeDir)
-	if filepath.Dir(txn.Backup) != parent || !strings.HasPrefix(filepath.Base(txn.Backup), ".bridgectl-agents-backup-") ||
+	// Compare resolved directories: the runtime dir reaches us resolved, but
+	// the marker may record the backup through a symlinked spelling of the
+	// same parent (e.g. /tmp vs /private/tmp on macOS).
+	parent := canonicalLaunchPath(filepath.Dir(runtimeDir))
+	if canonicalLaunchPath(filepath.Dir(txn.Backup)) != parent || !strings.HasPrefix(filepath.Base(txn.Backup), ".bridgectl-agents-backup-") ||
 		(txn.State != "in_progress" && txn.State != "committed" && txn.State != "rolled_back") || txn.Had == nil {
 		return fmt.Errorf("invalid agent update transaction at %s", marker)
 	}

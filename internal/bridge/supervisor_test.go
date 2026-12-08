@@ -22,6 +22,22 @@ type testProvider struct {
 	healthErr error
 }
 
+type blockedBuildProvider struct {
+	testProvider
+	entered chan struct{}
+	release <-chan struct{}
+}
+
+func (p *blockedBuildProvider) BuildCommand(ctx context.Context, cfg SessionConfig) (*exec.Cmd, error) {
+	close(p.entered)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-p.release:
+		return p.testProvider.BuildCommand(ctx, cfg)
+	}
+}
+
 func (p *testProvider) ID() string                            { return p.id }
 func (p *testProvider) Binary() string                        { return "/bin/cat" }
 func (p *testProvider) PromptPattern() *regexp.Regexp         { return nil }
@@ -178,6 +194,51 @@ func TestSecretWrapperUsesHostExecutableBeforeRepositorySetup(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("repository executable was used: %v", err)
+	}
+}
+
+func TestConfiguredSecretFetchFailureIsActionableAndCanBeBypassedForOneLaunch(t *testing.T) {
+	repo, wrapperDir := t.TempDir(), t.TempDir()
+	wrapper := filepath.Join(wrapperDir, "env-secrets")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapperDir)
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	runner := workingWrapperRunner{path: wrapper}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(runner))
+	defer sup.Close()
+
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "failed-secret", RepoPath: repo, Options: map[string]string{"provider": "fake"}})
+	if err == nil || !strings.Contains(err.Error(), SecretLoadFailureMarker) || !strings.Contains(err.Error(), "region, profile") {
+		t.Fatalf("secret retrieval failure = %v", err)
+	}
+
+	info, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "skip-secret", RepoPath: repo, Options: map[string]string{"provider": "fake"}, SkipSecrets: true})
+	if err != nil {
+		t.Fatalf("one-launch bypass failed: %v", err)
+	}
+	sup.mu.RLock()
+	ms := sup.sessions[info.SessionID]
+	sup.mu.RUnlock()
+	if ms == nil || ms.startConfig.SecretWrapped {
+		t.Fatalf("bypass session retained secret wrapper: %+v", ms)
+	}
+}
+
+func TestMissingEnvSecretsReportsInstallGuidance(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(failingSecretRunner{}))
+	defer sup.Close()
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "missing-env-secrets", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+	if err == nil || !strings.Contains(err.Error(), SecretLoadFailureMarker) || !strings.Contains(err.Error(), "npm install -g env-secrets") {
+		t.Fatalf("missing env-secrets error = %v", err)
 	}
 }
 
@@ -418,7 +479,7 @@ func TestResolveSecretWrapperRejectsRepositoryExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapper, err := ResolveSecretWrapper([]string{"env-secrets", "aws", "--"}, []string{"PATH=" + repo + string(os.PathListSeparator) + hostDir}, filepath.Join(repo, "child"))
-	if err != nil || len(wrapper) != 3 || wrapper[0] != trusted {
+	if err != nil || len(wrapper) != 3 || wrapper[0] != evalSymlinks(t, trusted) {
 		t.Fatalf("trusted host wrapper = %v, %v", wrapper, err)
 	}
 	if _, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=" + repo}, filepath.Join(repo, "child")); !errors.Is(err, exec.ErrNotFound) {
@@ -445,11 +506,11 @@ func TestResolveSecretWrapperAllowsUserBinWithoutRepository(t *testing.T) {
 	}
 	path := home + string(os.PathListSeparator) + userBin
 	wrapper, err := ResolveSecretWrapper([]string{"env-secrets"}, []string{"PATH=" + path}, home)
-	if err != nil || len(wrapper) != 1 || wrapper[0] != trusted {
+	if err != nil || len(wrapper) != 1 || wrapper[0] != evalSymlinks(t, trusted) {
 		t.Fatalf("host user wrapper = %v, %v", wrapper, err)
 	}
 	got := SecretProcessEnv(nil, []string{"PATH=" + path}, home)
-	if strings.Join(got, "\n") != "PATH="+userBin {
+	if strings.Join(got, "\n") != "PATH="+evalSymlinks(t, userBin) {
 		t.Fatalf("trusted PATH = %v", got)
 	}
 	if err := os.Mkdir(filepath.Join(home, ".git"), 0o700); err != nil {
@@ -593,9 +654,21 @@ func TestSecretProcessEnvRemovesRepositoryFromHostPath(t *testing.T) {
 	}
 	trusted := t.TempDir()
 	got := SecretProcessEnv([]string{"PATH=" + repo}, []string{"PATH=" + repo + string(os.PathListSeparator) + trusted}, repo)
-	if strings.Join(got, "\n") != "PATH="+trusted {
+	if strings.Join(got, "\n") != "PATH="+evalSymlinks(t, trusted) {
 		t.Fatalf("unsafe wrapper PATH: %v", got)
 	}
+}
+
+// evalSymlinks returns path with symlinks resolved. Wrapper resolution returns
+// resolved paths, and temp dirs sit behind symlinks on macOS (/var and /tmp
+// point into /private), so expectations must be resolved too.
+func evalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }
 
 func TestSecretPreflightFailureDoesNotStartProvider(t *testing.T) {
@@ -960,6 +1033,58 @@ func TestSupervisorStartValidationAndLimits(t *testing.T) {
 		Options:   map[string]string{"provider": "fake"},
 	}); !errors.Is(err, ErrSessionLimitReached) {
 		t.Fatalf("Start limit error=%v want %v", err, ErrSessionLimitReached)
+	}
+}
+
+func TestSupervisorStartGateAndListWithPendingLaunch(t *testing.T) {
+	registry := NewRegistry()
+	entered, release := make(chan struct{}), make(chan struct{})
+	provider := &blockedBuildProvider{testProvider: testProvider{id: "fake"}, entered: entered, release: release}
+	if err := registry.Register(provider); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStartGate(func() error { return ErrServerUpdating }))
+	_, err := blocked.Start(context.Background(), SessionConfig{SessionID: "blocked", ProjectID: "p", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+	if !errors.Is(err, ErrServerUpdating) {
+		t.Fatalf("Start during update = %v, want %v", err, ErrServerUpdating)
+	}
+	blocked.Close()
+
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute)
+	defer sup.Close()
+	// Restarting an ID from a previous daemon lifetime: the pending launch
+	// must replace the historical record, not appear alongside it.
+	sup.histMu.Lock()
+	sup.history["pending"] = SessionInfo{SessionID: "pending", ProjectID: "p", State: SessionStateStopped}
+	sup.histMu.Unlock()
+	startDone := make(chan error, 1)
+	go func() {
+		_, startErr := sup.Start(context.Background(), SessionConfig{SessionID: "pending", ProjectID: "p", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+		startDone <- startErr
+	}()
+	<-entered
+	items := sup.ListWithPending("")
+	if len(items) != 1 || items[0].SessionID != "pending" || items[0].State != SessionStateStarting {
+		t.Fatalf("ListWithPending during blocked launch = %+v, want one pending STARTING entry", items)
+	}
+	if got := items[0]; got.Provider != "fake" || got.RepoPath == "" || got.CreatedAt.IsZero() {
+		t.Fatalf("pending entry = %+v, want provider, repo path, and creation time", got)
+	}
+	if got := sup.ListWithPending("other"); len(got) != 0 {
+		t.Fatalf("ListWithPending(other) = %+v, want none", got)
+	}
+	// List feeds Bridge control snapshots and telemetry; a launch still in
+	// setup must not be published there.
+	if got := sup.List(""); len(got) != 1 || got[0].State != SessionStateStopped {
+		t.Fatalf("List during blocked launch = %+v, want only the historical record", got)
+	}
+	close(release)
+	if err := <-startDone; err != nil {
+		t.Fatalf("Start after setup release: %v", err)
+	}
+	if err := sup.Stop("pending", true); err != nil {
+		t.Fatalf("Stop pending test session: %v", err)
 	}
 }
 

@@ -20,14 +20,14 @@ bridgectl supports three explicit transport security modes:
 
 ### Local mode
 
-Default for `bridgectl run`. The server listens on a Unix domain socket with no authentication. Suitable for single-developer use on a local machine.
+Default for local `bridgectl session start`. The server listens on a Unix domain socket with no authentication. Suitable for single-developer use on a local machine.
 
 ### TLS mode
 
 The server presents a TLS certificate to clients. Clients verify the server but do not present a certificate themselves. JWT tokens provide authorization.
 
 ```bash
-bridgectl server start --listen 0.0.0.0:9445 --mode tls
+bridgectl server start --direct --listen 0.0.0.0:9445 --mode tls
 ```
 
 ### mTLS mode
@@ -35,7 +35,7 @@ bridgectl server start --listen 0.0.0.0:9445 --mode tls
 Both server and client present X.509 certificates. JWT tokens provide fine-grained authorization on top of the transport identity.
 
 ```bash
-bridgectl server start --listen 0.0.0.0:9445 --mode mtls
+bridgectl server start --direct --listen 0.0.0.0:9445 --mode mtls
 ```
 
 ## Identity Model

@@ -110,6 +110,9 @@ message StartSessionRequest {
   string project_alias = 10;
   // Bridge origin required by the client launch configuration, if set.
   string expected_bridge_url = 11;
+  // Omit configured env-secrets sources for this launch after explicit user
+  // confirmation. This never changes persisted launch configuration.
+  bool skip_secrets = 12;
 }
 
 message StartSessionResponse {
@@ -310,7 +313,10 @@ message ProviderHealth {
   string error = 3;
 }
 
-message ListProvidersRequest {}
+message ListProvidersRequest {
+  // Return registered names without probing provider health or version.
+  bool names_only = 1;
+}
 
 message ListProvidersResponse {
   repeated ProviderInfo providers = 1;

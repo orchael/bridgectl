@@ -160,6 +160,7 @@ type Server struct {
 	stepCA                   *StepCAConfig                    // nil for auto-PKI mode (legacy)
 	certProvider             certprovider.CertificateProvider // v1.1 provider (may be nil during transition)
 	pkiMat                   *PKIMaterial                     // paths to cert/key files
+	manageServerCert         bool                             // false for explicit certs bridgectl cannot renew
 	certValidity             time.Duration                    // server cert validity for auto-PKI renewal
 	certRenewalCheckInterval time.Duration                    // how often to check cert expiry
 }
@@ -640,7 +641,11 @@ func Start(cfg Config) (*Server, error) {
 			}
 			p = provider.NewOpenCodeServerProvider(osCfg)
 		default:
-			p = sessionProvider(sc, pc.Transport)
+			if pc.PermissionPreset != "" {
+				p = presetSessionProvider(sc, pc.Transport, pc.Agent, pc.PermissionPreset)
+			} else {
+				p = sessionProvider(sc, pc.Transport)
+			}
 		}
 		if err := registry.Register(p); err != nil {
 			logger.Warn("skip config provider", "provider", id, "error", err)
@@ -671,7 +676,8 @@ func Start(cfg Config) (*Server, error) {
 	}
 
 	// Auto-detect additional providers not already registered via config.
-	for _, pd := range detectProviders() {
+	detectedProviders := detectProviders()
+	for _, pd := range detectedProviders {
 		if _, err := registry.Get(pd.ID); err == nil {
 			continue // already registered from config
 		}
@@ -692,6 +698,50 @@ func Start(cfg Config) (*Server, error) {
 			continue
 		}
 		logger.Info("registered provider", "provider", pd.ID, "binary", pd.Binary)
+	}
+
+	// Add the supported presets without changing the user's configuration.
+	// Explicitly configured variants always take precedence.
+	for _, agent := range []string{"codex", "claude"} {
+		var sc provider.StdioConfig
+		var transport string
+		resolvedAgent := agent
+		if pc, ok := configProviderDefs[agent]; ok {
+			if pc.Agent != "" {
+				resolvedAgent = pc.Agent
+			}
+			if pc.StreamJSON || pc.Transport == "opencode_server" {
+				continue
+			}
+			sc = provider.StdioConfig{Binary: pc.Binary, DefaultArgs: pc.Args,
+				StartupTimeout: config.ParseDuration(pc.StartupTimeout, 60*time.Second),
+				StopGrace:      10 * time.Second, StartupProbe: pc.StartupProbe,
+				PromptPattern: pc.PromptPattern, RequiredEnv: pc.RequiredEnv,
+				StripANSI: pc.StripANSI, ProviderRoot: providerRoot}
+			transport = pc.Transport
+		} else {
+			for _, pd := range detectedProviders {
+				if pd.ID == agent {
+					sc = provider.StdioConfig{Binary: pd.Binary, DefaultArgs: pd.Args,
+						StartupTimeout: pd.StartupTimeout, StopGrace: 10 * time.Second,
+						StartupProbe: pd.StartupProbe, PromptPattern: pd.PromptPattern,
+						RequiredEnv: pd.RequiredEnv}
+					break
+				}
+			}
+		}
+		if sc.Binary == "" {
+			continue
+		}
+		for _, preset := range []string{"review", "edit"} {
+			sc.ProviderID = agent + "-" + preset
+			if _, err := registry.Get(sc.ProviderID); err == nil {
+				continue
+			}
+			if err := registry.Register(presetSessionProvider(sc, transport, resolvedAgent, preset)); err != nil {
+				logger.Warn("skip preset provider", "provider", sc.ProviderID, "error", err)
+			}
+		}
 	}
 
 	// Always register the echo provider for testing.
@@ -721,6 +771,16 @@ func Start(cfg Config) (*Server, error) {
 	// Supervisor options: persistence store when DBPath is set.
 	var supOpts []bridge.SupervisorOption
 	supOpts = append(supOpts, bridge.WithRepoSetupRunner(repoSetupRunner))
+	supOpts = append(supOpts, bridge.WithStartGate(func() error {
+		active, err := UpdateLeaseActive(stateDir)
+		if err != nil {
+			return fmt.Errorf("check update lease: %w", err)
+		}
+		if active {
+			return bridge.ErrServerUpdating
+		}
+		return nil
+	}))
 	var store bridge.SessionStore
 	if cfg.DBPath != "" {
 		var err error
@@ -986,10 +1046,12 @@ func Start(cfg Config) (*Server, error) {
 		}
 	}
 
-	// Start background certificate renewal for managed PKI. Explicit certs are
-	// normally externally managed, but when Step CA settings are also present
-	// we can safely renew the configured cert/key paths in-place.
-	if IsSecureMode(mode) && (!explicitCerts || renewExplicitCerts) {
+	// Start background certificate renewal in every secure mode: the
+	// local-client cert always comes from the local CA and must stay fresh.
+	// Explicit server certs are normally externally managed, so the loop
+	// renews them only when Step CA settings are also present.
+	if IsSecureMode(mode) && pkiMat != nil {
+		s.manageServerCert = !explicitCerts || renewExplicitCerts
 		s.serverSANs = serverSANs
 		s.stepCA = stepCAConfig
 		s.pkiMat = pkiMat
@@ -1404,8 +1466,9 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 const defaultCertRenewalCheckInterval = 1 * time.Hour
 const certRenewalRequestTimeout = 20 * time.Second
 
-// certRenewalLoop periodically checks the server certificate's expiry and
-// renews it when less than 1/3 of the certificate's total lifetime remains.
+// certRenewalLoop periodically checks the server and local-client
+// certificates' expiry and renews each when less than 1/3 of its total
+// lifetime remains.
 // Renewed certs are written to the same file paths; the CertReloader in the
 // TLS config picks them up on the next handshake. Existing gRPC connections
 // are unaffected — only new TLS handshakes use the renewed cert.
@@ -1436,6 +1499,24 @@ func (s *Server) checkAndRenew() {
 
 func (s *Server) checkAndRenewContext(ctx context.Context) {
 	if ctx.Err() != nil {
+		return
+	}
+	s.renewServerCertIfNeeded(ctx)
+	if ctx.Err() == nil {
+		s.renewLocalClientCertIfNeeded()
+	}
+}
+
+// renewLocalClientCertIfNeeded keeps the local-client cert (used by
+// same-machine bridgectl commands) fresh for long-running servers.
+func (s *Server) renewLocalClientCertIfNeeded() {
+	if _, err := EnsureLocalClientCertFresh(s.pkiMat, s.logger); err != nil {
+		s.logger.Error("cert renewal: failed to renew local-client certificate", "error", err)
+	}
+}
+
+func (s *Server) renewServerCertIfNeeded(ctx context.Context) {
+	if !s.manageServerCert {
 		return
 	}
 	notBefore, notAfter, err := ServerCertExpiry(s.pkiMat.ServerCertPath)
@@ -1567,6 +1648,39 @@ func DiscoverTarget(stateDir string) (target string, mode ServerMode) {
 		return "", ModeLocal
 	}
 	return target, mode
+}
+
+// IsServerListening checks whether a recorded local endpoint accepts a
+// connection, without requiring gRPC health or valid client credentials.
+func IsServerListening(stateDir string) bool {
+	if stateDir == "" {
+		stateDir = StateDir()
+	}
+	mode := DiscoverMode(stateDir)
+	if !IsSecureMode(mode) {
+		if conn, err := net.DialTimeout("unix", filepath.Join(stateDir, "server.sock"), 500*time.Millisecond); err == nil {
+			_ = conn.Close()
+			return true
+		}
+	}
+	addrData, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
+	if err != nil {
+		return false
+	}
+	addr := strings.TrimSpace(string(addrData))
+	if addr == "" {
+		return false
+	}
+	network := "tcp"
+	if strings.HasPrefix(addr, "/") {
+		network = "unix"
+	}
+	conn, err := net.DialTimeout(network, addr, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 func discoverTarget(stateDir string) string {
@@ -1745,6 +1859,46 @@ func KnownProviderIDs() []string {
 		ids = append(ids, pd.ID)
 	}
 	return ids
+}
+
+// DiscoverProviderIDs reports the provider IDs a local server would register
+// from the given config and the caller's PATH, without starting a server or
+// probing provider health. An empty configPath uses auto-detection alone.
+func DiscoverProviderIDs(configPath string) ([]string, error) {
+	var configured map[string]config.ProviderConfig
+	if configPath != "" {
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return nil, fmt.Errorf("load config %q: %w", configPath, err)
+		}
+		configured = cfg.Providers
+	}
+
+	seen := make(map[string]bool)
+	for id := range configured {
+		seen[id] = true
+	}
+	for _, pd := range detectProviders() {
+		seen[pd.ID] = true
+	}
+	for _, agent := range []string{"codex", "claude"} {
+		if pc, explicit := configured[agent]; explicit {
+			if pc.StreamJSON || pc.Transport == "opencode_server" {
+				continue
+			}
+		} else if !seen[agent] {
+			continue
+		}
+		seen[agent+"-review"] = true
+		seen[agent+"-edit"] = true
+	}
+	seen["echo"] = true
+
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func generateInstanceID() string {

@@ -94,6 +94,13 @@ func WithRepoSetupRunner(runner RepoSetupRunner) SupervisorOption {
 	}
 }
 
+// WithStartGate rejects a session launch while a local maintenance operation
+// holds its lease. It is checked under the same lock that records pending
+// launches, so session listing cannot miss a launch racing with the gate.
+func WithStartGate(gate func() error) SupervisorOption {
+	return func(s *Supervisor) { s.startGate = gate }
+}
+
 // Supervisor manages the lifecycle of PTY-backed provider sessions.
 type Supervisor struct {
 	registry        *Registry
@@ -104,7 +111,7 @@ type Supervisor struct {
 
 	mu                 sync.RWMutex
 	sessions           map[string]*managedSession
-	starting           map[string]string
+	starting           map[string]SessionInfo
 	done               chan struct{}
 	closeOnce          sync.Once
 	telemetryCloseOnce sync.Once
@@ -114,6 +121,7 @@ type Supervisor struct {
 
 	store     SessionStore
 	repoSetup RepoSetupRunner
+	startGate func() error
 	histMu    sync.RWMutex
 	history   map[string]SessionInfo
 	telemetry TelemetryObserver
@@ -203,7 +211,7 @@ func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTim
 		idleTimeout:     idleTimeout,
 		cleanupInterval: 30 * time.Second,
 		sessions:        make(map[string]*managedSession),
-		starting:        make(map[string]string),
+		starting:        make(map[string]SessionInfo),
 		done:            make(chan struct{}),
 		history:         make(map[string]SessionInfo),
 		reuseLocks:      make(map[string]*reuseLock),
@@ -294,9 +302,10 @@ func launchFingerprint(cfg SessionConfig) string {
 		}
 	}
 	data, _ := json.Marshal(struct {
-		Options map[string]string
-		Env     []string
-	}{options, cfg.Env})
+		Options     map[string]string
+		Env         []string
+		SkipSecrets bool
+	}{options, cfg.Env, cfg.SkipSecrets})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
@@ -618,6 +627,12 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		return nil, ErrSupervisorShuttingDown
 	}
+	if s.startGate != nil {
+		if err := s.startGate(); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
 	if _, exists := s.sessions[cfg.SessionID]; exists {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%w: %q", ErrSessionAlreadyExists, cfg.SessionID)
@@ -639,12 +654,12 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 			}
 		}
 	}
-	for id, project := range s.starting {
+	for id, pending := range s.starting {
 		if _, exists := s.sessions[id]; exists {
 			continue
 		}
 		globalCount++
-		if project == cfg.ProjectID {
+		if pending.ProjectID == cfg.ProjectID {
 			projectCount++
 		}
 	}
@@ -652,13 +667,22 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		return nil, err
 	}
-	s.starting[cfg.SessionID] = cfg.ProjectID
+	s.starting[cfg.SessionID] = SessionInfo{
+		SessionID: cfg.SessionID,
+		ProjectID: cfg.ProjectID,
+		Provider:  cfg.Options["provider"],
+		RepoPath:  cfg.RepoPath,
+		State:     SessionStateStarting,
+		CreatedAt: time.Now(),
+	}
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.starting, cfg.SessionID); s.mu.Unlock() }()
 
 	var secretWrapper []string
 	var err error
-	if cfg.SetupSnapshot != nil {
+	if cfg.SkipSecrets {
+		secretWrapper = nil
+	} else if cfg.SetupSnapshot != nil {
 		secretWrapper = cfg.SetupSnapshot.SecretWrapper()
 	} else if source, ok := s.repoSetup.(RepoProjectSetup); ok {
 		secretWrapper, err = source.SecretWrapperProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
@@ -671,7 +695,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if len(secretWrapper) > 0 {
 		secretWrapper, err = ResolveSecretWrapper(secretWrapper, os.Environ(), cfg.RepoPath)
 		if err != nil {
-			return nil, fmt.Errorf("%w: secret wrapper lookup: %v; agent not started", ErrRepoSetupFailed, err)
+			return nil, fmt.Errorf("%w: %s: env-secrets is unavailable on the execution host PATH; install it with `npm install -g env-secrets` (https://github.com/markcallen/env-secrets), then retry; agent not started: %v", ErrRepoSetupFailed, SecretLoadFailureMarker, err)
 		}
 	}
 
@@ -693,7 +717,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 
 	if len(secretWrapper) > 0 {
 		if err := verifySecretWrapper(ctx, secretWrapper, cfg.RepoPath, SecretProcessEnv(cfg.Env, os.Environ(), cfg.RepoPath)); err != nil {
-			return nil, fmt.Errorf("%w: secret preflight failed: %v; agent not started", ErrRepoSetupFailed, err)
+			return nil, fmt.Errorf("%w: %s: env-secrets could not retrieve the configured AWS secret; check its name, region, profile, and execution-host AWS permissions. Fix the configuration or accept a one-launch retry without configured secrets; agent not started (%v)", ErrRepoSetupFailed, SecretLoadFailureMarker, err)
 		}
 		cfg.SecretWrapped = true
 		cfg.SecretWrapper = secretWrapper
@@ -969,15 +993,29 @@ func (s *Supervisor) BridgeURL(cfg SessionConfig) (string, error) {
 	return "", nil
 }
 
+// canonicalSessionDirectory returns the absolute path with symlinks resolved.
+// When the path does not exist yet, the deepest existing ancestor is resolved
+// and the missing components are appended, so a path under a symlinked root
+// (e.g. /tmp -> /private/tmp on macOS) still compares equal to the resolved
+// root.
 func canonicalSessionDirectory(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = filepath.Clean(path)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved)
+	var missing []string
+	for dir := abs; ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		if filepath.Dir(dir) == dir {
+			return filepath.Clean(abs)
+		}
+		missing = append(missing, filepath.Base(dir))
 	}
-	return filepath.Clean(abs)
 }
 
 func verifySecretWrapper(parent context.Context, wrapper []string, dir string, env []string) error {
@@ -1756,10 +1794,25 @@ func (s *Supervisor) Get(sessionID string) (*SessionInfo, error) {
 	return nil, fmt.Errorf("%w: %q", ErrSessionNotFound, sessionID)
 }
 
+// List returns live and historical sessions. It excludes launches still in
+// repository setup: List feeds Bridge control snapshots and telemetry, and a
+// launch that fails during setup emits no terminal notification, so publishing
+// it there would leave a session that never existed reported as starting.
 func (s *Supervisor) List(projectID string) []SessionInfo {
+	return s.list(projectID, false)
+}
+
+// ListWithPending is List plus launches still in repository setup, reported
+// as STARTING. Local session listings use it so a maintenance check such as
+// `bridgectl update` sees a launch that has been accepted but not yet spawned.
+func (s *Supervisor) ListWithPending(projectID string) []SessionInfo {
+	return s.list(projectID, true)
+}
+
+func (s *Supervisor) list(projectID string, includePending bool) []SessionInfo {
 	// Snapshot live session IDs and their info under the live lock.
 	s.mu.RLock()
-	liveIDs := make(map[string]struct{}, len(s.sessions))
+	liveIDs := make(map[string]struct{}, len(s.sessions)+len(s.starting))
 	out := make([]SessionInfo, 0, len(s.sessions))
 	for id, ms := range s.sessions {
 		liveIDs[id] = struct{}{}
@@ -1768,6 +1821,20 @@ func (s *Supervisor) List(projectID string) []SessionInfo {
 			continue
 		}
 		out = append(out, info)
+	}
+	if includePending {
+		for id, pending := range s.starting {
+			if _, exists := liveIDs[id]; exists {
+				continue
+			}
+			// A pending launch supersedes a historical record with the
+			// same ID, so the history pass below must skip it.
+			liveIDs[id] = struct{}{}
+			if projectID != "" && pending.ProjectID != projectID {
+				continue
+			}
+			out = append(out, pending)
+		}
 	}
 	s.mu.RUnlock()
 

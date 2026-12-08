@@ -90,10 +90,19 @@ func (c *Client) Health(ctx context.Context) (*bridgev1.HealthResponse, error) {
 }
 
 func (c *Client) ListProviders(ctx context.Context) (*bridgev1.ListProvidersResponse, error) {
+	return c.listProviders(ctx, &bridgev1.ListProvidersRequest{})
+}
+
+// ListProviderNames returns registered provider names without health or version probes.
+func (c *Client) ListProviderNames(ctx context.Context) (*bridgev1.ListProvidersResponse, error) {
+	return c.listProviders(ctx, &bridgev1.ListProvidersRequest{NamesOnly: true})
+}
+
+func (c *Client) listProviders(ctx context.Context, req *bridgev1.ListProvidersRequest) (*bridgev1.ListProvidersResponse, error) {
 	var resp *bridgev1.ListProvidersResponse
 	err := c.invoke(ctx, func(callCtx context.Context) error {
 		var callErr error
-		resp, callErr = c.rpc.ListProviders(callCtx, &bridgev1.ListProvidersRequest{})
+		resp, callErr = c.rpc.ListProviders(callCtx, req)
 		return callErr
 	})
 	return resp, err

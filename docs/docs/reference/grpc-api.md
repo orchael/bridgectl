@@ -43,6 +43,10 @@ returns `NOT_FOUND` for an unknown session.
 
 `StopSession` stops a running session. `force` skips graceful shutdown.
 
+`ListProviders` returns registered provider names. By default, it also checks
+provider health and version. Set `names_only` in `ListProvidersRequest` to skip
+those probes; the response then contains names without health or version data.
+
 ## Attach Events
 
 `AttachSession` streams `AttachSessionEvent` values:

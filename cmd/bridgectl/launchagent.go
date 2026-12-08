@@ -170,7 +170,7 @@ func newLaunchAgentSpec(exePath, home, currentPath string) (launchAgentSpec, err
 	return launchAgentSpec{
 		Label:      launchAgentLabel,
 		Program:    resolved,
-		Args:       []string{"server", "start"},
+		Args:       []string{"server", "start", "--direct"},
 		Path:       prependToPath(currentPath, filepath.Dir(resolved)),
 		Home:       home,
 		StdoutPath: filepath.Join(logDir, "bridgectl.log"),
@@ -183,6 +183,7 @@ func newLaunchAgentSpec(exePath, home, currentPath string) (launchAgentSpec, err
 // are indirected the same way internal/config/node.go indirects exec.LookPath.
 var (
 	currentGOOS            = runtime.GOOS
+	lookPathEnvSecretsFn   = exec.LookPath
 	bootstrapLaunchAgentFn = bootstrapLaunchAgent
 	bootoutLaunchAgentFn   = bootoutLaunchAgent
 )
@@ -212,6 +213,9 @@ Logs are written to ~/Library/Logs/bridgectl/.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if currentGOOS != "darwin" {
 				return errLaunchAgentUnsupported()
+			}
+			if _, err := lookPathEnvSecretsFn("env-secrets"); err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: env-secrets is missing from the server PATH. Install it with `npm install -g env-secrets` (https://github.com/markcallen/env-secrets) before launching projects configured with secrets.")
 			}
 
 			exePath, err := os.Executable()
@@ -285,6 +289,13 @@ func newServerUninstallAgentCmd() *cobra.Command {
 
 			plistPath := launchAgentPlistPath(home)
 			if _, err := os.Stat(plistPath); os.IsNotExist(err) {
+				// The job can stay loaded after its plist is deleted; unload it
+				// so install-agent can bootstrap a fresh one. A failed bootout
+				// here means nothing was loaded.
+				if bootoutLaunchAgentFn() == nil {
+					fmt.Fprintf(cmd.OutOrStdout(), "Unloaded launch agent %s; its plist %s was already removed\n", launchAgentLabel, plistPath)
+					return nil
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "No launch agent installed at %s\n", plistPath)
 				return nil
 			}

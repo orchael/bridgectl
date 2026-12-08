@@ -45,7 +45,7 @@ security:
 Or via CLI flags:
 
 ```bash
-bridgectl server start \
+bridgectl server start --direct \
   --listen 0.0.0.0:9445 \
   --mode mtls \
   --ca-bundle /etc/bridgectl/ca-bundle.pem \

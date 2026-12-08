@@ -17,34 +17,99 @@ See [agent launch configuration](configuration.md#agent-launch-configuration)
 for user defaults, directory settings, optional repository overrides, Bridge
 login, prelaunch scripts, and secret injection.
 
+## List providers
+
+```bash
+bridgectl provider list
+bridgectl provider list --remote my-host.example
+```
+
+This prints provider names, one per line in alphabetical order. With a running
+local server, it asks for registered names without waiting for health or version
+checks. When the local server is stopped, it reads the discovered server config
+and detects installed provider CLIs from the current `PATH`; it also includes
+generated permission presets and `echo`. The offline list reflects this shell's
+environment, which can differ from the server's environment. `--remote` still
+requires a reachable server and the usual client credentials.
+
 ## Updates
 
-Update an apt or Homebrew installation with its package manager:
+Update an apt or Homebrew installation, restart the server on the new
+version, and check the result:
 
 ```bash
 bridgectl update
 bridgectl update --version 1.5.0
+bridgectl update --force           # update even with active sessions (ends them)
 ```
 
-The command verifies that the running binary belongs to the `bridgectl` apt
-package or Homebrew cask before changing anything. Apt refreshes package lists
-and installs the latest available package, or the exact requested version if
-it exists in a configured repository; an explicit version may downgrade the
-package. After refreshing apt metadata, it compares the installed version with
-the selected repository version and skips installation when they match or the
-installed version is newer.
-Homebrew refreshes its tap, compares the installed cask with the tap version,
-and skips installation when the selected version is already installed. For an exact
-Homebrew version, bridgectl creates a temporary cask
-from that release's archive and checksum, then installs it through Homebrew.
-Manual and source builds are not self-updated. Finish active sessions before
-updating: the package manager may unload an installed service. Restart the
-service afterward. On macOS, an existing launch agent plist is updated to the
-new Caskroom binary path while keeping its environment; the command prints
-the `launchctl` commands to reload it after sessions finish.
+`update` runs in four steps:
 
-To run Bridge login and doctor after updating, add an `update` section to the
-same repository `.bridgectl.yaml` file used for pre-agent `setup` scripts:
+1. **Session check.** It lists the local server's sessions across all projects.
+   If any are starting, running, attached, or stopping, it prints them and
+   exits without changing anything, because restarting the server ends them.
+   `--force` continues anyway. A server process that is alive but does not
+   answer, or whose sessions cannot be listed, also stops the update unless
+   `--force` is given. A responding server older than 1.9.5, or a dev build
+   that reports no version, also stops the update unless `--force` is given:
+   such a server does not refuse new sessions during the update or list
+   sessions still in setup, so one could start between the check and the
+   restart. When no sessions are active, restart it the way it was started:
+   `bridgectl server stop` and `bridgectl server start` for a service-managed
+   server, or `bridgectl server stop --direct` and its original start command,
+   flags, and environment for one no service manages. Then rerun `update`. `update` also records which service owns the
+   server process at this point.
+2. **Package upgrade.** The command verifies that the running binary belongs to
+   the `bridgectl` apt package or Homebrew cask before changing anything. Apt
+   refreshes package lists and installs the latest available package, or the
+   exact requested version if it exists in a configured repository; an explicit
+   version may downgrade the package. It skips installation when the installed
+   version matches the selected repository version or is newer. Homebrew
+   refreshes its tap, compares the installed cask with the tap version, and
+   skips installation when the selected version is already installed. For an
+   exact Homebrew version, bridgectl creates a temporary cask from that
+   release's archive and checksum, then installs it through Homebrew. A
+   Homebrew downgrade below 1.9.4 is refused while the installed launch agent
+   starts the server with `--direct`, which older releases do not accept;
+   remove the agent first with `bridgectl server uninstall-agent`. On macOS,
+   an existing launch agent plist is updated to the new Caskroom binary path
+   while keeping its environment. Manual and source builds are not
+   self-updated.
+3. **Server restart.** The version check, restart, login, and doctor all use
+   the package-owned binary (`/usr/bin/bridgectl` for apt, the Caskroom binary
+   for Homebrew), not whichever `bridgectl` is first on `PATH`. When the server
+   reports a different version from that binary, or the package manager
+   stopped it, `update` restarts it through the service that owns the server
+   process, then waits up to 60 seconds for it to report the new version:
+   - Linux: the systemd user unit, under your own user manager, whose cgroup
+     contains the server process,
+     `bridge.service` (package) or `bridgectl.service` (ai-desktop), with
+     `systemctl --user daemon-reload` and `systemctl --user restart`.
+   - macOS: the `bridgectl server install-agent` launch agent, when its job
+     runs the server process, with `launchctl bootout` and `launchctl
+     bootstrap`. The Homebrew cask's uninstall step boots the agent out during
+     an upgrade; `update` bootstraps it again.
+
+   Before restarting it lists sessions again; if any started while the package
+   manager ran, it stops (unless `--force`) and leaves the old server running,
+   so rerun `bridgectl update` once they finish. The service recorded in step
+   1 is reused only to bring back a server the package manager stopped; a
+   running server, including one that replaced the original during the
+   install, must be owned by a verified service at restart time. A server no
+   service owns, such as one started by hand or auto-started by a session, is
+   not restarted,
+   because its original flags cannot be reconstructed; `update` exits with an
+   error that says how to restart it. A server that already runs the installed
+   version is left alone, so rerunning `update` after an earlier package-only
+   upgrade just restarts the stale server (when that server is 1.9.5 or
+   newer; see step 1). For a server no service owns, the error suggests
+   `bridgectl server stop --direct`.
+4. **Doctor.** `doctor` runs on the package-owned binary and shows the
+   installed and server versions. Skip it with `--doctor=false`.
+
+To also run Bridge login after updating, or to change the doctor default, add
+an `update` section to the same repository `.bridgectl.yaml` file used for
+pre-agent `setup` scripts:
 
 ```yaml
 version: 1
@@ -56,12 +121,12 @@ update:
   bridge: https://bridge.orchael.com
 ```
 
-Both checks default to `false`, and the Bridge origin defaults to
-`https://bridge.orchael.com`. Use `--config <path>` for another repository setup file,
-or override individual settings with `--login`, `--doctor`, and `--bridge`.
-Login uses the existing enrollment unless you explicitly re-enroll with
-`bridgectl login --force`. Doctor checks the installed CLI and current local
-enrollment. A failing login or doctor check makes `update` exit with an error.
+`login` defaults to `false`, `doctor` defaults to `true`, and the Bridge origin
+defaults to `https://bridge.orchael.com`. Use `--config <path>` for another
+repository setup file, or override individual settings with `--login`,
+`--doctor`, and `--bridge`. Login runs after the restart and uses the existing
+enrollment unless you explicitly re-enroll with `bridgectl login --force`. A
+failing restart, login, or doctor check makes `update` exit with an error.
 
 Update the npm agent CLIs in the user provider runtime:
 
@@ -94,14 +159,14 @@ outside this npm update command. Re-running the packaged
 `install-provider-runtime` script restores the versions pinned in that
 package's manifest.
 
-## Run
+## Start a session
 
-The quickest way to start working. Auto-starts a local server if needed, creates a session, and attaches your terminal:
+Auto-starts a local server if needed, creates a new session, and attaches your terminal:
 
 ```bash
-bridgectl run [directory]
-bridgectl run --provider codex ~/repos/my-project
-bridgectl run --timeout 1h .
+bridgectl session start [directory]
+bridgectl session start --provider codex ~/repos/my-project
+bridgectl session start --timeout 1h .
 ```
 
 | Flag | Short | Default | Description |
@@ -112,6 +177,14 @@ bridgectl run --timeout 1h .
 
 The directory argument defaults to `.` if omitted. Press **Ctrl-]** to detach without stopping the session.
 
+Bare local `bridgectl [directory]` checks for live sessions in that directory first.
+When it finds any, it shows their status and prompts you to select one, start
+a new session, or cancel. Selecting a controlled session offers observe or
+take over. Without a terminal, use `session start` to create a new session or
+`session attach <id>` to attach to an existing one. Bare launches with
+`--remote` create a new session; use `session attach --remote <host> <id>`
+to choose a remote session.
+
 ## Server Commands
 
 ```bash
@@ -119,9 +192,29 @@ bridgectl server init
 bridgectl server start
 bridgectl server status
 bridgectl server stop
+bridgectl server start --direct --config ./bridge.yaml
+bridgectl server stop --direct
 bridgectl server issue-client --name <client-name>
 bridgectl server renew-cert
 ```
+
+`server start` and `server stop` use the configured systemd user unit on Linux
+(`bridge.service` or `bridgectl.service`) or the installed launch agent on macOS.
+They never fall back to the direct process commands: if the unit or agent is not
+installed, or `systemctl`/`launchctl` fails, the command exits with an error that
+names the failure, how to fix it (for example
+`bridgectl server install-agent --start` on macOS, or
+`systemctl --user enable --now bridge.service` on Linux), and the `--direct`
+commands to use instead. Use `--direct`
+to run the foreground server or signal its PID, including when testing with a
+separate state directory. When `BRIDGECTL_STATE_DIR` is set, `server start` and
+`server stop` require `--direct` so they cannot control the installed service.
+Server configuration flags apply only with `--direct`
+when a managed service is installed; configure the service itself for managed
+starts. The packaged systemd unit and installed launch agent invoke
+`server start --direct` to avoid delegating back to their managers.
+When both Linux
+user units are installed, only the active one is selected automatically.
 
 Common server flags:
 

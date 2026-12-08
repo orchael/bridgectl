@@ -630,11 +630,12 @@ func TestCheckAndRenewUsesConfiguredPKIMaterial(t *testing.T) {
 	t.Cleanup(func() { renewCertMTLSFn = oldMTLS })
 
 	srv := &Server{
-		logger:     testLogger(),
-		stateDir:   dir,
-		pkiMat:     &PKIMaterial{ServerCertPath: serverCertPath, ServerKeyPath: serverKeyPath},
-		serverSANs: []string{"bridge-host"},
-		stepCA:     &StepCAConfig{URL: "https://ca.example.internal"},
+		logger:           testLogger(),
+		stateDir:         dir,
+		pkiMat:           &PKIMaterial{ServerCertPath: serverCertPath, ServerKeyPath: serverKeyPath},
+		manageServerCert: true,
+		serverSANs:       []string{"bridge-host"},
+		stepCA:           &StepCAConfig{URL: "https://ca.example.internal"},
 	}
 
 	srv.checkAndRenew()
