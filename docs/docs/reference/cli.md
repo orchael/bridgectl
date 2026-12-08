@@ -39,15 +39,18 @@ Both are parsed strictly, so unknown or misspelled keys are reported. It also
 rejects multiple YAML documents in one file, and validates `shell`,
 `timeout` (a positive duration), `setup`, `env` keys,
 directory keys, project paths, `secrets.aws.names`, and the repository file's
-`version: 1`. A project without `path` is a valid alias for use with an
+`version: 1` and its `update` section (see
+[Updates](#updates)). A project without `path` is a valid alias for use with an
 explicit directory.
 
 `--full` also checks the environment the server launches agents in:
 
 - every `directories` key and project `path` exists;
 - each `timeout` fits the server's `repo_setup.max_timeout` (15m by default),
-  read from `--server-config`, else the service's own `--config`, else the
-  usual server config discovery;
+  read from `--server-config`, else the service's own `--config` (relative to
+  the service's working directory), else the usual server config discovery
+  evaluated with the service's environment. A selected server config that
+  cannot be loaded is reported as a failure;
 - each distinct AWS secret source, from either file, can be retrieved by the
   server. The check uses the installed service's environment: on macOS, the
   `EnvironmentVariables` in the launch agent plist; on Linux, the actual
@@ -58,7 +61,8 @@ explicit directory.
   rules (absolute PATH entries only, nothing inside the repository) and runs
   the same `env-secrets aws ... --no-shell` wrapper a launch uses, from the
   directory the launch would run in. A source shared by several directories is
-  trust-checked in each. Values are never printed. With no
+  checked in each, because the server filters PATH per repository. Values are
+  never printed. With no
   installed service, the shell's environment is used and the output says that
   server credentials were not verified.
 

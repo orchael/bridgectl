@@ -17,7 +17,6 @@ import (
 
 	"github.com/orchael/bridgectl/internal/bridge"
 	"github.com/orchael/bridgectl/internal/config"
-	"github.com/orchael/bridgectl/internal/localserver"
 	"github.com/orchael/bridgectl/internal/provider"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -70,7 +69,10 @@ retrieved with the server's environment. Secret values are never printed.`,
 type serverEnvironment struct {
 	Env []string
 	// Args is the server's command line after the program, when known.
-	Args   []string
+	Args []string
+	// Dir is the server's working directory, against which a relative
+	// --config resolves, when known.
+	Dir    string
 	Source string
 	Found  bool
 }
@@ -79,10 +81,11 @@ type serverEnvironment struct {
 // without launchd, systemd, env-secrets, or AWS.
 type verifyEnv struct {
 	serverEnv func() serverEnvironment
-	// maxSetupTimeout returns repo_setup.max_timeout from configPath, or from
-	// the usual server config discovery when configPath is empty, and where
-	// the value came from.
-	maxSetupTimeout func(configPath string) (time.Duration, string)
+	// maxSetupTimeout returns the server's repo_setup.max_timeout and where it
+	// came from: configPath when set, else the service's --config, else the
+	// usual discovery evaluated with the service's environment. A selected
+	// file that cannot be loaded is an error, not the default.
+	maxSetupTimeout func(server serverEnvironment, configPath string) (time.Duration, string, error)
 	// resolveWrapper selects a trusted executable for wrapper[0] the way the
 	// daemon does for a session in workDir.
 	resolveWrapper func(wrapper, env []string, workDir string) ([]string, error)
@@ -287,7 +290,11 @@ func verifyRepoFile(r *verifyReport, plan *verifyPlan, abs string) {
 		return
 	}
 	_, _ = fmt.Fprintf(r.out, "repository configuration %s\n", path)
-	var cfg launchConfig
+	// The repository file also carries the `bridgectl update` settings.
+	var cfg struct {
+		launchConfig `yaml:",inline"`
+		Update       *updateConfig `yaml:"update"`
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decodeSingleYAMLDocument(decoder, &cfg); err != nil {
@@ -298,6 +305,11 @@ func verifyRepoFile(r *verifyReport, plan *verifyPlan, abs string) {
 	before := r.problems
 	if cfg.Version != 1 {
 		r.fail("version must be 1 (got %d)", cfg.Version)
+	}
+	if cfg.Update != nil && cfg.Update.Bridge != "" {
+		if _, err := bridgeURL(cfg.Update.Bridge); err != nil {
+			r.fail("update.bridge: %v", err)
+		}
 	}
 	validateLaunchSettings(r, ".bridgectl.yaml", cfg.launchSettings)
 	plan.addSettings(".bridgectl.yaml", plan.dir, cfg.launchSettings)
@@ -374,13 +386,18 @@ func verifyEnvironment(r *verifyReport, plan *verifyPlan, env *verifyEnv, server
 		r.note("server environment unavailable (%s); using this shell's environment. Server credentials are not verified", server.Source)
 	}
 	if len(plan.timeouts) > 0 {
-		if serverConfig == "" {
-			serverConfig = serverConfigArg(server.Args)
-		}
-		limit, source := env.maxSetupTimeout(serverConfig)
-		for _, t := range plan.timeouts {
-			if t.value > limit {
-				r.fail("%s: timeout %s exceeds the server's repo_setup.max_timeout %s (%s)", t.label, t.value, limit, source)
+		limit, source, err := env.maxSetupTimeout(server, serverConfig)
+		if err != nil {
+			r.fail("server config: %v; setup timeouts not checked", err)
+		} else {
+			before := r.problems
+			for _, t := range plan.timeouts {
+				if t.value > limit {
+					r.fail("%s: timeout %s exceeds the server's repo_setup.max_timeout %s (%s)", t.label, t.value, limit, source)
+				}
+			}
+			if r.problems == before {
+				r.ok("setup timeouts fit repo_setup.max_timeout %s (%s)", limit, source)
 			}
 		}
 	}
@@ -393,8 +410,9 @@ func verifyEnvironment(r *verifyReport, plan *verifyPlan, env *verifyEnv, server
 	}
 }
 
-// verifySecretSource trust-checks the wrapper for every directory that uses
-// the source, then fetches once per distinct resolved wrapper.
+// verifySecretSource trust-checks and fetches the source once per distinct
+// (resolved wrapper, working directory): SecretProcessEnv filters PATH per
+// repository, so the same wrapper can work in one directory and not another.
 func verifySecretSource(r *verifyReport, src *verifySource, server serverEnvironment, env *verifyEnv) {
 	desc := describeSecretSource(src.aws)
 	args := append([]string{"env-secrets"}, secretWrapperArgs(src.aws)...)
@@ -404,17 +422,18 @@ func verifySecretSource(r *verifyReport, src *verifySource, server serverEnviron
 		labels  []string
 	}
 	var probes []*probe
-	byBinary := map[string]*probe{}
+	byContext := map[string]*probe{}
 	for _, use := range src.uses {
 		wrapper, err := env.resolveWrapper(args, server.Env, use.workDir)
 		if err != nil {
 			r.fail("secrets %s (used by %s): %v; install env-secrets outside the repository (`npm install -g env-secrets`), then reinstall the server service so it picks up the PATH", desc, use.label, err)
 			continue
 		}
-		p := byBinary[wrapper[0]]
+		key := wrapper[0] + "\x00" + use.workDir
+		p := byContext[key]
 		if p == nil {
 			p = &probe{wrapper: wrapper, workDir: use.workDir}
-			byBinary[wrapper[0]] = p
+			byContext[key] = p
 			probes = append(probes, p)
 		}
 		p.labels = append(p.labels, use.label)
@@ -506,21 +525,76 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// serverMaxSetupTimeout reads repo_setup.max_timeout from the server config
-// the local server would load, falling back to the built-in default.
-func serverMaxSetupTimeout(path string) (time.Duration, string) {
+// serverMaxSetupTimeout resolves the server config the service would load
+// and returns its repo_setup.max_timeout.
+func serverMaxSetupTimeout(server serverEnvironment, path string) (time.Duration, string, error) {
 	const fallback = 15 * time.Minute
 	if path == "" {
-		path = defaultServerConfigPath(localserver.StateDir())
+		if arg := serverConfigArg(server.Args); arg != "" {
+			path = arg
+			if !filepath.IsAbs(path) && server.Dir != "" {
+				path = filepath.Join(server.Dir, path)
+			}
+		}
 	}
 	if path == "" {
-		return fallback, "built-in default"
+		for _, candidate := range serverConfigCandidatesFor(server.Env, runtime.GOOS) {
+			if _, err := os.Stat(candidate); err == nil {
+				path = candidate
+				break
+			}
+		}
+	}
+	if path == "" {
+		return fallback, "built-in default; no server config found", nil
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
-		return fallback, "built-in default; " + path + " did not load"
+		return 0, path, fmt.Errorf("%s: %w", path, err)
 	}
-	return config.ParseDuration(cfg.RepoSetup.MaxTimeout, fallback), path
+	return config.ParseDuration(cfg.RepoSetup.MaxTimeout, fallback), path, nil
+}
+
+// serverConfigCandidatesFor mirrors defaultServerConfigCandidates and
+// localserver.StateDir, evaluated with the service's environment rather than
+// the caller's.
+func serverConfigCandidatesFor(env []string, goos string) []string {
+	get := func(key string) string {
+		value := ""
+		for _, entry := range env {
+			if v, ok := strings.CutPrefix(entry, key+"="); ok {
+				value = v
+			}
+		}
+		return value
+	}
+	home := get("HOME")
+	stateDir := get("BRIDGECTL_STATE_DIR")
+	if stateDir == "" && home != "" {
+		stateDir = filepath.Join(home, ".config", "bridgectl")
+	}
+	var candidates []string
+	add := func(path string) {
+		if path != "" && !stringSliceContains(candidates, path) {
+			candidates = append(candidates, path)
+		}
+	}
+	if stateDir != "" {
+		add(filepath.Join(stateDir, "bridge.yaml"))
+	}
+	xdg := get("XDG_CONFIG_HOME")
+	if xdg != "" {
+		add(filepath.Join(xdg, "bridgectl", "config.yaml"))
+	}
+	// os.UserConfigDir: ~/Library/Application Support on macOS, otherwise
+	// $XDG_CONFIG_HOME or ~/.config.
+	switch {
+	case goos == "darwin" && home != "":
+		add(filepath.Join(home, "Library", "Application Support", "bridgectl", "config.yaml"))
+	case goos != "darwin" && xdg == "" && home != "":
+		add(filepath.Join(home, ".config", "bridgectl", "config.yaml"))
+	}
+	return candidates
 }
 
 // installedServerEnvironment returns the environment the installed server
@@ -538,13 +612,13 @@ func installedServerEnvironment() serverEnvironment {
 		if err != nil {
 			return serverEnvironment{Env: os.Environ(), Source: "no launch agent at " + plist}
 		}
-		env, args := launchAgentEnvFromPlist(data)
+		env, args, dir := launchAgentEnvFromPlist(data)
 		if len(env) == 0 {
 			return serverEnvironment{Env: os.Environ(), Source: plist + " has no EnvironmentVariables"}
 		}
-		return serverEnvironment{Env: env, Args: args, Source: plist, Found: true}
+		return serverEnvironment{Env: env, Args: args, Dir: dir, Source: plist, Found: true}
 	case "linux":
-		return systemdServiceEnvironment(systemctlOutput, os.ReadFile)
+		return systemdServiceEnvironment(systemctlOutput, os.ReadFile, os.Readlink)
 	}
 	return serverEnvironment{Env: os.Environ(), Source: "no supported service manager"}
 }
@@ -560,7 +634,7 @@ func systemctlOutput(args ...string) ([]byte, error) {
 // environment, which already reflects Environment=, EnvironmentFile= and
 // UnsetEnvironment=. A stopped or ambiguous service is reported as
 // unavailable rather than reconstructed.
-func systemdServiceEnvironment(run func(args ...string) ([]byte, error), readFile func(string) ([]byte, error)) serverEnvironment {
+func systemdServiceEnvironment(run func(args ...string) ([]byte, error), readFile func(string) ([]byte, error), readLink func(string) (string, error)) serverEnvironment {
 	fallback := func(reason string) serverEnvironment {
 		return serverEnvironment{Env: os.Environ(), Source: reason}
 	}
@@ -614,13 +688,14 @@ func systemdServiceEnvironment(run func(args ...string) ([]byte, error), readFil
 			args = parts[1:]
 		}
 	}
-	return serverEnvironment{Env: env, Args: args, Source: fmt.Sprintf("running systemd user unit %s (pid %s)", selected.name, selected.pid), Found: true}
+	dir, _ := readLink("/proc/" + selected.pid + "/cwd")
+	return serverEnvironment{Env: env, Args: args, Dir: dir, Source: fmt.Sprintf("running systemd user unit %s (pid %s)", selected.name, selected.pid), Found: true}
 }
 
 // launchAgentEnvFromPlist extracts the EnvironmentVariables dict as
-// KEY=VALUE entries and the ProgramArguments after the program from a plist
-// rendered by renderLaunchAgentPlist.
-func launchAgentEnvFromPlist(data []byte) (env, args []string) {
+// KEY=VALUE entries, the ProgramArguments after the program, and the
+// WorkingDirectory from a plist rendered by renderLaunchAgentPlist.
+func launchAgentEnvFromPlist(data []byte) (env, args []string, dir string) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	inEnv, inArgs, lastKey, envKey := false, false, "", ""
 	var program []string
@@ -639,7 +714,7 @@ func launchAgentEnvFromPlist(data []byte) (env, args []string) {
 			case "key", "string":
 				var text string
 				if dec.DecodeElement(&text, &t) != nil {
-					return env, nil
+					return env, nil, dir
 				}
 				switch {
 				case t.Name.Local == "key":
@@ -649,6 +724,8 @@ func launchAgentEnvFromPlist(data []byte) (env, args []string) {
 					}
 				case inArgs:
 					program = append(program, text)
+				case !inEnv && lastKey == "WorkingDirectory":
+					dir, lastKey = text, ""
 				case inEnv && envKey != "":
 					env = append(env, envKey+"="+text)
 					envKey = ""
@@ -666,7 +743,7 @@ func launchAgentEnvFromPlist(data []byte) (env, args []string) {
 	if len(program) > 1 {
 		args = program[1:]
 	}
-	return env, args
+	return env, args, dir
 }
 
 // fetchSecretSource runs the resolved wrapper around this binary's --version,
