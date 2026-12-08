@@ -183,6 +183,7 @@ func newLaunchAgentSpec(exePath, home, currentPath string) (launchAgentSpec, err
 // are indirected the same way internal/config/node.go indirects exec.LookPath.
 var (
 	currentGOOS            = runtime.GOOS
+	lookPathEnvSecretsFn   = exec.LookPath
 	bootstrapLaunchAgentFn = bootstrapLaunchAgent
 	bootoutLaunchAgentFn   = bootoutLaunchAgent
 )
@@ -212,6 +213,9 @@ Logs are written to ~/Library/Logs/bridgectl/.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if currentGOOS != "darwin" {
 				return errLaunchAgentUnsupported()
+			}
+			if _, err := lookPathEnvSecretsFn("env-secrets"); err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: env-secrets is missing from the server PATH. Install it with `npm install -g env-secrets` (https://github.com/markcallen/env-secrets) before launching projects configured with secrets.")
 			}
 
 			exePath, err := os.Executable()

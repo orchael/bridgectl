@@ -163,6 +163,7 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		Fallbacks:    s.providerFallbacks[req.Provider],
 		InitialCols:  req.InitialCols,
 		InitialRows:  req.InitialRows,
+		SkipSecrets:  req.SkipSecrets,
 	}
 	if err := s.supervisor.SnapshotSetup(&sessionCfg); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "launch configuration on execution host: %v; agent not started", err)

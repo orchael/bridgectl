@@ -1,3 +1,32 @@
+# Agent secret loading defaults and recovery (2026-12-08)
+
+Mode: User-authorized security-sensitive change. Governing requirement:
+`PRD.md` — Local agent launch.
+
+- [x] Add default AWS secret source and test directory-specific override.
+- [x] Fail closed when `env-secrets` is missing or secret retrieval fails; allow
+  interactive users to confirm a one-launch retry without configured sources.
+- [x] Check `env-secrets` in installer/setup checks and show install guidance.
+- [x] Update generated protobuf, configuration and installation docs.
+- [x] Update this user's `projects.yaml` with `marka/local`, `us-east-1`,
+  profile `marka`, and a same-source override for this checkout.
+- [x] Run focused tests and full `make test`: 1,999 passed, 6 skipped.
+
+Constraints: never expose secret values in logs, argv, or persisted session
+metadata. The bypass is per launch and noninteractive launches remain fail
+closed. The project directory override starts with the same bundle as the
+default and can be changed independently.
+
+Tradeoff: a confirmed retry can start an agent that later exits because it
+requires one of the omitted variables. Rollback: revert the feature code,
+generated API, tests, docs and PRD; remove only the added secret mappings from
+the user's config.
+
+The first full test run had an unrelated supervisor shutdown persistence test
+failure. The isolated race test and a second full race-enabled run passed.
+
+---
+
 # Remote Step CA E2E failure reporting (2026-09-11)
 
 Mode: Autonomous localized test-harness bug fix. Governing requirement: PRD

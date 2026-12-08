@@ -300,9 +300,10 @@ func launchFingerprint(cfg SessionConfig) string {
 		}
 	}
 	data, _ := json.Marshal(struct {
-		Options map[string]string
-		Env     []string
-	}{options, cfg.Env})
+		Options     map[string]string
+		Env         []string
+		SkipSecrets bool
+	}{options, cfg.Env, cfg.SkipSecrets})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
@@ -663,7 +664,9 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 
 	var secretWrapper []string
 	var err error
-	if cfg.SetupSnapshot != nil {
+	if cfg.SkipSecrets {
+		secretWrapper = nil
+	} else if cfg.SetupSnapshot != nil {
 		secretWrapper = cfg.SetupSnapshot.SecretWrapper()
 	} else if source, ok := s.repoSetup.(RepoProjectSetup); ok {
 		secretWrapper, err = source.SecretWrapperProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
@@ -676,7 +679,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if len(secretWrapper) > 0 {
 		secretWrapper, err = ResolveSecretWrapper(secretWrapper, os.Environ(), cfg.RepoPath)
 		if err != nil {
-			return nil, fmt.Errorf("%w: secret wrapper lookup: %v; agent not started", ErrRepoSetupFailed, err)
+			return nil, fmt.Errorf("%w: %s: env-secrets is unavailable on the execution host PATH; install it with `npm install -g env-secrets` (https://github.com/markcallen/env-secrets), then retry; agent not started: %v", ErrRepoSetupFailed, SecretLoadFailureMarker, err)
 		}
 	}
 
@@ -698,7 +701,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 
 	if len(secretWrapper) > 0 {
 		if err := verifySecretWrapper(ctx, secretWrapper, cfg.RepoPath, SecretProcessEnv(cfg.Env, os.Environ(), cfg.RepoPath)); err != nil {
-			return nil, fmt.Errorf("%w: secret preflight failed: %v; agent not started", ErrRepoSetupFailed, err)
+			return nil, fmt.Errorf("%w: %s: env-secrets could not retrieve the configured AWS secret; check its name, region, profile, and execution-host AWS permissions. Fix the configuration or accept a one-launch retry without configured secrets; agent not started (%v)", ErrRepoSetupFailed, SecretLoadFailureMarker, err)
 		}
 		cfg.SecretWrapped = true
 		cfg.SecretWrapper = secretWrapper

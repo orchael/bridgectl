@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// SecretLoadFailureMarker is included in StartSession failures that are safe
+// for the CLI to offer a one-launch retry without configured secret sources.
+const SecretLoadFailureMarker = "configured secrets could not be loaded"
+
 // ResolveSecretWrapper finds the wrapper on the execution host's PATH before
 // repository setup. Credential-bearing wrappers may not run from the repo.
 func ResolveSecretWrapper(wrapper, env []string, workDir string) ([]string, error) {
@@ -247,6 +251,7 @@ type SessionConfig struct {
 	CheckBridgeReady  func() error      // transient execution-host readiness check
 	SecretWrapped     bool
 	SecretWrapper     []string // transient execution-host arguments; never secret values
+	SkipSecrets       bool     // one-launch user-approved bypass for configured secret sources
 	// Fallbacks is an ordered list of provider IDs to try if the primary
 	// provider (Options["provider"]) is unavailable. At most 2 entries are
 	// meaningful; extras are silently ignored.

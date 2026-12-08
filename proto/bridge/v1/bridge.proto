@@ -110,6 +110,9 @@ message StartSessionRequest {
   string project_alias = 10;
   // Bridge origin required by the client launch configuration, if set.
   string expected_bridge_url = 11;
+  // Omit configured env-secrets sources for this launch after explicit user
+  // confirmation. This never changes persisted launch configuration.
+  bool skip_secrets = 12;
 }
 
 message StartSessionResponse {
