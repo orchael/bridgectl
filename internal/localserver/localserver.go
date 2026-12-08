@@ -155,6 +155,7 @@ type Server struct {
 
 	// Certificate renewal (secure mode only).
 	renewCancel              context.CancelFunc               // cancels the renewal goroutine
+	renewDone                chan struct{}                    // closed when renewal stops touching PKI files
 	serverSANs               []string                         // SANs for cert re-issuance
 	stepCA                   *StepCAConfig                    // nil for auto-PKI mode (legacy)
 	certProvider             certprovider.CertificateProvider // v1.1 provider (may be nil during transition)
@@ -996,7 +997,11 @@ func Start(cfg Config) (*Server, error) {
 		s.certRenewalCheckInterval = cfg.CertRenewalCheckInterval
 		renewCtx, renewCancel := context.WithCancel(context.Background())
 		s.renewCancel = renewCancel
-		go s.certRenewalLoop(renewCtx)
+		s.renewDone = make(chan struct{})
+		go func() {
+			defer close(s.renewDone)
+			s.certRenewalLoop(renewCtx)
+		}()
 	}
 
 	// Install the reload listener before advertising gRPC health: login may
@@ -1274,6 +1279,7 @@ func (s *Server) Stop() {
 	// Cancel the background cert renewal goroutine if running.
 	if s.renewCancel != nil {
 		s.renewCancel()
+		<-s.renewDone
 	}
 
 	// Stop accepting new RPCs, then gracefully drain provider sessions so
