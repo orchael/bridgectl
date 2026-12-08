@@ -195,8 +195,10 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 		result.Code = "wrong_installation"
 		return result
 	}
+	deadlineCtx, cancel := context.WithDeadline(ctx, p.ExpiresAt)
+	defer cancel()
 	c.leaseMu.Lock()
-	if ctx.Err() != nil || time.Now().After(p.ExpiresAt) {
+	if deadlineCtx.Err() != nil {
 		c.leaseMu.Unlock()
 		return CommandResult{ID: p.ID, Status: "unknown", Code: "seal_unconfirmed"}
 	}
@@ -204,7 +206,11 @@ func (c *Client) executeLeaseSeal(ctx context.Context, p LeaseSealRequest) Comma
 	matched := false
 	if code == "" && c.canLeaseSeal() {
 		var err error
-		matched, err = c.cfg.ScopedSessionMatchesFunc(ctx, p)
+		matched, err = c.cfg.ScopedSessionMatchesFunc(deadlineCtx, p)
+		if deadlineCtx.Err() != nil {
+			c.leaseMu.Unlock()
+			return CommandResult{ID: p.ID, Status: "unknown", Code: "seal_unconfirmed"}
+		}
 		if err == nil && matched {
 			code = c.sealSessionInput(org, inst, p.SessionID, p.Lease)
 		} else {

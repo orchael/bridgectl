@@ -10,6 +10,29 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestLeaseSealMatcherCannotSealAfterExpiry(t *testing.T) {
+	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	stopCalls := 0
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(),
+		ScopedStartFunc: func(context.Context, StartRequest) error { return nil },
+		ScopedSessionMatchesFunc: func(ctx context.Context, _ LeaseSealRequest) (bool, error) {
+			<-ctx.Done()
+			return true, nil // A late affirmative result must not seal input.
+		},
+		ScopedStopFunc: func(context.Context, LeaseSealRequest) error { stopCalls++; return nil },
+	})
+	c.organizationID, c.installationID = org, inst
+	p := LeaseSealRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: sid,
+		Lease: LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}, ExpiresAt: time.Now().Add(100 * time.Millisecond)}
+	if got := c.executeLeaseSeal(context.Background(), p); got.Status != "unknown" || got.Code != "seal_unconfirmed" {
+		t.Fatalf("expired matcher: %+v", got)
+	}
+	sealed, err := c.sessionInputSealed(org, inst, sid)
+	if err != nil || sealed || stopCalls != 0 {
+		t.Fatalf("late matcher sealed or stopped: sealed=%v stops=%d err=%v", sealed, stopCalls, err)
+	}
+}
+
 func TestLeaseSealRejectsDelayedStartAfterRestart(t *testing.T) {
 	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	binding := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}

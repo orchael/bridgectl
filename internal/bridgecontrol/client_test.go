@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 )
 
 func testLogger() *slog.Logger {
@@ -450,6 +451,81 @@ func TestHeartbeat_SentWithinInterval(t *testing.T) {
 	case <-heartbeatSeen:
 	case <-time.After(testTimeout):
 		t.Fatal("no heartbeat received within timeout")
+	}
+}
+
+func TestStopIsReadWhileUnrelatedCommandBlocks(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	entered, release := make(chan struct{}), make(chan struct{})
+	stopResult := make(chan CommandResult, 1)
+	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
+		if _, err := serverReadEnvelope(conn); err != nil {
+			t.Errorf("hello: %v", err)
+			return
+		}
+		ack := helloAckPayload{OrganizationID: org, InstallationID: inst, ProtocolVersion: ProtocolVersion, HeartbeatIntervalSeconds: 30}
+		if err := serverWriteEnvelope(conn, msgHelloAck, "ack", ack); err != nil {
+			t.Errorf("hello ack: %v", err)
+			return
+		}
+		if _, err := serverReadEnvelope(conn); err != nil {
+			t.Errorf("snapshot: %v", err)
+			return
+		}
+		command := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), Action: "instruct", Text: "slow", ExpiresAt: time.Now().Add(20 * time.Second)}
+		if err := serverWriteEnvelope(conn, "command", "command", command); err != nil {
+			t.Errorf("send command: %v", err)
+			return
+		}
+		select {
+		case <-entered:
+		case <-time.After(testTimeout):
+			t.Error("instruction did not start")
+			return
+		}
+		stop := StopRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(2 * time.Second)}
+		if err := serverWriteEnvelope(conn, "stop_session", "stop", stop); err != nil {
+			t.Errorf("send stop: %v", err)
+			return
+		}
+		env, err := serverReadEnvelope(conn)
+		if err != nil {
+			t.Errorf("stop result: %v", err)
+			return
+		}
+		if env.Type != "stop_session_result" {
+			t.Errorf("first response = %s, want stop_session_result", env.Type)
+			return
+		}
+		var result CommandResult
+		if err := json.Unmarshal(env.Payload, &result); err != nil {
+			t.Errorf("decode stop result: %v", err)
+			return
+		}
+		stopResult <- result
+	})
+	defer fs.Close()
+	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return nil })
+	c.cfg.CommandPath = t.TempDir()
+	c.cfg.InstructionFunc = func(context.Context, string, string, string) error { close(entered); <-release; return nil }
+	c.cfg.StopFunc = func(context.Context, StopRequest) error { return nil }
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.connectAndServe(ctx) }()
+	defer func() {
+		close(release)
+		cancel()
+		c.stopStartWorkers()
+		<-done
+		c.workerWG.Wait()
+	}()
+	select {
+	case result := <-stopResult:
+		if result.Status != "accepted" {
+			t.Fatalf("stop while instruction blocked: %+v", result)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("stop was blocked by unrelated instruction")
 	}
 }
 

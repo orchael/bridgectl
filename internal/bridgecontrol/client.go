@@ -126,6 +126,7 @@ type Client struct {
 	workerCtx      context.Context
 	workerCancel   context.CancelFunc
 	workerSlots    chan struct{}
+	commandSlots   chan struct{}
 	stopSlots      chan struct{}
 	sealSlots      chan struct{}
 	// identityMu guards organizationID/installationID independently of
@@ -200,6 +201,7 @@ func New(cfg Config) *Client {
 		workerCtx:        workerCtx,
 		workerCancel:     workerCancel,
 		workerSlots:      make(chan struct{}, 16),
+		commandSlots:     make(chan struct{}, 4),
 		stopSlots:        make(chan struct{}, 8),
 		sealSlots:        make(chan struct{}, 8),
 		cfg:              cfg,
@@ -500,6 +502,27 @@ func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInter
 func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout time.Duration, errCh chan<- error) {
 	terminals := &terminalManager{supervisor: c.cfg.TerminalSupervisor, ttl: 15 * time.Second}
 	defer terminals.close()
+	commandCtx, commandCancel := context.WithCancel(ctx)
+	defer commandCancel()
+	// One bounded queue per connection preserves command order while keeping
+	// the reader free to admit a stop during a slow instruction or approval.
+	commandQueue := make(chan Command, 16)
+	commandWorker := c.launchWorker(c.commandSlots, func(workerCtx context.Context) {
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-commandCtx.Done():
+				return
+			case command := <-commandQueue:
+				if commandCtx.Err() != nil {
+					return
+				}
+				result := c.executeCommand(commandCtx, command)
+				_ = c.writeEnvelope(commandCtx, conn, "command_result", result)
+			}
+		}
+	})
 	for {
 		rctx, cancel := context.WithTimeout(ctx, idleTimeout)
 		_, data, err := conn.Read(rctx)
@@ -604,9 +627,14 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			if json.Unmarshal(env.Payload, &command) != nil {
 				continue
 			}
-			result := c.executeCommand(ctx, command)
-			if err := c.writeEnvelope(ctx, conn, "command_result", result); err != nil {
-				return
+			if !commandWorker {
+				_ = c.writeEnvelope(ctx, conn, "command_result", CommandResult{ID: command.ID, Status: "rejected", Code: "server_or_provider_unavailable"})
+				continue
+			}
+			select {
+			case commandQueue <- command:
+			default:
+				_ = c.writeEnvelope(ctx, conn, "command_result", CommandResult{ID: command.ID, Status: "rejected", Code: "resource_limit"})
 			}
 		case msgError:
 			var p errorPayload

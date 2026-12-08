@@ -58,10 +58,13 @@ delete its records while Bridge might retry a command ID.
 Stop claims use a separate durable `stop-claims` ledger under the control
 command directory. It is capped at 10,000 records so stop traffic cannot
 consume the ordinary command quota without bound. When the stop ledger is full,
-bridgectl stops advertising the capability and rejects new commands with
-`ledger_full`; existing command IDs remain replayable. Operators must retain
-the claims while retries are possible and provision enough storage before
-reenabling the capability.
+new commands receive `ledger_full`; existing command IDs remain replayable.
+The capability is evaluated during `hello`, so a connected Bridge may still
+see the earlier advertisement until the next handshake, when bridgectl no
+longer advertises it. To recover capacity, first establish with Bridge that
+specific old command IDs can no longer be retried, then archive and remove
+only those claims under an operator-controlled maintenance procedure and
+reconnect. Adding disk space alone does not change the 10,000-record limit.
 
 The reply is `stop_session_result` with `command_id`, `status`, and optional
 `code`. `accepted` means the local stop request was accepted, **not** that the
