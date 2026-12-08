@@ -1035,3 +1035,45 @@ func TestVerifyResolvesSecretsFromServersUserFileAndRepoConfigPath(t *testing.T)
 		t.Fatalf("output = %s", out.String())
 	}
 }
+
+func TestVerifyRejectsRelativeServiceXDGConfigHome(t *testing.T) {
+	writeUserLaunchConfig(t, "defaults:\n  secrets: {aws: {names: [s]}}\n")
+	env := fakeVerifyEnv(t)
+	env.serverEnv = func() serverEnvironment {
+		return serverEnvironment{Env: []string{"PATH=/fake/bin", "XDG_CONFIG_HOME=relative"}, Source: "test", Found: true, Live: true}
+	}
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err == nil || !strings.Contains(out.String(), "not absolute") {
+		t.Fatalf("relative service XDG_CONFIG_HOME must fail: %v\n%s", err, out.String())
+	}
+}
+
+func TestVerifyStopsProbingWhenInterrupted(t *testing.T) {
+	home := writeUserLaunchConfig(t, "")
+	a := filepath.Join(home, "a")
+	if err := os.MkdirAll(a, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "p.yaml")
+	if err := os.WriteFile(path, []byte("defaults:\n  secrets: {aws: {names: [s]}}\ndirectories:\n  "+a+": {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	env := fakeVerifyEnv(t)
+	probes := 0
+	env.fetchSecrets = func(probeCtx context.Context, _, _ []string, _ string, _ map[string]string) error {
+		probes++
+		cancel() // the user presses Ctrl-C during the first probe
+		if probeCtx.Err() == nil {
+			t.Error("probe context not derived from the command context")
+		}
+		return errors.New("timed out")
+	}
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Ctx: ctx, UserFile: path, Dir: t.TempDir(), Full: true}, env); err == nil {
+		t.Fatalf("interrupted verify must fail:\n%s", out.String())
+	}
+	if probes != 1 || !strings.Contains(out.String(), "interrupted") {
+		t.Fatalf("probes = %d:\n%s", probes, out.String())
+	}
+}

@@ -79,8 +79,9 @@ explicit directory.
   nothing inside the repository), and runs the same
   `env-secrets aws ... --no-shell` wrapper a launch uses, from that directory.
   Output from `setup` and the login shell it runs in is not reproduced, and
-  verify says so for locations that use them. A probe that times out has its
-  whole process group killed. Values are never printed. With no installed
+  verify says so for locations that use them. A probe gets the daemon's 30s
+  preflight deadline; one that times out, or is interrupted with Ctrl-C, has
+  its whole process group killed. Values are never printed. With no installed
   service, the shell's environment is used and the output says that server
   credentials were not verified.
 

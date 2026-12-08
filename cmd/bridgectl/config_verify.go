@@ -9,10 +9,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/orchael/bridgectl/internal/bridge"
@@ -55,7 +57,11 @@ retrieved with the server's environment. Secret values are never printed.`,
 			if len(args) == 1 {
 				dir = args[0]
 			}
-			return runConfigVerify(cmd.OutOrStdout(), verifyOptions{UserFile: file, Dir: dir, Full: full, ServerConfig: serverConfig}, defaultVerifyEnv())
+			// Probes run in their own process group, which a terminal's Ctrl-C
+			// does not reach; cancel them (killing the group) on interrupt.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runConfigVerify(cmd.OutOrStdout(), verifyOptions{Ctx: ctx, UserFile: file, Dir: dir, Full: full, ServerConfig: serverConfig}, defaultVerifyEnv())
 		},
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "configuration file (default: projects.yaml in the bridgectl config directory)")
@@ -140,6 +146,8 @@ func (r *verifyReport) fail(format string, args ...any) {
 }
 
 type verifyOptions struct {
+	// Ctx cancels running probes; nil means context.Background().
+	Ctx context.Context
 	// UserFile overrides the projects.yaml location; a missing file is then
 	// an error rather than the optional default.
 	UserFile string
@@ -219,7 +227,11 @@ func runConfigVerify(out io.Writer, opts verifyOptions, env *verifyEnv) error {
 	verifyRepoFile(r, plan, abs)
 	if opts.Full {
 		_, _ = fmt.Fprintln(out, "environment")
-		verifyEnvironment(r, plan, env, opts.ServerConfig)
+		ctx := opts.Ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		verifyEnvironment(ctx, r, plan, env, opts.ServerConfig)
 	}
 	return verifyResult(r)
 }
@@ -397,7 +409,7 @@ func validLaunchEnvKey(key string) bool {
 	return true
 }
 
-func verifyEnvironment(r *verifyReport, plan *verifyPlan, env *verifyEnv, serverConfig string) {
+func verifyEnvironment(ctx context.Context, r *verifyReport, plan *verifyPlan, env *verifyEnv, serverConfig string) {
 	for _, p := range plan.paths {
 		checkDirectory(r, p.label, p.path)
 	}
@@ -436,7 +448,12 @@ func verifyEnvironment(r *verifyReport, plan *verifyPlan, env *verifyEnv, server
 		policy.RepoConfigPath = ".bridgectl.yaml"
 	}
 	plan.repoConfigPath = policy.RepoConfigPath
-	plan.daemonUserPath = daemonUserConfigPath(server.Env)
+	daemonPath, err := daemonUserConfigPath(server.Env)
+	if err != nil && !plan.userPathExplicit {
+		r.fail("server user configuration: %v; secrets not checked", err)
+		return
+	}
+	plan.daemonUserPath = daemonPath
 	if plan.daemonUserPath != plan.userPath {
 		if plan.userPathExplicit {
 			r.note("secrets are resolved from %s as if the server loaded it; the server reads %s", plan.userPath, plan.daemonUserPath)
@@ -445,7 +462,7 @@ func verifyEnvironment(r *verifyReport, plan *verifyPlan, env *verifyEnv, server
 			r.note("the server reads its user configuration from %s, not %s; secrets are resolved from the server's file", plan.daemonUserPath, plan.userPath)
 		}
 	}
-	verifySecrets(r, plan, server, env)
+	verifySecrets(ctx, r, plan, server, env)
 }
 
 // verifySecrets resolves, for the requested directory and every configured
@@ -453,13 +470,17 @@ func verifyEnvironment(r *verifyReport, plan *verifyPlan, env *verifyEnv, server
 // matched by path or remote, directory entry, repository file) with the
 // daemon's own resolver, then trust-checks and fetches the effective source
 // in that directory: wrapper trust and PATH filtering depend on it.
-func verifySecrets(r *verifyReport, plan *verifyPlan, server serverEnvironment, env *verifyEnv) {
+func verifySecrets(ctx context.Context, r *verifyReport, plan *verifyPlan, server serverEnvironment, env *verifyEnv) {
 	if plan.user == nil {
 		r.note("secrets not checked: the user configuration did not load")
 		return
 	}
 	probed := 0
 	for _, dir := range append([]string{plan.dir}, plan.launchDirs...) {
+		if ctx.Err() != nil {
+			r.fail("interrupted; remaining secret checks skipped")
+			return
+		}
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			continue // reported by the directory checks
 		}
@@ -477,14 +498,14 @@ func verifySecrets(r *verifyReport, plan *verifyPlan, server serverEnvironment, 
 			continue
 		}
 		probed++
-		verifyLaunchSecrets(r, dir, eff, server, env)
+		verifyLaunchSecrets(ctx, r, dir, eff, server, env)
 	}
 	if probed == 0 {
 		r.note("no secret sources configured")
 	}
 }
 
-func verifyLaunchSecrets(r *verifyReport, dir string, eff reposetup.Effective, server serverEnvironment, env *verifyEnv) {
+func verifyLaunchSecrets(parent context.Context, r *verifyReport, dir string, eff reposetup.Effective, server serverEnvironment, env *verifyEnv) {
 	desc, profile := describeSecretWrapper(eff.SecretWrapper)
 	wrapper, err := env.resolveWrapper(eff.SecretWrapper, server.Env, dir)
 	if err != nil {
@@ -494,7 +515,8 @@ func verifyLaunchSecrets(r *verifyReport, dir string, eff reposetup.Effective, s
 	if len(eff.Setup) > 0 || len(eff.Env) > 0 {
 		r.note("launches in %s run setup in a login shell first; its output can change the environment env-secrets sees and is not verified (configured env is applied)", dir)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	// The daemon's secret preflight allows 30s; slower retrieval fails a launch.
+	ctx, cancel := context.WithTimeout(parent, secretProbeTimeout)
 	err = env.fetchSecrets(ctx, wrapper, server.Env, dir, eff.Env)
 	cancel()
 	if err != nil {
@@ -507,6 +529,9 @@ func verifyLaunchSecrets(r *verifyReport, dir string, eff reposetup.Effective, s
 	}
 	r.ok("secrets %s retrieved with %s for launches in %s", desc, wrapper[0], dir)
 }
+
+// secretProbeTimeout matches the daemon's secret preflight deadline.
+const secretProbeTimeout = 30 * time.Second
 
 // describeSecretWrapper names the secrets, region and profile of an
 // env-secrets aws wrapper.
@@ -616,16 +641,19 @@ func serverSetupFromConfig(server serverEnvironment, path string) (serverSetupPo
 
 // daemonUserConfigPath is reposetup's projects.yaml location evaluated with
 // the service's environment.
-func daemonUserConfigPath(env []string) string {
+func daemonUserConfigPath(env []string) (string, error) {
 	get := envLookup(env)
-	if xdg := get("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
-		return filepath.Join(xdg, "bridgectl", "projects.yaml")
+	if xdg := get("XDG_CONFIG_HOME"); xdg != "" {
+		if !filepath.IsAbs(xdg) {
+			return "", fmt.Errorf("the service's XDG_CONFIG_HOME %q is not absolute, so the server cannot load projects.yaml", xdg)
+		}
+		return filepath.Join(xdg, "bridgectl", "projects.yaml"), nil
 	}
 	home := get("HOME")
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	return filepath.Join(home, ".config", "bridgectl", "projects.yaml")
+	return filepath.Join(home, ".config", "bridgectl", "projects.yaml"), nil
 }
 
 // envLookup reads a variable from an environment list, last entry winning.
