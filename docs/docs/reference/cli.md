@@ -213,8 +213,9 @@ Server configuration flags apply only with `--direct`
 when a managed service is installed; configure the service itself for managed
 starts. The packaged systemd unit and installed launch agent invoke
 `server start --direct` to avoid delegating back to their managers.
-When both Linux
-user units are installed, only the active one is selected automatically.
+When both Linux user units are installed, only the active one is selected
+automatically. A masked unit is skipped when the other unit is loaded; desktopctl
+hosts intentionally mask `bridge.service` and use `bridgectl.service`.
 
 Common server flags:
 
