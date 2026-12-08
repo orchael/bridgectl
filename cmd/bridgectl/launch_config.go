@@ -275,7 +275,7 @@ func parseUserLaunchConfig(path string, data []byte) (*userLaunchConfig, error) 
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	// An empty file (or one holding only comments) is an empty configuration.
-	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeSingleYAMLDocument(decoder, &cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	for name, project := range cfg.Projects {
@@ -284,6 +284,26 @@ func parseUserLaunchConfig(path string, data []byte) (*userLaunchConfig, error) 
 		}
 	}
 	return &cfg, nil
+}
+
+// decodeSingleYAMLDocument decodes the first document into out and rejects any
+// further document, which would otherwise be silently ignored. An empty
+// stream decodes as the zero value.
+func decodeSingleYAMLDocument(decoder *yaml.Decoder, out any) error {
+	if err := decoder.Decode(out); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return err
+		}
+		return errors.New("multiple YAML documents are not supported")
+	}
+	return nil
 }
 
 func (s *launchSettings) apply(override launchSettings) {

@@ -24,6 +24,7 @@ bridgectl config verify                 # projects.yaml + .bridgectl.yaml for $P
 bridgectl config verify ~/work/crew     # check what a launch in that directory uses
 bridgectl config verify --full          # also check the server environment
 bridgectl config verify --file ./p.yaml # check another user configuration file
+bridgectl config verify --full --server-config /etc/bridge.yaml
 ```
 
 `config verify` checks two files:
@@ -35,7 +36,8 @@ bridgectl config verify --file ./p.yaml # check another user configuration file
   is fine.
 
 Both are parsed strictly, so unknown or misspelled keys are reported. It also
-validates `shell`, `timeout` (a positive duration), `setup`, `env` keys,
+rejects multiple YAML documents in one file, and validates `shell`,
+`timeout` (a positive duration), `setup`, `env` keys,
 directory keys, project paths, `secrets.aws.names`, and the repository file's
 `version: 1`. A project without `path` is a valid alias for use with an
 explicit directory.
@@ -43,15 +45,20 @@ explicit directory.
 `--full` also checks the environment the server launches agents in:
 
 - every `directories` key and project `path` exists;
-- each `timeout` fits the server's `repo_setup.max_timeout` (15m by default);
+- each `timeout` fits the server's `repo_setup.max_timeout` (15m by default),
+  read from `--server-config`, else the service's own `--config`, else the
+  usual server config discovery;
 - each distinct AWS secret source, from either file, can be retrieved by the
   server. The check uses the installed service's environment: on macOS, the
-  `EnvironmentVariables` in the launch agent plist; on Linux, the systemd user
-  manager's environment plus `Environment=` from `bridge.service` or
-  `bridgectl.service`. It selects `env-secrets` with the daemon's own trust
+  `EnvironmentVariables` in the launch agent plist; on Linux, the actual
+  environment of the running `bridge.service` or `bridgectl.service` (chosen
+  the same way `bridgectl server start` chooses), so `EnvironmentFile=` and
+  `UnsetEnvironment=` apply. A stopped or ambiguous service is reported as
+  unavailable. It selects `env-secrets` with the daemon's own trust
   rules (absolute PATH entries only, nothing inside the repository) and runs
   the same `env-secrets aws ... --no-shell` wrapper a launch uses, from the
-  directory the launch would run in. Values are never printed. With no
+  directory the launch would run in. A source shared by several directories is
+  trust-checked in each. Values are never printed. With no
   installed service, the shell's environment is used and the output says that
   server credentials were not verified.
 

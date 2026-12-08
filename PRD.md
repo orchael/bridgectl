@@ -37,6 +37,8 @@ Acceptance criteria:
 - A `projects.yaml` with `secrets.aws` blocks in `defaults`, `directories`, or
   `projects` loads for launch (regression: strict parsing rejected them).
 - An empty `projects.yaml` loads as an empty configuration.
+- A file with more than one YAML document is rejected rather than having its
+  later documents silently ignored.
 - Unknown keys in either file, including inside `secrets`, are reported as
   errors.
 - A missing default `projects.yaml` or absent `.bridgectl.yaml` is not an

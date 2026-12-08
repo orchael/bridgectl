@@ -84,7 +84,7 @@ func fakeVerifyEnv(t *testing.T) *verifyEnv {
 		serverEnv: func() serverEnvironment {
 			return serverEnvironment{Env: []string{"PATH=/fake/bin", "HOME=/fake/home"}, Source: "test", Found: true}
 		},
-		maxSetupTimeout: func() (time.Duration, string) { return 15 * time.Minute, "test" },
+		maxSetupTimeout: func(string) (time.Duration, string) { return 15 * time.Minute, "test" },
 		resolveWrapper: func(wrapper, env []string, workDir string) ([]string, error) {
 			return append([]string{"/fake/bin/" + wrapper[0]}, wrapper[1:]...), nil
 		},
@@ -273,12 +273,15 @@ func TestLaunchAgentEnvFromPlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Join(launchAgentEnvFromPlist(data), "\n")
-	if got != "PATH=/opt/bin:/a&b:/usr/bin\nHOME=/Users/me" {
+	env, args := launchAgentEnvFromPlist(data)
+	if got := strings.Join(env, "\n"); got != "PATH=/opt/bin:/a&b:/usr/bin\nHOME=/Users/me" {
 		t.Fatalf("env = %q", got)
 	}
-	if got := launchAgentEnvFromPlist([]byte("<plist/>")); len(got) != 0 {
-		t.Fatalf("env from empty plist = %q", got)
+	if got := strings.Join(args, " "); got != "server start --direct" {
+		t.Fatalf("args = %q", got)
+	}
+	if env, _ := launchAgentEnvFromPlist([]byte("<plist/>")); len(env) != 0 {
+		t.Fatalf("env from empty plist = %q", env)
 	}
 }
 
@@ -401,12 +404,12 @@ func TestVerifyTimeoutUsesServerMaximum(t *testing.T) {
 		t.Fatalf("basic verify: %v\n%s", err, out.String())
 	}
 	env := fakeVerifyEnv(t)
-	env.maxSetupTimeout = func() (time.Duration, string) { return 30 * time.Minute, "bridge.yaml" }
+	env.maxSetupTimeout = func(string) (time.Duration, string) { return 30 * time.Minute, "bridge.yaml" }
 	out.Reset()
 	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err != nil {
 		t.Fatalf("20m within a 30m server limit: %v\n%s", err, out.String())
 	}
-	env.maxSetupTimeout = func() (time.Duration, string) { return 10 * time.Minute, "bridge.yaml" }
+	env.maxSetupTimeout = func(string) (time.Duration, string) { return 10 * time.Minute, "bridge.yaml" }
 	out.Reset()
 	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err == nil {
 		t.Fatalf("20m must exceed a 10m server limit:\n%s", out.String())
@@ -459,28 +462,147 @@ func TestVerifyRefusesRepositoryEnvSecrets(t *testing.T) {
 	}
 }
 
-func TestSystemdServiceEnvironment(t *testing.T) {
-	run := func(args ...string) ([]byte, error) {
-		switch strings.Join(args, " ") {
-		case "--user show bridge.service -p LoadState -p Environment":
-			return []byte("LoadState=not-found\nEnvironment=\n"), nil
-		case "--user show bridgectl.service -p LoadState -p Environment":
-			return []byte("LoadState=loaded\nEnvironment=HOME=/home/me PATH=/svc/bin \"NOTE=a b\"\n"), nil
-		case "--user show-environment":
-			return []byte("PATH=/usr/bin\nAWS_PROFILE=work\n"), nil
+func systemdFake(units map[string]string) func(args ...string) ([]byte, error) {
+	return func(args ...string) ([]byte, error) {
+		if len(args) > 2 && args[1] == "show" {
+			if out, ok := units[args[2]]; ok {
+				return []byte(out), nil
+			}
+			return []byte("LoadState=not-found\n"), nil
 		}
 		return nil, errors.New("unexpected " + strings.Join(args, " "))
 	}
-	env, unit, ok := systemdServiceEnvironment(run)
-	if !ok || unit != "bridgectl.service" {
-		t.Fatalf("unit = %q, %v", unit, ok)
+}
+
+func TestSystemdServiceEnvironmentReadsRunningProcess(t *testing.T) {
+	procs := map[string]string{
+		"/proc/42/environ": "PATH=/svc/bin\x00AWS_PROFILE=work\x00HOME=/home/me\x00",
+		"/proc/42/cmdline": "/usr/bin/bridgectl\x00server\x00start\x00--config\x00/etc/bridge.yaml\x00",
 	}
-	if got := strings.Join(env, ","); got != "PATH=/svc/bin,AWS_PROFILE=work,HOME=/home/me,NOTE=a b" {
-		t.Fatalf("env = %q", got)
+	read := func(path string) ([]byte, error) {
+		if v, ok := procs[path]; ok {
+			return []byte(v), nil
+		}
+		return nil, os.ErrNotExist
 	}
-	none := func(...string) ([]byte, error) { return []byte("LoadState=not-found\n"), nil }
-	if _, _, ok := systemdServiceEnvironment(none); ok {
-		t.Fatal("no loaded unit must report not found")
+	// bridge.service is loaded but inactive; the running bridgectl.service wins.
+	got := systemdServiceEnvironment(systemdFake(map[string]string{
+		"bridge.service":    "LoadState=loaded\nActiveState=inactive\nMainPID=0\n",
+		"bridgectl.service": "LoadState=loaded\nActiveState=active\nMainPID=42\n",
+	}), read)
+	if !got.Found || !strings.Contains(got.Source, "bridgectl.service") {
+		t.Fatalf("selected %+v", got)
+	}
+	if strings.Join(got.Env, ",") != "PATH=/svc/bin,AWS_PROFILE=work,HOME=/home/me" {
+		t.Fatalf("env = %q", got.Env)
+	}
+	if serverConfigArg(got.Args) != "/etc/bridge.yaml" {
+		t.Fatalf("args = %q", got.Args)
+	}
+}
+
+func TestSystemdServiceEnvironmentUnavailable(t *testing.T) {
+	read := func(string) ([]byte, error) { return nil, os.ErrPermission }
+	for name, units := range map[string]map[string]string{
+		"none":       {},
+		"stopped":    {"bridge.service": "LoadState=loaded\nActiveState=inactive\nMainPID=0\n"},
+		"ambiguous":  {"bridge.service": "LoadState=loaded\nActiveState=active\nMainPID=1\n", "bridgectl.service": "LoadState=loaded\nActiveState=active\nMainPID=2\n"},
+		"unreadable": {"bridge.service": "LoadState=loaded\nActiveState=active\nMainPID=7\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := systemdServiceEnvironment(systemdFake(units), read); got.Found {
+				t.Fatalf("must be unavailable: %+v", got)
+			}
+		})
+	}
+}
+
+func TestServerConfigArg(t *testing.T) {
+	for args, want := range map[string]string{
+		"server start --direct":                  "",
+		"server start --config /a.yaml":          "/a.yaml",
+		"server start --config=/b.yaml --direct": "/b.yaml",
+		"server start --config":                  "",
+	} {
+		if got := serverConfigArg(strings.Fields(args)); got != want {
+			t.Errorf("%q: got %q, want %q", args, got, want)
+		}
+	}
+}
+
+func TestVerifyTimeoutUsesServiceConfigAndOverride(t *testing.T) {
+	writeUserLaunchConfig(t, "defaults:\n  timeout: 1m\n")
+	env := fakeVerifyEnv(t)
+	env.serverEnv = func() serverEnvironment {
+		return serverEnvironment{Env: []string{"PATH=/fake/bin"}, Args: []string{"server", "start", "--config", "/svc.yaml"}, Source: "test", Found: true}
+	}
+	var asked []string
+	env.maxSetupTimeout = func(path string) (time.Duration, string) {
+		asked = append(asked, path)
+		return time.Hour, path
+	}
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true, ServerConfig: "/override.yaml"}, env); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(asked, ",") != "/svc.yaml,/override.yaml" {
+		t.Fatalf("config paths = %v", asked)
+	}
+}
+
+// A source shared by two repositories is trust-checked in each; one
+// repository's local wrapper must not be hidden by the other's success.
+func TestVerifySharedSourceTrustCheckedPerDirectory(t *testing.T) {
+	home := writeUserLaunchConfig(t, "")
+	good, bad := filepath.Join(home, "good"), filepath.Join(home, "bad")
+	for _, d := range []string{good, bad} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := "directories:\n  " + good + ":\n    secrets: {aws: {names: [shared]}}\n  " + bad + ":\n    secrets: {aws: {names: [shared]}}\n"
+	path := filepath.Join(home, "p.yaml")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := fakeVerifyEnv(t)
+	var checked []string
+	env.resolveWrapper = func(wrapper, _ []string, workDir string) ([]string, error) {
+		checked = append(checked, workDir)
+		if workDir == canonicalLaunchPath(bad) {
+			return nil, errors.New("env-secrets is not a trusted executable on the host PATH")
+		}
+		return append([]string{"/fake/bin/env-secrets"}, wrapper[1:]...), nil
+	}
+	fetches := 0
+	env.fetchSecrets = func(context.Context, []string, []string, string) error { fetches++; return nil }
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{UserFile: path, Dir: t.TempDir(), Full: true}, env); err == nil {
+		t.Fatalf("bad directory must fail:\n%s", out.String())
+	}
+	if len(checked) != 2 || fetches != 1 {
+		t.Fatalf("checked %v, fetched %d times", checked, fetches)
+	}
+	if !strings.Contains(out.String(), bad) {
+		t.Fatalf("failing directory not named:\n%s", out.String())
+	}
+}
+
+func TestVerifyRejectsTrailingYAMLDocuments(t *testing.T) {
+	writeUserLaunchConfig(t, "defaults: {}\n---\ndefaults:\n  bogus: 1\n")
+	if _, err := loadUserLaunchConfig(); err == nil {
+		t.Fatal("trailing document must be rejected by the launch loader")
+	}
+	dir := writeRepoConfig(t, "version: 1\n---\nsetpu: []\n")
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Dir: dir}, fakeVerifyEnv(t)); err == nil {
+		t.Fatalf("trailing repository document must fail:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "multiple YAML documents") {
+		t.Fatalf("output = %s", out.String())
 	}
 }
 
@@ -489,7 +611,8 @@ func TestFetchSecretSourceUsesServerPathAndExitStatus(t *testing.T) {
 	marker := filepath.Join(dir, "path.txt")
 	script := filepath.Join(dir, "env-secrets")
 	// Keep this POSIX: dash (Linux /bin/sh) aborts on a bare shift past $#.
-	body := "#!/bin/sh\nprintf '%s' \"$PATH\" > " + marker + "\ncase \" $* \" in *\" --secret bad \"*) exit 3 ;; esac\nexit 0\n"
+	// SSL_CERT_FILE stands in for non-AWS settings a credential helper needs.
+	body := "#!/bin/sh\nprintf '%s' \"$PATH\" > " + marker + "\n[ -n \"$SSL_CERT_FILE\" ] || exit 4\ncase \" $* \" in *\" --secret bad \"*) exit 3 ;; esac\nexit 0\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +620,7 @@ func TestFetchSecretSourceUsesServerPathAndExitStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serverEnv := []string{"PATH=" + serverBin + ":/missing/bin:/bin", "HOME=" + dir}
+	serverEnv := []string{"PATH=" + serverBin + ":/missing/bin:/bin", "HOME=" + dir, "SSL_CERT_FILE=/etc/ssl/cert.pem"}
 	work := t.TempDir()
 	ok := []string{script, "aws", "--secret", "good", "--no-shell", "--"}
 	if err := fetchSecretSource(context.Background(), ok, serverEnv, work); err != nil {
