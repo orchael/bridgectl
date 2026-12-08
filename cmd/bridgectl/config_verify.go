@@ -761,6 +761,9 @@ func fetchSecretSource(ctx context.Context, wrapper, serverEnv []string, workDir
 	// for the child, with the wrapper's host PATH, HOME and AWS identity.
 	cmd.Env = bridge.SecretProcessEnv(provider.FilterEnv(serverEnv), serverEnv, workDir)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	// Bound cleanup too: a grandchild holding the output pipes must not keep
+	// Run waiting after the context is cancelled.
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("timed out")

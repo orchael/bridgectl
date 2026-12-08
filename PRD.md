@@ -44,8 +44,9 @@ Acceptance criteria:
 - A missing default `projects.yaml` or absent `.bridgectl.yaml` is not an
   error; a missing `--file` is.
 - `config verify` without `--full` touches no directories, binaries, or AWS.
-- `config verify --full` fetches each distinct secret source once and reports
-  which configuration entries use it.
+- `config verify --full` probes each distinct secret source once per working
+  directory that uses it (the server filters PATH per repository) and reports
+  which configuration entries each probe covers.
 - `config verify --full` never runs an `env-secrets` the daemon would refuse,
   such as one inside the repository.
 
