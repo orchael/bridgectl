@@ -304,6 +304,9 @@ func TestLeaseSealWaitsForInflightInput(t *testing.T) {
 	if r := <-sealed; r.Status != "pending" {
 		t.Fatal(r)
 	}
+	if r := c.executeCommand(context.Background(), cmd); r.Status != "accepted" {
+		t.Fatalf("replay after seal: %+v", r)
+	}
 	cmd.ID = uuid.NewString()
 	if r := c.executeCommand(context.Background(), cmd); r.Code != "lease_sealed" {
 		t.Fatalf("late input: %+v", r)

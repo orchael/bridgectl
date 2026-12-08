@@ -53,6 +53,46 @@ func TestStartUnknownIsNotRetriedAfterRestart(t *testing.T) {
 	}
 }
 
+func TestScopedStartReplayAfterSealPreservesOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"accepted", nil, "accepted"},
+		{"unknown", errors.New("uncertain delivery"), "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			lease := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+			calls := 0
+			cfg := Config{Credential: "test", CommandPath: t.TempDir(),
+				ScopedStartFunc:          func(context.Context, StartRequest) error { calls++; return tc.err },
+				ScopedStopFunc:           func(context.Context, LeaseSealRequest) error { return nil },
+				ScopedSessionMatchesFunc: func(context.Context, LeaseSealRequest) (bool, error) { return true, nil },
+			}
+			c := New(cfg)
+			c.organizationID, c.installationID = org, inst
+			p := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: sid, Directory: "/workspace", ProjectID: "project", Provider: "codex", ExpiresAt: time.Now().Add(20 * time.Second), Lease: &lease}
+			if got := c.executeStart(context.Background(), p); got.Status != tc.want {
+				t.Fatalf("initial start: %+v", got)
+			}
+			if code := c.leaseFence(org, inst, sid, lease, true, true); code != "" {
+				t.Fatalf("seal: %s", code)
+			}
+			c = New(cfg)
+			c.organizationID, c.installationID = org, inst
+			if got := c.executeStart(context.Background(), p); got.Status != tc.want || calls != 1 {
+				t.Fatalf("replay after seal: %+v, calls %d", got, calls)
+			}
+			p.ID = uuid.NewString()
+			if got := c.executeStart(context.Background(), p); got.Code != "lease_sealed" || calls != 1 {
+				t.Fatalf("new start after seal: %+v, calls %d", got, calls)
+			}
+		})
+	}
+}
+
 func TestStartDistinguishesExplicitRejectionsFromAmbiguousOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		code           codes.Code

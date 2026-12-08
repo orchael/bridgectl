@@ -41,27 +41,42 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 	if p.Directory == "" || len(p.Directory) > 4096 || p.Provider == "" || len(p.Provider) > 128 || p.ProjectID == "" || len(p.ProjectID) > 256 {
 		return result
 	}
-	if p.Lease != nil {
-		c.leaseMu.Lock()
-		defer c.leaseMu.Unlock()
-		c.identityMu.Lock()
-		org, inst := c.organizationID, c.installationID
-		c.identityMu.Unlock()
-		if p.OrganizationID != org || p.InstallationID != inst {
-			result.Code = "wrong_installation"
-			return result
-		}
-		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false, false); code != "" {
-			result.Code = code
-			return result
-		}
-	}
 	c.identityMu.Lock()
 	org, inst := c.organizationID, c.installationID
 	c.identityMu.Unlock()
 	if p.OrganizationID != org || p.InstallationID != inst {
 		result.Code = "wrong_installation"
 		return result
+	}
+	raw, _ := json.Marshal(p)
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = mac.Write(raw)
+	fingerprint := hex.EncodeToString(mac.Sum(nil))
+	path := filepath.Join(c.cfg.CommandPath, p.ID+".json")
+	if c.cfg.CommandPath != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			var old commandRecord
+			if json.Unmarshal(b, &old) != nil {
+				result.Code = "ledger_unavailable"
+				return result
+			}
+			if old.Fingerprint != fingerprint {
+				result.Code = "idempotency_conflict"
+				return result
+			}
+			return old.Result
+		} else if !errors.Is(err, os.ErrNotExist) {
+			result.Code = "ledger_unavailable"
+			return result
+		}
+	}
+	if p.Lease != nil {
+		c.leaseMu.Lock()
+		defer c.leaseMu.Unlock()
+		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false, false); code != "" {
+			result.Code = code
+			return result
+		}
 	}
 	startFunc := c.cfg.StartFunc
 	if p.Lease != nil {
@@ -82,11 +97,6 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 			c.startMu.Unlock()
 		}
 	}()
-	raw, _ := json.Marshal(p)
-	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
-	_, _ = mac.Write(raw)
-	fingerprint := hex.EncodeToString(mac.Sum(nil))
-	path := filepath.Join(c.cfg.CommandPath, p.ID+".json")
 	if b, err := os.ReadFile(path); err == nil {
 		var old commandRecord
 		if json.Unmarshal(b, &old) != nil {

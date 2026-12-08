@@ -11,10 +11,9 @@ there is no remote force-kill operation. This contract is proposed in bridgectl
 
 ## Compatibility and rollout
 
-The minimum compatible bridgectl version is **the first released version that
-contains PR #334**. No released version is currently a valid floor for this
-feature; the release number must be recorded here after #334 is approved and
-published. In particular, do not infer support from a version string alone:
+The minimum compatible bridgectl version is **v1.10.0**, the planned minor
+release containing PR #334. Before that release is published, no released
+version supports this operation. Do not infer support from a version string alone:
 Bridge must see `stop_session: true` in the installation's current `hello`
 capabilities on an authenticated connection. A disconnected installation, or
 one without that capability, must return a structured unsupported/offline

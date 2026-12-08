@@ -3,8 +3,10 @@
 package runprovider
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -152,6 +154,93 @@ func TestRelayCancellationAndNoCredentialErrors(t *testing.T) {
 	case <-released:
 	case <-time.After(2 * time.Second):
 		t.Fatal("upstream was not cancelled")
+	}
+}
+
+type signalingBody struct {
+	io.ReadCloser
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (b *signalingBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.entered) })
+	return b.ReadCloser.Read(p)
+}
+
+func TestRelayLifetimeCancellationInterruptsStalledUpload(t *testing.T) {
+	path := relayFixture(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("stalled upload reached upstream")
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	r, err := newRelay(ctx, path, uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	reader, writer := io.Pipe()
+	defer func() { _ = reader.Close(); _ = writer.Close() }()
+	entered := make(chan struct{})
+	req := httptest.NewRequest(http.MethodPost, "http://run/v1/responses", nil)
+	req.Body = &signalingBody{ReadCloser: reader, entered: entered}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		out := httptest.NewRecorder()
+		r.ServeHTTP(out, req)
+		done <- out
+	}()
+	<-entered
+	cancel()
+	select {
+	case out := <-done:
+		if out.Code != http.StatusServiceUnavailable {
+			t.Fatalf("cancelled upload status = %d, want 503", out.Code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not interrupt stalled upload")
+	}
+}
+
+func TestRelayLifetimeCancellationInterruptsHTTPUpload(t *testing.T) {
+	path := relayFixture(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("stalled upload reached upstream")
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	r, err := newRelay(ctx, path, uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	entered := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		req.Body = &signalingBody{ReadCloser: req.Body, entered: entered}
+		r.ServeHTTP(w, req)
+	}))
+	defer server.Close()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprint(conn, "POST /v1/responses HTTP/1.1\r\nHost: run\r\nContent-Length: 100\r\n\r\n{}"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay never started reading upload")
+	}
+	cancel()
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("cancelled HTTP upload: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("cancelled HTTP upload status = %d, want 503", response.StatusCode)
 	}
 }
 func TestRelayRejectsUnsafeSocket(t *testing.T) {

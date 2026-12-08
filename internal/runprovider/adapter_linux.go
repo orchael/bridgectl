@@ -102,15 +102,26 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxRequest))
-	if err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
 	ctx, cancel := context.WithCancel(req.Context())
 	defer cancel()
-	stop := context.AfterFunc(r.lifetime, cancel)
+	stop := context.AfterFunc(r.lifetime, func() {
+		cancel()
+		// A stalled upload may be blocked in Read. A real HTTP server can
+		// interrupt the socket read; closing Body also releases in-memory
+		// readers used by callers and tests.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		_ = req.Body.Close()
+	})
 	defer stop()
+	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxRequest))
+	if err != nil {
+		if ctx.Err() != nil {
+			http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+		}
+		return
+	}
 	out, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relay/v1/responses", bytes.NewReader(body))
 	if err != nil {
 		http.Error(w, "provider unavailable", http.StatusServiceUnavailable)

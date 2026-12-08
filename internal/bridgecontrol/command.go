@@ -70,6 +70,30 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		result.Code = "wrong_installation"
 		return result
 	}
+	if c.cfg.CommandPath == "" {
+		result.Code = "unsupported"
+		return result
+	}
+	body, _ := json.Marshal(cmd)
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = mac.Write(body)
+	fingerprint := hex.EncodeToString(mac.Sum(nil))
+	path := filepath.Join(c.cfg.CommandPath, cmd.ID+".json")
+	if raw, err := os.ReadFile(path); err == nil {
+		var previous commandRecord
+		if json.Unmarshal(raw, &previous) != nil {
+			result.Code = "ledger_unavailable"
+			return result
+		}
+		if previous.Fingerprint != fingerprint {
+			result.Code = "idempotency_conflict"
+			return result
+		}
+		return previous.Result
+	} else if !errors.Is(err, os.ErrNotExist) {
+		result.Code = "ledger_unavailable"
+		return result
+	}
 	// A seal waits for in-flight input, and no later input can cross it.
 	c.leaseMu.Lock()
 	defer c.leaseMu.Unlock()
@@ -111,28 +135,8 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		dispatch = c.cfg.ApprovalFunc
 		value = cmd.Decision
 	}
-	if (dispatch == nil && cmd.Execution == nil) || c.cfg.CommandPath == "" {
+	if dispatch == nil && cmd.Execution == nil {
 		result.Code = "unsupported"
-		return result
-	}
-	body, _ := json.Marshal(cmd)
-	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
-	_, _ = mac.Write(body)
-	fingerprint := hex.EncodeToString(mac.Sum(nil))
-	path := filepath.Join(c.cfg.CommandPath, cmd.ID+".json")
-	if raw, err := os.ReadFile(path); err == nil {
-		var previous commandRecord
-		if json.Unmarshal(raw, &previous) != nil {
-			result.Code = "ledger_unavailable"
-			return result
-		}
-		if previous.Fingerprint != fingerprint {
-			result.Code = "idempotency_conflict"
-			return result
-		}
-		return previous.Result
-	} else if !errors.Is(err, os.ErrNotExist) {
-		result.Code = "ledger_unavailable"
 		return result
 	}
 	if cmd.Execution != nil && c.cfg.ScopedInstructionFunc == nil {
