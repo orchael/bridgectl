@@ -49,22 +49,33 @@ explicit directory.
 - each `timeout` fits the server's `repo_setup.max_timeout` (15m by default),
   read from `--server-config`, else the service's own `--config` (relative to
   the service's working directory), else the usual server config discovery
-  evaluated with the service's environment. A selected server config that
-  cannot be loaded is reported as a failure;
-- each distinct AWS secret source, from either file, can be retrieved by the
-  server. The check uses the installed service's environment: on macOS, the
-  `EnvironmentVariables` in the launch agent plist; on Linux, the actual
-  environment of the running `bridge.service` or `bridgectl.service` (chosen
-  the same way `bridgectl server start` chooses), so `EnvironmentFile=` and
-  `UnsetEnvironment=` apply. A stopped or ambiguous service is reported as
-  unavailable. It selects `env-secrets` with the daemon's own trust
-  rules (absolute PATH entries only, nothing inside the repository) and runs
-  the same `env-secrets aws ... --no-shell` wrapper a launch uses, from the
-  directory the launch would run in. A source shared by several directories is
-  checked in each, because the server filters PATH per repository. Values are
-  never printed. With no
-  installed service, the shell's environment is used and the output says that
-  server credentials were not verified.
+  evaluated with the service's environment. Variables in the server config
+  expand with the service's environment too. A selected server config that
+  cannot be loaded is reported as a failure, even when no timeout is set;
+- the secrets each launch location gets can be retrieved by the server. For
+  the requested directory and every configured directory and project path,
+  verify resolves the settings a launch there receives with the server's own
+  resolver: `defaults`, the project matched by path or `remote`, the
+  `directories` entry, and the repository file. Inherited secrets are
+  therefore checked in every directory that inherits them, and a project
+  matched by `remote` is checked in the clone being verified. Each location
+  is probed separately, because the server filters PATH per repository.
+- The probe uses the installed service's environment. On macOS this is the
+  loaded launchd job's environment, or the launch agent plist's
+  `EnvironmentVariables` when the job is not loaded (reported as what the
+  service gets when it starts). On Linux it is the actual environment of the
+  running `bridge.service` or `bridgectl.service`, chosen the same way
+  `bridgectl server start` chooses, so `EnvironmentFile=` and
+  `UnsetEnvironment=` apply; a stopped or ambiguous service is reported as
+  unavailable. The probe adds the location's configured `env`, selects
+  `env-secrets` with the daemon's trust rules (absolute PATH entries only,
+  nothing inside the repository), and runs the same
+  `env-secrets aws ... --no-shell` wrapper a launch uses, from that directory.
+  Output from `setup` and the login shell it runs in is not reproduced, and
+  verify says so for locations that use them. A probe that times out has its
+  whole process group killed. Values are never printed. With no installed
+  service, the shell's environment is used and the output says that server
+  credentials were not verified.
 
 The command exits non-zero if any check fails.
 

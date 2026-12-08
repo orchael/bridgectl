@@ -403,6 +403,12 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 	if err != nil {
 		return resolvedLaunch{}, err
 	}
+	return resolveLaunchFor(user, dirArg, projectFlag, providerFlag, directoryGiven, projectGiven, providerGiven, providerShortcut)
+}
+
+// resolveLaunchFor is resolveLaunch with an already-loaded user configuration.
+func resolveLaunchFor(user *userLaunchConfig, dirArg, projectFlag, providerFlag string, directoryGiven, projectGiven, providerGiven, providerShortcut bool) (resolvedLaunch, error) {
+	var err error
 	dir := dirArg
 	var alias projectEntry
 	aliasFound := false

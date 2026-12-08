@@ -24,10 +24,14 @@ directory would use (nearest from the directory up to its Git root), with the
 same strict parsing for both. It validates shell, timeout, setup, env keys,
 directory and project paths, secret source settings, and the repository file
 version. `--full` also checks that configured directories and project paths
-exist, that timeouts fit the server's `repo_setup.max_timeout`, and that each
-distinct AWS secret source from either file can be retrieved using the
-installed server service's environment, the daemon's trusted-wrapper
-resolution, and the same `env-secrets ... --no-shell` wrapper a launch uses.
+exist, that timeouts fit the server's `repo_setup.max_timeout`, and that the
+secrets each launch location gets can be retrieved. For the requested directory
+and every configured directory and project path, it resolves the effective
+settings with the daemon's own resolver (defaults, project by path or remote,
+directory entry, repository file) and probes in that directory using the
+installed server service's environment plus the configured `env`, the
+daemon's trusted-wrapper resolution, and the same `env-secrets ... --no-shell`
+wrapper a launch uses. Setup and login-shell output is reported as unverified.
 Without an installed service it says that server credentials were not
 verified. Secret values are
 never printed. The command exits non-zero when any check fails.
@@ -44,9 +48,15 @@ Acceptance criteria:
 - A missing default `projects.yaml` or absent `.bridgectl.yaml` is not an
   error; a missing `--file` is.
 - `config verify` without `--full` touches no directories, binaries, or AWS.
-- `config verify --full` probes each distinct secret source once per working
-  directory that uses it (the server filters PATH per repository) and reports
-  which configuration entries each probe covers.
+- `config verify --full` probes the effective secret source of the requested
+  directory and of each configured launch location in that directory, so
+  inherited secrets and remote-matched projects are covered.
+- `config verify --full` applies configured `env` to the probe, expands the
+  server config with the service's environment, loads an explicit
+  `--server-config` even with no timeouts set, and kills a timed-out probe's
+  process group.
+- On macOS, `config verify --full` uses the loaded launchd job's environment,
+  and says when it falls back to the plist of an unloaded job.
 - `config verify --full` never runs an `env-secrets` the daemon would refuse,
   such as one inside the repository.
 

@@ -1350,3 +1350,27 @@ func TestBridgeManagedTelemetryCapturesTerminalHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadWithEnvExpandsFromSuppliedEnvironment(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", "")
+	path := filepath.Join(t.TempDir(), "bridge.yaml")
+	content := "server:\n  listen: \"127.0.0.1:9445\"\nruntime:\n  provider_root: \"$XDG_DATA_HOME/bridgectl\"\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("Load with unset XDG_DATA_HOME succeeded")
+	}
+	cfg, err := LoadWithEnv(path, func(name string) string {
+		if name == "XDG_DATA_HOME" {
+			return "/srv/data"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("LoadWithEnv: %v", err)
+	}
+	if cfg.Runtime.ProviderRoot != "/srv/data/bridgectl" {
+		t.Fatalf("provider_root = %q", cfg.Runtime.ProviderRoot)
+	}
+}

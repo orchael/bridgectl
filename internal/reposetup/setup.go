@@ -315,6 +315,43 @@ func effectiveConfigFor(repoPath, configPath, projectID, projectAlias string, se
 	if err != nil {
 		return nil, err
 	}
+	return mergeRepoConfig(cfg, configPath, setupEnabled)
+}
+
+// Effective is the repo setup configuration a launch receives, resolved
+// without running anything.
+type Effective struct {
+	// SecretWrapper is nil when no secrets are configured.
+	SecretWrapper []string
+	Env           map[string]string
+	Setup         []string
+}
+
+// ResolveEffective resolves the configuration the daemon applies to a launch
+// in repoPath, reading user configuration from userConfigPath rather than the
+// default location, and the repository's .bridgectl.yaml.
+func ResolveEffective(userConfigPath, repoPath, projectID, projectAlias string) (Effective, error) {
+	cleanRepo, configPath, err := resolveConfigPath(repoPath, ".bridgectl.yaml")
+	if err != nil {
+		return Effective{}, err
+	}
+	cfg, err := loadUserSetupConfigFrom(userConfigPath, cleanRepo, projectID, projectAlias)
+	if err != nil {
+		return Effective{}, err
+	}
+	if cfg, err = mergeRepoConfig(cfg, configPath, true); err != nil {
+		return Effective{}, err
+	}
+	return Effective{SecretWrapper: secretWrapperForConfig(cfg), Env: cfg.Env, Setup: cfg.Setup}, nil
+}
+
+// MergeEnv overlays configured variables on a base environment, as repo setup
+// does before running.
+func MergeEnv(base []string, extra map[string]string) []string {
+	return mergeEnv(base, extra)
+}
+
+func mergeRepoConfig(cfg *fileConfig, configPath string, setupEnabled bool) (*fileConfig, error) {
 	repoCfg, err := loadConfig(configPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
