@@ -251,3 +251,40 @@ func TestStopCanClaimWhenOrdinaryLedgerIsFull(t *testing.T) {
 		t.Fatalf("replayed stop: %+v calls=%d", result, calls)
 	}
 }
+
+func TestStopClaimsAreBoundedWithoutConsumingOrdinaryCapacity(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	path := t.TempDir()
+	stopCalls, startCalls := 0, 0
+	cfg := Config{Credential: "test", CommandPath: path,
+		StopFunc:  func(context.Context, StopRequest) error { stopCalls++; return status.Error(codes.NotFound, "missing") },
+		StartFunc: func(context.Context, StartRequest) error { startCalls++; return nil },
+	}
+	c := New(cfg)
+	c.organizationID, c.installationID = org, inst
+	claimDir := filepath.Join(path, stopClaimDir)
+	if err := ensureDurableCommandDir(claimDir); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < stopClaimLimit-1; i++ {
+		file := filepath.Join(claimDir, uuid.NewString()+".json")
+		if err := os.WriteFile(file, []byte(`{}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := StopRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(10 * time.Second)}
+	if got := c.executeStop(context.Background(), stop); got.Code != "session_unavailable" || stopCalls != 1 {
+		t.Fatalf("last admitted stop: %+v, calls %d", got, stopCalls)
+	}
+	if c.canStop() {
+		t.Fatal("advertised stop with a full claim ledger")
+	}
+	stop.ID = uuid.NewString()
+	if got := c.executeStop(context.Background(), stop); got.Code != "ledger_full" || stopCalls != 1 {
+		t.Fatalf("over-capacity stop: %+v, calls %d", got, stopCalls)
+	}
+	start := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), Directory: "/tmp", Provider: "codex", ProjectID: "p", ExpiresAt: time.Now().Add(10 * time.Second)}
+	if got := c.executeStart(context.Background(), start); got.Status != "accepted" || startCalls != 1 {
+		t.Fatalf("ordinary start after rejected stops: %+v, calls %d", got, startCalls)
+	}
+}

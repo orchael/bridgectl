@@ -251,6 +251,56 @@ type stalledResponseWriter struct {
 	once     sync.Once
 }
 
+type pausedReadDeadlineWriter struct {
+	*httptest.ResponseRecorder
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (w *pausedReadDeadlineWriter) SetReadDeadline(time.Time) error {
+	close(w.entered)
+	<-w.release
+	return nil
+}
+
+func TestRelayWaitsForCancellationCallback(t *testing.T) {
+	upstreamEntered := make(chan struct{})
+	path := relayFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(upstreamEntered)
+		<-r.Context().Done()
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	r, err := newRelay(ctx, path, uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	w := &pausedReadDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), entered: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://run/v1/responses", strings.NewReader("{}")))
+		close(done)
+	}()
+	<-upstreamEntered
+	cancel()
+	select {
+	case <-w.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation callback did not reach deadline")
+	}
+	select {
+	case <-done:
+		t.Fatal("handler returned before cancellation callback finished")
+	default:
+	}
+	close(w.release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not finish after cancellation callback")
+	}
+}
+
 func (w *stalledResponseWriter) Header() http.Header { return w.header }
 func (w *stalledResponseWriter) WriteHeader(int)     {}
 func (w *stalledResponseWriter) Flush()              {}

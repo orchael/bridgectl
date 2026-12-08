@@ -152,7 +152,7 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		return result
 	}
 	entries, err := os.ReadDir(c.cfg.CommandPath)
-	if err != nil || len(entries) >= 10000 {
+	if err != nil || ordinaryCommandCount(entries) >= 10000 {
 		result.Code = "ledger_full"
 		return result
 	}
@@ -211,6 +211,16 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 	// If persistence fails, the on-disk unknown claim still prevents replay.
 	_ = writeCommandRecord(path, record, false)
 	return result
+}
+
+func ordinaryCommandCount(entries []os.DirEntry) int {
+	count := 0
+	for _, entry := range entries {
+		if entry.Name() != stopClaimDir {
+			count++
+		}
+	}
+	return count
 }
 
 func writeCommandRecord(path string, record commandRecord, claim bool) error {

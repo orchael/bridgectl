@@ -144,7 +144,7 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 		return result
 	}
 	entries, err := os.ReadDir(c.cfg.CommandPath)
-	if err != nil || len(entries) >= 10000 {
+	if err != nil || ordinaryCommandCount(entries) >= 10000 {
 		result.Code = "ledger_full"
 		return result
 	}

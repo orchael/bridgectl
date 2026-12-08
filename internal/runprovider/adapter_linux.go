@@ -106,7 +106,9 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	ctx, cancel := context.WithCancel(req.Context())
 	defer cancel()
 	var writingResponse atomic.Bool
+	callbackDone := make(chan struct{})
 	stop := context.AfterFunc(r.lifetime, func() {
+		defer close(callbackDone)
 		cancel()
 		// A stalled upload may be blocked in Read. A real HTTP server can
 		// interrupt the socket read; closing Body also releases in-memory
@@ -117,7 +119,11 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		_ = req.Body.Close()
 	})
-	defer stop()
+	defer func() {
+		if !stop() {
+			<-callbackDone
+		}
+	}()
 	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxRequest))
 	if err != nil {
 		if ctx.Err() != nil {

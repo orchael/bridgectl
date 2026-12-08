@@ -27,6 +27,27 @@ type StopRequest struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
+const stopClaimLimit = 10000
+const stopClaimDir = "stop-claims"
+
+func (c *Client) stopClaimPath(id string) string {
+	return filepath.Join(c.cfg.CommandPath, stopClaimDir, id+".json")
+}
+
+func stopClaimCount(path string) (int, error) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, entry := range entries {
+		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".json" {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (c *Client) executeStop(ctx context.Context, p StopRequest) CommandResult {
 	return c.executeStopWith(ctx, p, c.cfg.StopFunc)
 }
@@ -35,10 +56,15 @@ func (c *Client) canStop() bool {
 	if c.cfg.StopFunc == nil || c.cfg.CommandPath == "" {
 		return false
 	}
-	if err := ensureDurableCommandDir(c.cfg.CommandPath); err != nil {
+	claimDir := filepath.Join(c.cfg.CommandPath, stopClaimDir)
+	if err := ensureDurableCommandDir(claimDir); err != nil {
 		return false
 	}
-	file, err := os.CreateTemp(c.cfg.CommandPath, ".stop-capability-*")
+	count, err := stopClaimCount(claimDir)
+	if err != nil || count >= stopClaimLimit {
+		return false
+	}
+	file, err := os.CreateTemp(claimDir, ".stop-capability-*")
 	if err != nil {
 		return false
 	}
@@ -77,7 +103,7 @@ func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc fu
 	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
 	_, _ = mac.Write(raw)
 	fingerprint := hex.EncodeToString(mac.Sum(nil))
-	path := filepath.Join(c.cfg.CommandPath, "stop-"+p.ID+".json")
+	path := c.stopClaimPath(p.ID)
 	if b, err := os.ReadFile(path); err == nil {
 		var old commandRecord
 		if json.Unmarshal(b, &old) != nil {
@@ -97,12 +123,22 @@ func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc fu
 		result.Code = "expired"
 		return result
 	}
-	if ensureDurableCommandDir(c.cfg.CommandPath) != nil {
+	claimDir := filepath.Join(c.cfg.CommandPath, stopClaimDir)
+	if ensureDurableCommandDir(claimDir) != nil {
 		result.Code = "ledger_unavailable"
 		return result
 	}
-	// Stops must remain available when ordinary commands exhaust their
-	// admission quota. Their durable claims are exempt from that limit.
+	// Stops have their own bounded ledger and capacity independent of ordinary
+	// commands. Existing claims were checked above and remain replayable.
+	count, err := stopClaimCount(claimDir)
+	if err != nil {
+		result.Code = "ledger_unavailable"
+		return result
+	}
+	if count >= stopClaimLimit {
+		result.Code = "ledger_full"
+		return result
+	}
 	record := commandRecord{Fingerprint: fingerprint, Result: CommandResult{ID: p.ID, Status: "unknown", Code: "delivery_unknown"}}
 	if ctx.Err() != nil {
 		return CommandResult{ID: p.ID, Status: "rejected", Code: "server_or_provider_unavailable"}
@@ -114,7 +150,6 @@ func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc fu
 	c.startMu.Unlock()
 	locked = false
 	deadline, cancel := context.WithDeadline(ctx, p.ExpiresAt)
-	var err error
 	if deadline.Err() != nil {
 		err = deadline.Err()
 	} else {

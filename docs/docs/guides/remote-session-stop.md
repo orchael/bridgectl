@@ -55,6 +55,13 @@ before dispatch. A repeat of the identical command returns the stored result;
 the same command ID with different fields is rejected with
 `idempotency_conflict`. The ledger must persist across daemon restarts. Do not
 delete its records while Bridge might retry a command ID.
+Stop claims use a separate durable `stop-claims` ledger under the control
+command directory. It is capped at 10,000 records so stop traffic cannot
+consume the ordinary command quota without bound. When the stop ledger is full,
+bridgectl stops advertising the capability and rejects new commands with
+`ledger_full`; existing command IDs remain replayable. Operators must retain
+the claims while retries are possible and provision enough storage before
+reenabling the capability.
 
 The reply is `stop_session_result` with `command_id`, `status`, and optional
 `code`. `accepted` means the local stop request was accepted, **not** that the
