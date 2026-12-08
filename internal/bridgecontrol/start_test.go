@@ -99,6 +99,32 @@ func TestUnscopedStartRejectsPersistedSessionBinding(t *testing.T) {
 	}
 }
 
+func TestUnscopedStartDoesNotWaitForUnrelatedInput(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(),
+		InstructionFunc: func(context.Context, string, string, string) error { close(entered); <-release; return nil },
+		StartFunc:       func(context.Context, StartRequest) error { return nil },
+	})
+	c.organizationID, c.installationID = org, inst
+	cmd := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, SessionID: uuid.NewString(), UserID: uuid.NewString(), Action: "instruct", Text: "slow", ExpiresAt: time.Now().Add(10 * time.Second)}
+	inputDone := make(chan CommandResult, 1)
+	go func() { inputDone <- c.executeCommand(context.Background(), cmd) }()
+	defer func() { close(release); <-inputDone }()
+	<-entered
+	start := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), Directory: "/tmp", ProjectID: "p", Provider: "codex", ExpiresAt: time.Now().Add(2 * time.Second)}
+	startDone := make(chan CommandResult, 1)
+	go func() { startDone <- c.executeStart(context.Background(), start) }()
+	select {
+	case got := <-startDone:
+		if got.Status != "accepted" {
+			t.Fatalf("unrelated start: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unrelated input blocked ordinary start")
+	}
+}
+
 func TestStartUnknownIsNotRetriedAfterRestart(t *testing.T) {
 	count := 0
 	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { count++; return errors.New("ambiguous") }}

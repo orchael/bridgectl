@@ -78,24 +78,15 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 			return *replay
 		}
 	}
-	c.leaseMu.Lock()
-	leaseLocked := true
+	leaseLocked := false
 	defer func() {
 		if leaseLocked {
 			c.leaseMu.Unlock()
 		}
 	}()
-	if p.Lease == nil {
-		bound, err := c.sessionExecutionBound(org, inst, p.SessionID)
-		if err != nil {
-			result.Code = "ledger_unavailable"
-			return result
-		}
-		if bound {
-			result.Code = "execution_binding_required"
-			return result
-		}
-	} else {
+	if p.Lease != nil {
+		c.leaseMu.Lock()
+		leaseLocked = true
 		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false, false); code != "" {
 			result.Code = code
 			return result
@@ -135,6 +126,20 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 		result.Code = "ledger_unavailable"
 		return result
 	}
+	// Scoped reservations are created under startMu, so this check remains
+	// atomic with the ordinary claim without waiting for unrelated input's
+	// lease fence during provider dispatch.
+	if p.Lease == nil {
+		bound, err := c.sessionExecutionBound(org, inst, p.SessionID)
+		if err != nil {
+			result.Code = "ledger_unavailable"
+			return result
+		}
+		if bound {
+			result.Code = "execution_binding_required"
+			return result
+		}
+	}
 	if time.Now().After(p.ExpiresAt) || p.ExpiresAt.After(time.Now().Add(30*time.Second)) {
 		result.Code = "expired"
 		return result
@@ -168,10 +173,6 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 	}
 	c.startMu.Unlock()
 	locked = false
-	if p.Lease == nil {
-		c.leaseMu.Unlock()
-		leaseLocked = false
-	}
 	deadline, cancel := context.WithDeadline(ctx, p.ExpiresAt)
 	if deadline.Err() != nil {
 		err = deadline.Err()

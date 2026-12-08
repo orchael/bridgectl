@@ -1279,7 +1279,6 @@ func (s *Server) Stop() {
 	// Cancel the background cert renewal goroutine if running.
 	if s.renewCancel != nil {
 		s.renewCancel()
-		<-s.renewDone
 	}
 
 	// Stop accepting new RPCs, then gracefully drain provider sessions so
@@ -1295,6 +1294,16 @@ func (s *Server) Stop() {
 		s.logger.Warn("graceful session shutdown timed out, forced remaining sessions", "error", err)
 	}
 	cancel()
+	// Session draining must not wait behind a stalled certificate authority.
+	// Renewal HTTP requests observe the canceled lifetime; bound the join as a
+	// safeguard against an SDK operation that does not promptly return.
+	if s.renewDone != nil {
+		select {
+		case <-s.renewDone:
+		case <-time.After(5 * time.Second):
+			s.logger.Warn("certificate renewal did not stop within shutdown budget")
+		}
+	}
 
 	select {
 	case <-done:
@@ -1393,6 +1402,7 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 
 // defaultCertRenewalCheckInterval is how often the renewal loop checks cert expiry.
 const defaultCertRenewalCheckInterval = 1 * time.Hour
+const certRenewalRequestTimeout = 20 * time.Second
 
 // certRenewalLoop periodically checks the server certificate's expiry and
 // renews it when less than 1/3 of the certificate's total lifetime remains.
@@ -1401,7 +1411,7 @@ const defaultCertRenewalCheckInterval = 1 * time.Hour
 // are unaffected — only new TLS handshakes use the renewed cert.
 func (s *Server) certRenewalLoop(ctx context.Context) {
 	// Check once at startup to handle already-expired certs.
-	s.checkAndRenew()
+	s.checkAndRenewContext(ctx)
 
 	interval := s.certRenewalCheckInterval
 	if interval <= 0 {
@@ -1415,12 +1425,19 @@ func (s *Server) certRenewalLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.checkAndRenew()
+			s.checkAndRenewContext(ctx)
 		}
 	}
 }
 
 func (s *Server) checkAndRenew() {
+	s.checkAndRenewContext(context.Background())
+}
+
+func (s *Server) checkAndRenewContext(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	notBefore, notAfter, err := ServerCertExpiry(s.pkiMat.ServerCertPath)
 	if err != nil {
 		s.logger.Warn("cert renewal: failed to read server cert", "error", err)
@@ -1451,7 +1468,9 @@ func (s *Server) checkAndRenew() {
 		)
 	}
 
-	if err := RenewServerCertMaterial(s.pkiMat, s.serverSANs, s.logger, s.stepCA, s.certValidity); err != nil {
+	requestCtx, cancel := context.WithTimeout(ctx, certRenewalRequestTimeout)
+	defer cancel()
+	if err := renewServerCertMaterialContext(requestCtx, s.pkiMat, s.serverSANs, s.logger, s.stepCA, s.certValidity); err != nil {
 		s.logger.Error("cert renewal: failed to renew server certificate", "error", err)
 		return
 	}

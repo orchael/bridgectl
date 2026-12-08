@@ -560,6 +560,82 @@ func TestStopIsReadWhileUnrelatedCommandBlocks(t *testing.T) {
 	}
 }
 
+func TestCommandWorkerAdmissionRecoversOnSameConnection(t *testing.T) {
+	first, second, resume := make(chan CommandResult, 1), make(chan CommandResult, 1), make(chan struct{})
+	var resumeOnce sync.Once
+	releaseResume := func() { resumeOnce.Do(func() { close(resume) }) }
+	defer releaseResume()
+	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
+		if _, _, err := serverHandshake(conn, 30); err != nil {
+			t.Errorf("handshake: %v", err)
+			return
+		}
+		command := Command{ID: uuid.NewString(), OrganizationID: "org-1", InstallationID: "install-1", SessionID: "s", UserID: "u", Action: "instruct", Text: "first", ExpiresAt: time.Now().Add(10 * time.Second)}
+		if err := serverWriteEnvelope(conn, "command", "first", command); err != nil {
+			t.Errorf("first command: %v", err)
+			return
+		}
+		env, err := serverReadEnvelope(conn)
+		if err != nil {
+			t.Errorf("first result: %v", err)
+			return
+		}
+		var result CommandResult
+		if err := json.Unmarshal(env.Payload, &result); err != nil {
+			t.Errorf("decode first: %v", err)
+			return
+		}
+		first <- result
+		<-resume
+		command.ID, command.Text = uuid.NewString(), "second"
+		if err := serverWriteEnvelope(conn, "command", "second", command); err != nil {
+			t.Errorf("second command: %v", err)
+			return
+		}
+		env, err = serverReadEnvelope(conn)
+		if err != nil {
+			t.Errorf("second result: %v", err)
+			return
+		}
+		if err := json.Unmarshal(env.Payload, &result); err != nil {
+			t.Errorf("decode second: %v", err)
+			return
+		}
+		second <- result
+	})
+	defer fs.Close()
+	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return nil })
+	c.cfg.CommandPath = t.TempDir()
+	c.cfg.InstructionFunc = func(context.Context, string, string, string) error { return nil }
+	for i := 0; i < cap(c.commandSlots); i++ {
+		c.commandSlots <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.connectAndServe(ctx) }()
+	defer func() { cancel(); c.stopStartWorkers(); <-done; c.workerWG.Wait() }()
+	select {
+	case got := <-first:
+		if got.Status != "unknown" || got.Code != "delivery_unknown" {
+			t.Fatalf("saturated command: %+v", got)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("first command response missing")
+	}
+	for i := 0; i < cap(c.commandSlots); i++ {
+		<-c.commandSlots
+	}
+	releaseResume()
+	select {
+	case got := <-second:
+		if got.Status != "accepted" {
+			t.Fatalf("command after worker capacity recovered: %+v", got)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("worker admission did not recover without reconnect")
+	}
+}
+
 // --- server disconnect / client reconnect / fresh snapshot after reconnect ---
 
 func TestReconnect_AfterServerDisconnect_SendsFreshSnapshot(t *testing.T) {

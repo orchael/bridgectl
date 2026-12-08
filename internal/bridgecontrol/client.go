@@ -509,22 +509,25 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 	// One bounded queue per connection preserves command order while keeping
 	// the reader free to admit a stop during a slow instruction or approval.
 	commandQueue := make(chan Command, commandQueueCapacity)
-	commandWorker := c.launchWorker(c.commandSlots, func(workerCtx context.Context) {
-		for {
-			select {
-			case <-workerCtx.Done():
-				return
-			case <-commandCtx.Done():
-				return
-			case command := <-commandQueue:
-				if commandCtx.Err() != nil {
+	startCommandWorker := func() bool {
+		return c.launchWorker(c.commandSlots, func(workerCtx context.Context) {
+			for {
+				select {
+				case <-workerCtx.Done():
 					return
+				case <-commandCtx.Done():
+					return
+				case command := <-commandQueue:
+					if commandCtx.Err() != nil {
+						return
+					}
+					result := c.executeCommand(commandCtx, command)
+					_ = c.writeEnvelope(commandCtx, conn, "command_result", result)
 				}
-				result := c.executeCommand(commandCtx, command)
-				_ = c.writeEnvelope(commandCtx, conn, "command_result", result)
 			}
-		}
-	})
+		})
+	}
+	commandWorker := startCommandWorker()
 	for {
 		rctx, cancel := context.WithTimeout(ctx, idleTimeout)
 		_, data, err := conn.Read(rctx)
@@ -628,6 +631,11 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			var command Command
 			if json.Unmarshal(env.Payload, &command) != nil {
 				continue
+			}
+			if !commandWorker {
+				// Prior connections may still be draining. Retry admission when
+				// another command arrives after their worker slots free up.
+				commandWorker = startCommandWorker()
 			}
 			if !commandWorker {
 				// The same ID may already be executing on an older connection.
