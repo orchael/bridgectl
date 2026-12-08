@@ -393,7 +393,8 @@ func TestFetchSecretSourceUsesServerPathAndExitStatus(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "path.txt")
 	script := filepath.Join(dir, "env-secrets")
-	body := "#!/bin/sh\nprintf '%s' \"$PATH\" > " + marker + "\nfor a; do [ \"$a\" = --secret ] && shift && [ \"$1\" = bad ] && exit 3; shift 2>/dev/null; done\nexit 0\n"
+	// Keep this POSIX: dash (Linux /bin/sh) aborts on a bare shift past $#.
+	body := "#!/bin/sh\nprintf '%s' \"$PATH\" > " + marker + "\ncase \" $* \" in *\" --secret bad \"*) exit 3 ;; esac\nexit 0\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
