@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -21,8 +22,10 @@ import (
 	"github.com/orchael/bridgectl/internal/server"
 	"github.com/orchael/bridgectl/internal/telemetry"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 func newTelemetryObserver(telemetryCfg config.TelemetryConfig, stateDir, version string, logger *slog.Logger) (bridge.TelemetryObserver, error) {
@@ -237,6 +240,9 @@ func newRemoteStopFunc(sup *bridge.Supervisor, logger *slog.Logger, version stri
 		}
 		info, err := sup.Get(req.SessionID)
 		if err != nil {
+			if errors.Is(err, bridge.ErrSessionNotFound) {
+				return status.Error(codes.NotFound, "session not found")
+			}
 			return err
 		}
 		ctx = auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: info.ProjectID, RegisteredClaims: jwt.RegisteredClaims{Subject: req.UserID}})

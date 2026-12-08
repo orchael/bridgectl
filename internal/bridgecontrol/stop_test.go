@@ -166,6 +166,38 @@ func TestStopDisconnectedBeforeClaimCanRetryAfterReconnect(t *testing.T) {
 	}
 }
 
+func TestStopWorkerHasCapacityWhenStartsAndSealsAreFull(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	calls := 0
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StopFunc: func(context.Context, StopRequest) error { calls++; return nil }})
+	c.organizationID, c.installationID = org, inst
+	entered := make(chan struct{}, cap(c.workerSlots)+cap(c.sealSlots))
+	release := make(chan struct{})
+	defer func() { close(release); c.workerWG.Wait() }()
+	block := func(context.Context) { entered <- struct{}{}; <-release }
+	for i := 0; i < cap(c.workerSlots); i++ {
+		if !c.launchStartWorker(block) {
+			t.Fatalf("start worker %d was not admitted", i)
+		}
+	}
+	for i := 0; i < cap(c.sealSlots); i++ {
+		if !c.launchSealWorker(block) {
+			t.Fatalf("seal worker %d was not admitted", i)
+		}
+	}
+	for i := 0; i < cap(entered); i++ {
+		<-entered
+	}
+	request := StopRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(10 * time.Second)}
+	result := make(chan CommandResult, 1)
+	if !c.launchStopWorker(func(ctx context.Context) { result <- c.executeStop(ctx, request) }) {
+		t.Fatal("stop worker was blocked by start and seal workers")
+	}
+	if r := <-result; r.Status != "accepted" || calls != 1 {
+		t.Fatalf("stop result: %+v, calls %d", r, calls)
+	}
+}
+
 func TestStopAcceptedAndExpired(t *testing.T) {
 	org, inst := uuid.NewString(), uuid.NewString()
 	calls := 0

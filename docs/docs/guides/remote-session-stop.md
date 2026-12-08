@@ -67,7 +67,13 @@ must never issue a new command ID automatically to resolve an unknown result.
 
 After `accepted` or `unknown`, Bridge must reconcile the exact session's
 authoritative lifecycle state from `session_stopped` or a fresh
-`session_snapshot` after reconnect. Only a terminal `stopped` or `failed` state
-confirms termination. If that evidence is absent, report the stop as pending or
-unknown rather than claiming completion. A human may choose a later action
-after inspecting the session's current state.
+`session_snapshot` after reconnect. A terminal `stopped` or `failed` state
+confirms only the supervisor's lifecycle classification. Recovered-session
+stopping can reach `stopped` after signaling without proving process exit, and
+descendants can escape ordinary process-group termination. To claim that the
+execution tree actually ended, Bridge needs separate, protected host-side
+termination evidence for that exact session; this control protocol does not
+provide such a receipt. Until that evidence exists, report the supervisor's
+terminal state precisely and keep actual termination unverified. If no
+terminal state arrives, report the stop as pending or unknown. A human may
+choose a later action after inspecting the current session and host state.

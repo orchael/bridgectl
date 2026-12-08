@@ -126,6 +126,8 @@ type Client struct {
 	workerCtx      context.Context
 	workerCancel   context.CancelFunc
 	workerSlots    chan struct{}
+	stopSlots      chan struct{}
+	sealSlots      chan struct{}
 	// identityMu guards organizationID/installationID independently of
 	// commandMu: executeCommand holds commandMu for the lifetime of a
 	// dispatched remote action, up to 30s (see command.go). setStatus reads
@@ -198,6 +200,8 @@ func New(cfg Config) *Client {
 		workerCtx:        workerCtx,
 		workerCancel:     workerCancel,
 		workerSlots:      make(chan struct{}, 16),
+		stopSlots:        make(chan struct{}, 8),
+		sealSlots:        make(chan struct{}, 8),
 		cfg:              cfg,
 		revisions:        NewRevisionStore(cfg.RevisionPath),
 		interactions:     NewRevisionStore(interactionRevisionPath(cfg.RevisionPath)),
@@ -540,7 +544,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			if json.Unmarshal(env.Payload, &request) != nil {
 				continue
 			}
-			if !c.launchStartWorker(func(workerCtx context.Context) {
+			if !c.launchSealWorker(func(workerCtx context.Context) {
 				_ = c.writeEnvelope(workerCtx, conn, "lease_seal_result", c.executeLeaseSeal(workerCtx, request))
 			}) {
 				_ = c.writeEnvelope(ctx, conn, "lease_seal_result", CommandResult{ID: request.ID, Status: "unknown", Code: "seal_unconfirmed"})
@@ -550,7 +554,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			if json.Unmarshal(env.Payload, &request) != nil {
 				continue
 			}
-			if !c.launchStartWorker(func(workerCtx context.Context) {
+			if !c.launchStopWorker(func(workerCtx context.Context) {
 				_ = c.writeEnvelope(workerCtx, conn, "stop_session_result", c.executeStop(workerCtx, request))
 			}) {
 				_ = c.writeEnvelope(ctx, conn, "stop_session_result", CommandResult{ID: request.ID, Status: "unknown", Code: "delivery_unknown"})

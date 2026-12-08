@@ -179,17 +179,29 @@ func (c *Client) stopStartWorkers() {
 }
 
 func (c *Client) launchStartWorker(work func(context.Context)) bool {
+	return c.launchWorker(c.workerSlots, work)
+}
+
+func (c *Client) launchStopWorker(work func(context.Context)) bool {
+	return c.launchWorker(c.stopSlots, work)
+}
+
+func (c *Client) launchSealWorker(work func(context.Context)) bool {
+	return c.launchWorker(c.sealSlots, work)
+}
+
+func (c *Client) launchWorker(slots chan struct{}, work func(context.Context)) bool {
 	c.workerMu.Lock()
 	defer c.workerMu.Unlock()
 	if c.workerStopping {
 		return false
 	}
 	select {
-	case c.workerSlots <- struct{}{}:
+	case slots <- struct{}{}:
 	default:
 		return false
 	}
 	c.workerWG.Add(1)
-	go func() { defer c.workerWG.Done(); defer func() { <-c.workerSlots }(); work(c.workerCtx) }()
+	go func() { defer c.workerWG.Done(); defer func() { <-slots }(); work(c.workerCtx) }()
 	return true
 }
