@@ -75,11 +75,31 @@ defaults:
     aws:
       names: [my/agent/secret]
       region: us-west-2
+      profile: work
+directories:
+  "/home/me/work/payments":
+    secrets:
+      aws:
+        names: [payments/agent]
+        region: us-east-2
+        profile: production-readonly
 ```
 
-The daemon runs `env-secrets aws --no-shell` on the execution host. Install
-`env-secrets` on the daemon's host PATH before launching a project; a PATH
-added by repository setup cannot select the credential-bearing wrapper.
+`defaults.secrets` applies to all directories. The most-specific matching
+`directories` entry replaces that secret source; repository `.bridgectl.yaml`
+can replace it again. Include `region` and `profile` in an override when those
+settings should differ from the defaults. The daemon runs `env-secrets aws
+--no-shell` on the execution host. Install `env-secrets` on the daemon's host
+PATH before launching a project; a PATH added by repository setup cannot select
+the credential-bearing wrapper. Install it with `npm install -g env-secrets`
+([project instructions](https://github.com/markcallen/env-secrets)).
+
+`bridgectl server install-agent` and `make check-deps` check that
+`env-secrets` is available. If a configured secret cannot be loaded, the CLI
+does not start the agent. An interactive launch explains likely AWS
+configuration issues and asks whether to retry once without the configured
+secret sources. Declining cancels the launch. Noninteractive launches stop
+without prompting. The retry does not modify saved configuration.
 For wrapped sessions, the wrapper and agent use the host PATH and HOME rather
 than PATH and HOME supplied by repository setup. The daemon checks
 the secret source before creating the session and fetches again for the agent
