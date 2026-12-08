@@ -60,8 +60,15 @@ explicit directory.
   therefore checked in every directory that inherits them, and a project
   matched by `remote` is checked in the clone being verified. Each location
   is probed separately, because the server filters PATH per repository.
+- The server's side of that resolution uses what the server reads: its own
+  `projects.yaml` (found with the service's `XDG_CONFIG_HOME` and `HOME`;
+  `--file` is used instead, as if the server loaded it) and its
+  `repo_setup.config_path`. When the server config sets
+  `repo_setup.enabled: false`, the server ignores configured secrets and none
+  are probed.
 - The probe uses the installed service's environment. On macOS this is the
-  loaded launchd job's environment, or the launch agent plist's
+  loaded launchd job's environment, including inherited variables, or the
+  launch agent plist's
   `EnvironmentVariables` when the job is not loaded (reported as what the
   service gets when it starts). On Linux it is the actual environment of the
   running `bridge.service` or `bridgectl.service`, chosen the same way

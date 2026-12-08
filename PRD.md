@@ -63,8 +63,12 @@ Acceptance criteria:
   server config with the service's environment, loads an explicit
   `--server-config` even with no timeouts set, and kills a timed-out probe's
   process group.
-- On macOS, `config verify --full` uses the loaded launchd job's environment,
-  and says when it falls back to the plist of an unloaded job.
+- On macOS, `config verify --full` uses the loaded launchd job's environment
+  (including inherited variables), even if its plist is gone, and says when it
+  falls back to the plist of an unloaded job.
+- `config verify --full` resolves secrets from the server's own
+  `projects.yaml` and `repo_setup.config_path`, and probes nothing when the
+  server has `repo_setup.enabled: false`.
 - `config verify --full` never runs an `env-secrets` the daemon would refuse,
   such as one inside the repository.
 

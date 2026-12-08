@@ -84,13 +84,25 @@ type serverEnvironment struct {
 
 // verifyEnv isolates the host interactions of --full so tests can run them
 // without launchd, systemd, env-secrets, or AWS.
+// serverSetupPolicy is the part of the server config that decides how
+// launches get repo setup and secrets.
+type serverSetupPolicy struct {
+	MaxTimeout time.Duration
+	Source     string
+	// Disabled is repo_setup.enabled: false; the daemon then ignores
+	// configured secrets.
+	Disabled bool
+	// RepoConfigPath is repo_setup.config_path, relative to the repository.
+	RepoConfigPath string
+}
+
 type verifyEnv struct {
 	serverEnv func() serverEnvironment
-	// maxSetupTimeout returns the server's repo_setup.max_timeout and where it
-	// came from: configPath when set, else the service's --config, else the
+	// serverSetup returns the server's repo_setup policy and where it came
+	// from: configPath when set, else the service's --config, else the
 	// usual discovery evaluated with the service's environment. A selected
 	// file that cannot be loaded is an error, not the default.
-	maxSetupTimeout func(server serverEnvironment, configPath string) (time.Duration, string, error)
+	serverSetup func(server serverEnvironment, configPath string) (serverSetupPolicy, error)
 	// resolveWrapper selects a trusted executable for wrapper[0] the way the
 	// daemon does for a session in workDir.
 	resolveWrapper func(wrapper, env []string, workDir string) ([]string, error)
@@ -102,10 +114,10 @@ type verifyEnv struct {
 
 func defaultVerifyEnv() *verifyEnv {
 	return &verifyEnv{
-		serverEnv:       installedServerEnvironment,
-		maxSetupTimeout: serverMaxSetupTimeout,
-		resolveWrapper:  bridge.ResolveSecretWrapper,
-		fetchSecrets:    fetchSecretSource,
+		serverEnv:      installedServerEnvironment,
+		serverSetup:    serverSetupFromConfig,
+		resolveWrapper: bridge.ResolveSecretWrapper,
+		fetchSecrets:   fetchSecretSource,
 	}
 }
 
@@ -145,8 +157,13 @@ type verifyPlan struct {
 	timeouts []verifyTimeout
 	// user is nil when the user file did not load; userPath is the file the
 	// daemon-side resolution reads.
-	user     *userLaunchConfig
-	userPath string
+	user             *userLaunchConfig
+	userPath         string
+	userPathExplicit bool
+	// daemonUserPath and repoConfigPath are what the server reads: its own
+	// projects.yaml and repo_setup.config_path.
+	daemonUserPath string
+	repoConfigPath string
 	// launchDirs are configured launch locations besides dir, canonical.
 	launchDirs []string
 }
@@ -217,6 +234,7 @@ func verifyUserFile(r *verifyReport, plan *verifyPlan, file string) error {
 	}
 	_, _ = fmt.Fprintf(r.out, "user configuration %s\n", path)
 	plan.userPath = path
+	plan.userPathExplicit = file != ""
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) && file == "" {
 		r.note("not present; launch uses built-in defaults")
@@ -392,22 +410,39 @@ func verifyEnvironment(r *verifyReport, plan *verifyPlan, env *verifyEnv, server
 	default:
 		r.note("server environment unavailable (%s); using this shell's environment. Server credentials are not verified", server.Source)
 	}
-	// An explicitly selected server config is always loaded, so a bad path
-	// fails even when no launch sets a timeout.
-	if len(plan.timeouts) > 0 || serverConfig != "" {
-		limit, source, err := env.maxSetupTimeout(server, serverConfig)
-		if err != nil {
-			r.fail("server config: %v; setup timeouts not checked", err)
+	// The server config is always loaded: it decides the timeout limit, which
+	// repository file the daemon reads, and whether secrets apply at all.
+	policy, err := env.serverSetup(server, serverConfig)
+	if err != nil {
+		r.fail("server config: %v; checking with the server's defaults", err)
+		policy = serverSetupPolicy{MaxTimeout: 15 * time.Minute, Source: "built-in default", RepoConfigPath: ".bridgectl.yaml"}
+	}
+	if len(plan.timeouts) > 0 {
+		before := r.problems
+		for _, t := range plan.timeouts {
+			if t.value > policy.MaxTimeout {
+				r.fail("%s: timeout %s exceeds the server's repo_setup.max_timeout %s (%s)", t.label, t.value, policy.MaxTimeout, policy.Source)
+			}
+		}
+		if r.problems == before {
+			r.ok("setup timeouts fit repo_setup.max_timeout %s (%s)", policy.MaxTimeout, policy.Source)
+		}
+	}
+	if policy.Disabled {
+		r.note("repo_setup.enabled is false (%s): the server ignores configured setup, env and secrets, so none are probed", policy.Source)
+		return
+	}
+	if policy.RepoConfigPath == "" {
+		policy.RepoConfigPath = ".bridgectl.yaml"
+	}
+	plan.repoConfigPath = policy.RepoConfigPath
+	plan.daemonUserPath = daemonUserConfigPath(server.Env)
+	if plan.daemonUserPath != plan.userPath {
+		if plan.userPathExplicit {
+			r.note("secrets are resolved from %s as if the server loaded it; the server reads %s", plan.userPath, plan.daemonUserPath)
+			plan.daemonUserPath = plan.userPath
 		} else {
-			before := r.problems
-			for _, t := range plan.timeouts {
-				if t.value > limit {
-					r.fail("%s: timeout %s exceeds the server's repo_setup.max_timeout %s (%s)", t.label, t.value, limit, source)
-				}
-			}
-			if r.problems == before {
-				r.ok("setup timeouts fit repo_setup.max_timeout %s (%s)", limit, source)
-			}
+			r.note("the server reads its user configuration from %s, not %s; secrets are resolved from the server's file", plan.daemonUserPath, plan.userPath)
 		}
 	}
 	verifySecrets(r, plan, server, env)
@@ -433,7 +468,7 @@ func verifySecrets(r *verifyReport, plan *verifyPlan, server serverEnvironment, 
 			r.fail("launch in %s: %v", dir, err)
 			continue
 		}
-		eff, err := reposetup.ResolveEffective(plan.userPath, dir, launch.Project, launch.ProjectAlias)
+		eff, err := reposetup.ResolveEffective(plan.daemonUserPath, plan.repoConfigPath, dir, launch.Project, launch.ProjectAlias)
 		if err != nil {
 			r.fail("launch in %s: %v", dir, err)
 			continue
@@ -538,9 +573,15 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// serverMaxSetupTimeout resolves the server config the service would load
-// and returns its repo_setup.max_timeout.
+// serverMaxSetupTimeout returns the max_timeout part of serverSetupFromConfig.
 func serverMaxSetupTimeout(server serverEnvironment, path string) (time.Duration, string, error) {
+	policy, err := serverSetupFromConfig(server, path)
+	return policy.MaxTimeout, policy.Source, err
+}
+
+// serverSetupFromConfig resolves the server config the service would load
+// and returns its repo_setup policy.
+func serverSetupFromConfig(server serverEnvironment, path string) (serverSetupPolicy, error) {
 	const fallback = 15 * time.Minute
 	if path == "" {
 		if arg := serverConfigArg(server.Args); arg != "" {
@@ -559,13 +600,32 @@ func serverMaxSetupTimeout(server serverEnvironment, path string) (time.Duration
 		}
 	}
 	if path == "" {
-		return fallback, "built-in default; no server config found", nil
+		return serverSetupPolicy{MaxTimeout: fallback, Source: "built-in default; no server config found", RepoConfigPath: ".bridgectl.yaml"}, nil
 	}
 	cfg, err := config.LoadWithEnv(path, envLookup(server.Env))
 	if err != nil {
-		return 0, path, fmt.Errorf("%s: %w", path, err)
+		return serverSetupPolicy{Source: path}, fmt.Errorf("%s: %w", path, err)
 	}
-	return config.ParseDuration(cfg.RepoSetup.MaxTimeout, fallback), path, nil
+	return serverSetupPolicy{
+		MaxTimeout:     config.ParseDuration(cfg.RepoSetup.MaxTimeout, fallback),
+		Source:         path,
+		Disabled:       !cfg.RepoSetup.IsEnabled(),
+		RepoConfigPath: cfg.RepoSetup.ConfigPath,
+	}, nil
+}
+
+// daemonUserConfigPath is reposetup's projects.yaml location evaluated with
+// the service's environment.
+func daemonUserConfigPath(env []string) string {
+	get := envLookup(env)
+	if xdg := get("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
+		return filepath.Join(xdg, "bridgectl", "projects.yaml")
+	}
+	home := get("HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	return filepath.Join(home, ".config", "bridgectl", "projects.yaml")
 }
 
 // envLookup reads a variable from an environment list, last entry winning.
@@ -716,29 +776,35 @@ func systemdServiceEnvironment(run func(args ...string) ([]byte, error), readFil
 // falls back to the plist (what the server gets when started) when the job
 // is not loaded.
 func launchAgentEnvironment(plist string, readFile func(string) ([]byte, error), launchctlPrint func() ([]byte, error)) serverEnvironment {
-	data, err := readFile(plist)
-	if err != nil {
+	var env, args []string
+	dir := ""
+	data, readErr := readFile(plist)
+	if readErr == nil {
+		env, args, dir = launchAgentEnvFromPlist(data)
+	}
+	// The loaded job is authoritative, even if the plist is gone or edited.
+	if out, err := launchctlPrint(); err == nil {
+		job := launchdJobFromPrint(out)
+		if len(job.env) > 0 {
+			env = job.env
+		}
+		if len(job.args) > 1 {
+			args = job.args[1:]
+		}
+		if job.dir != "" {
+			dir = job.dir
+		}
+		if len(env) > 0 {
+			return serverEnvironment{Env: env, Args: args, Dir: dir, Source: "loaded launchd job " + launchAgentLabel, Found: true, Live: true}
+		}
+	}
+	if readErr != nil {
 		return serverEnvironment{Env: os.Environ(), Source: "no launch agent at " + plist}
 	}
-	env, args, dir := launchAgentEnvFromPlist(data)
 	if len(env) == 0 {
 		return serverEnvironment{Env: os.Environ(), Source: plist + " has no EnvironmentVariables"}
 	}
-	out, err := launchctlPrint()
-	if err != nil {
-		return serverEnvironment{Env: env, Args: args, Dir: dir, Source: plist, Found: true}
-	}
-	job := launchdJobFromPrint(out)
-	if len(job.env) > 0 {
-		env = job.env
-	}
-	if len(job.args) > 1 {
-		args = job.args[1:]
-	}
-	if job.dir != "" {
-		dir = job.dir
-	}
-	return serverEnvironment{Env: env, Args: args, Dir: dir, Source: "loaded launchd job " + launchAgentLabel, Found: true, Live: true}
+	return serverEnvironment{Env: env, Args: args, Dir: dir, Source: plist, Found: true}
 }
 
 type launchdJob struct {
@@ -746,10 +812,12 @@ type launchdJob struct {
 	dir       string
 }
 
-// launchdJobFromPrint reads the environment, arguments and working directory
-// blocks of `launchctl print` output.
+// launchdJobFromPrint reads `launchctl print` output: the job's arguments and
+// working directory, and its environment, which is the default and inherited
+// environments overlaid by the job's own variables.
 func launchdJobFromPrint(out []byte) launchdJob {
 	var job launchdJob
+	layers := map[string][]string{}
 	block := ""
 	for _, line := range strings.Split(string(out), "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -757,8 +825,8 @@ func launchdJobFromPrint(out []byte) launchdJob {
 		if indent == 1 {
 			block = ""
 			switch {
-			case trimmed == "environment = {":
-				block = "environment"
+			case trimmed == "environment = {", trimmed == "inherited environment = {", trimmed == "default environment = {":
+				block = strings.TrimSuffix(trimmed, " = {")
 			case trimmed == "arguments = {":
 				block = "arguments"
 			case strings.HasPrefix(trimmed, "working directory = "):
@@ -766,16 +834,28 @@ func launchdJobFromPrint(out []byte) launchdJob {
 			}
 			continue
 		}
-		if indent != 2 || trimmed == "" {
+		if indent != 2 || trimmed == "" || block == "" {
 			continue
 		}
-		switch block {
-		case "environment":
-			if key, value, ok := strings.Cut(trimmed, " => "); ok {
-				job.env = append(job.env, key+"="+value)
-			}
-		case "arguments":
+		if block == "arguments" {
 			job.args = append(job.args, trimmed)
+		} else if key, value, ok := strings.Cut(trimmed, " => "); ok {
+			layers[block] = append(layers[block], key+"="+value)
+		}
+	}
+	if len(layers["environment"]) == 0 {
+		return job
+	}
+	index := map[string]int{}
+	for _, layer := range []string{"default environment", "inherited environment", "environment"} {
+		for _, entry := range layers[layer] {
+			key, _, _ := strings.Cut(entry, "=")
+			if i, ok := index[key]; ok {
+				job.env[i] = entry
+				continue
+			}
+			index[key] = len(job.env)
+			job.env = append(job.env, entry)
 		}
 	}
 	return job

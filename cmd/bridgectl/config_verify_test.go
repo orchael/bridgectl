@@ -80,14 +80,23 @@ func TestUserLaunchConfigRejectsUnknownSecretKeys(t *testing.T) {
 	}
 }
 
+func timeoutPolicy(fn func(serverEnvironment, string) (time.Duration, string, error)) func(serverEnvironment, string) (serverSetupPolicy, error) {
+	return func(server serverEnvironment, path string) (serverSetupPolicy, error) {
+		d, src, err := fn(server, path)
+		return serverSetupPolicy{MaxTimeout: d, Source: src}, err
+	}
+}
+
 func fakeVerifyEnv(t *testing.T) *verifyEnv {
 	t.Helper()
 	return &verifyEnv{
 		serverEnv: func() serverEnvironment {
-			return serverEnvironment{Env: []string{"PATH=/fake/bin", "HOME=/fake/home"}, Source: "test", Found: true}
+			// The service shares the test's HOME and XDG_CONFIG_HOME, so it
+			// reads the same projects.yaml.
+			return serverEnvironment{Env: []string{"PATH=/fake/bin", "HOME=" + os.Getenv("HOME"), "XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME")}, Source: "test", Found: true, Live: true}
 		},
-		maxSetupTimeout: func(serverEnvironment, string) (time.Duration, string, error) {
-			return 15 * time.Minute, "test", nil
+		serverSetup: func(serverEnvironment, string) (serverSetupPolicy, error) {
+			return serverSetupPolicy{MaxTimeout: 15 * time.Minute, Source: "test"}, nil
 		},
 		resolveWrapper: func(wrapper, env []string, workDir string) ([]string, error) {
 			return append([]string{"/fake/bin/" + wrapper[0]}, wrapper[1:]...), nil
@@ -410,16 +419,16 @@ func TestVerifyTimeoutUsesServerMaximum(t *testing.T) {
 		t.Fatalf("basic verify: %v\n%s", err, out.String())
 	}
 	env := fakeVerifyEnv(t)
-	env.maxSetupTimeout = func(serverEnvironment, string) (time.Duration, string, error) {
+	env.serverSetup = timeoutPolicy(func(serverEnvironment, string) (time.Duration, string, error) {
 		return 30 * time.Minute, "bridge.yaml", nil
-	}
+	})
 	out.Reset()
 	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err != nil {
 		t.Fatalf("20m within a 30m server limit: %v\n%s", err, out.String())
 	}
-	env.maxSetupTimeout = func(serverEnvironment, string) (time.Duration, string, error) {
+	env.serverSetup = timeoutPolicy(func(serverEnvironment, string) (time.Duration, string, error) {
 		return 10 * time.Minute, "bridge.yaml", nil
-	}
+	})
 	out.Reset()
 	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err == nil {
 		t.Fatalf("20m must exceed a 10m server limit:\n%s", out.String())
@@ -619,12 +628,12 @@ func TestServerConfigCandidatesFor(t *testing.T) {
 func TestVerifyServerConfigFailureIsReported(t *testing.T) {
 	writeUserLaunchConfig(t, "defaults:\n  timeout: 1m\n")
 	env := fakeVerifyEnv(t)
-	env.maxSetupTimeout = func(_ serverEnvironment, path string) (time.Duration, string, error) {
+	env.serverSetup = timeoutPolicy(func(_ serverEnvironment, path string) (time.Duration, string, error) {
 		if path != "/override.yaml" {
 			t.Errorf("override not passed: %q", path)
 		}
 		return 0, path, errors.New("read config: no such file")
-	}
+	})
 	var out bytes.Buffer
 	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true, ServerConfig: "/override.yaml"}, env); err == nil {
 		t.Fatalf("unloadable server config must fail:\n%s", out.String())
@@ -874,10 +883,10 @@ func TestVerifyExplicitServerConfigLoadedWithoutTimeouts(t *testing.T) {
 	writeUserLaunchConfig(t, "")
 	env := fakeVerifyEnv(t)
 	called := false
-	env.maxSetupTimeout = func(_ serverEnvironment, path string) (time.Duration, string, error) {
+	env.serverSetup = timeoutPolicy(func(_ serverEnvironment, path string) (time.Duration, string, error) {
 		called = true
 		return 0, path, errors.New("read config: no such file")
-	}
+	})
 	var out bytes.Buffer
 	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true, ServerConfig: "/missing.yaml"}, env); err == nil || !called {
 		t.Fatalf("explicit server config must be loaded and fail (called=%v):\n%s", called, out.String())
@@ -952,14 +961,77 @@ func TestLaunchAgentEnvironmentPrefersLoadedJob(t *testing.T) {
 	}
 	printed := "gui/501/com.orchael.bridgectl = {\n\tstate = running\n\n\tprogram = /opt/bin/bridgectl\n\targuments = {\n\t\t/opt/bin/bridgectl\n\t\tserver\n\t\tstart\n\t\t--config=/etc/b.yaml\n\t}\n\n\tworking directory = /Users/me\n\n\tinherited environment = {\n\t\tSSH_AUTH_SOCK => /x\n\t}\n\n\tenvironment = {\n\t\tPATH => /old/bin:/usr/bin\n\t\tHOME => /Users/me\n\t}\n}\n"
 	loaded := launchAgentEnvironment("/p.plist", read, func() ([]byte, error) { return []byte(printed), nil })
-	if !loaded.Live || strings.Join(loaded.Env, ",") != "PATH=/old/bin:/usr/bin,HOME=/Users/me" {
+	// Inherited variables survive; the job's own values take precedence.
+	if !loaded.Live || strings.Join(loaded.Env, ",") != "SSH_AUTH_SOCK=/x,PATH=/old/bin:/usr/bin,HOME=/Users/me" {
 		t.Fatalf("loaded env = %+v", loaded)
 	}
 	if serverConfigArg(loaded.Args) != "/etc/b.yaml" || loaded.Dir != "/Users/me" {
 		t.Fatalf("loaded args = %v dir = %q", loaded.Args, loaded.Dir)
 	}
-	missing := launchAgentEnvironment("/p.plist", func(string) ([]byte, error) { return nil, os.ErrNotExist }, nil)
+	// A loaded job is used even when its plist is gone.
+	gone := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	if noPlist := launchAgentEnvironment("/p.plist", gone, func() ([]byte, error) { return []byte(printed), nil }); !noPlist.Live {
+		t.Fatalf("loaded job without plist = %+v", noPlist)
+	}
+	missing := launchAgentEnvironment("/p.plist", gone, func() ([]byte, error) { return nil, errors.New("exit status 113") })
 	if missing.Found {
 		t.Fatalf("missing plist = %+v", missing)
+	}
+}
+
+func TestVerifySkipsSecretsWhenServerDisablesRepoSetup(t *testing.T) {
+	writeUserLaunchConfig(t, "defaults:\n  secrets: {aws: {names: [s]}}\n")
+	env := fakeVerifyEnv(t)
+	env.serverSetup = func(serverEnvironment, string) (serverSetupPolicy, error) {
+		return serverSetupPolicy{MaxTimeout: time.Minute, Source: "bridge.yaml", Disabled: true}, nil
+	}
+	env.fetchSecrets = func(context.Context, []string, []string, string, map[string]string) error {
+		t.Fatal("secrets probed although the server ignores them")
+		return nil
+	}
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Dir: t.TempDir(), Full: true}, env); err != nil {
+		t.Fatalf("verify: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "repo_setup.enabled is false") {
+		t.Fatalf("output = %s", out.String())
+	}
+}
+
+func TestVerifyResolvesSecretsFromServersUserFileAndRepoConfigPath(t *testing.T) {
+	writeUserLaunchConfig(t, "defaults:\n  secrets: {aws: {names: [caller]}}\n")
+	serviceConfig := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(serviceConfig, "bridgectl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(serviceConfig, "bridgectl", "projects.yaml"), []byte("defaults:\n  secrets: {aws: {names: [service]}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := writeRepoConfig(t, "version: 1\n")
+	if err := os.WriteFile(filepath.Join(repo, "alt.yaml"), []byte("version: 1\nenv: {X: y}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := fakeVerifyEnv(t)
+	env.serverEnv = func() serverEnvironment {
+		return serverEnvironment{Env: []string{"PATH=/fake/bin", "HOME=" + os.Getenv("HOME"), "XDG_CONFIG_HOME=" + serviceConfig}, Source: "test", Found: true, Live: true}
+	}
+	env.serverSetup = func(serverEnvironment, string) (serverSetupPolicy, error) {
+		return serverSetupPolicy{MaxTimeout: time.Minute, Source: "bridge.yaml", RepoConfigPath: "alt.yaml"}, nil
+	}
+	var wrapper string
+	var configured map[string]string
+	env.fetchSecrets = func(_ context.Context, w, _ []string, _ string, c map[string]string) error {
+		wrapper, configured = strings.Join(w, " "), c
+		return nil
+	}
+	var out bytes.Buffer
+	if err := runConfigVerify(&out, verifyOptions{Dir: repo, Full: true}, env); err != nil {
+		t.Fatalf("verify: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(wrapper, "--secret service") || configured["X"] != "y" {
+		t.Fatalf("wrapper %q, env %v: want the server's projects.yaml and repo_setup.config_path", wrapper, configured)
+	}
+	if !strings.Contains(out.String(), "the server reads its user configuration from") {
+		t.Fatalf("output = %s", out.String())
 	}
 }

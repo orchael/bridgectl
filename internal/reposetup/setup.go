@@ -329,9 +329,13 @@ type Effective struct {
 
 // ResolveEffective resolves the configuration the daemon applies to a launch
 // in repoPath, reading user configuration from userConfigPath rather than the
-// default location, and the repository's .bridgectl.yaml.
-func ResolveEffective(userConfigPath, repoPath, projectID, projectAlias string) (Effective, error) {
-	cleanRepo, configPath, err := resolveConfigPath(repoPath, ".bridgectl.yaml")
+// default location, and the repository file at repoConfigPath (the server's
+// repo_setup.config_path; empty means .bridgectl.yaml).
+func ResolveEffective(userConfigPath, repoConfigPath, repoPath, projectID, projectAlias string) (Effective, error) {
+	if repoConfigPath == "" {
+		repoConfigPath = ".bridgectl.yaml"
+	}
+	cleanRepo, configPath, err := resolveConfigPath(repoPath, repoConfigPath)
 	if err != nil {
 		return Effective{}, err
 	}

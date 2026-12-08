@@ -950,7 +950,7 @@ func TestResolveEffectiveUsesGivenUserFileAndRepoFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nsetup: [\"true\"]\nenv: {A: repo}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	eff, err := ResolveEffective(userFile, repo, "", "")
+	eff, err := ResolveEffective(userFile, "", repo, "", "")
 	if err != nil {
 		t.Fatalf("ResolveEffective: %v", err)
 	}
@@ -960,6 +960,13 @@ func TestResolveEffectiveUsesGivenUserFileAndRepoFile(t *testing.T) {
 	}
 	if eff.Env["A"] != "repo" || eff.Env["B"] != "two" || len(eff.Setup) != 1 {
 		t.Fatalf("effective = %+v", eff)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "alt.yaml"), []byte("version: 1\nsecrets: {aws: {names: [alt]}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alt, err := ResolveEffective(userFile, "alt.yaml", repo, "", "")
+	if err != nil || !strings.Contains(strings.Join(alt.SecretWrapper, " "), "--secret alt") {
+		t.Fatalf("repo_setup.config_path not honored: %v %v", alt.SecretWrapper, err)
 	}
 	if got := MergeEnv([]string{"A=x", "C=y"}, map[string]string{"A": "z"}); strings.Join(got, ",") != "A=z,C=y" {
 		t.Fatalf("MergeEnv = %q", got)
