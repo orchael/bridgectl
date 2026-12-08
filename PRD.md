@@ -18,6 +18,30 @@ machine name so login does not depend on the OS hostname. Secret values from an 
 into the agent child process, not into persistent daemon configuration or
 session metadata.
 
+`bridgectl config verify [directory]` checks the user launch configuration
+(`projects.yaml`) and the repository `.bridgectl.yaml` that a launch in that
+directory would use (nearest from the directory up to its Git root), with the
+same strict parsing for both. It validates shell, timeout, setup, env keys,
+directory and project paths, secret source settings, and the repository file
+version. `--full` also checks that configured directories and project paths
+exist, that `env-secrets` is on the installed server service's PATH, and that
+each distinct AWS secret source from either file can be retrieved through the
+same `env-secrets ... --no-shell` wrapper a launch uses. Secret values are
+never printed. The command exits non-zero when any check fails.
+
+Acceptance criteria:
+
+- A `projects.yaml` with `secrets.aws` blocks in `defaults`, `directories`, or
+  `projects` loads for launch (regression: strict parsing rejected them).
+- An empty `projects.yaml` loads as an empty configuration.
+- Unknown keys in either file, including inside `secrets`, are reported as
+  errors.
+- A missing default `projects.yaml` or absent `.bridgectl.yaml` is not an
+  error; a missing `--file` is.
+- `config verify` without `--full` touches no directories, binaries, or AWS.
+- `config verify --full` fetches each distinct secret source once and reports
+  which configuration entries use it.
+
 ## 1. Overview
 
 The AI Agent Bridge is a standalone server and Go SDK that provides a secure, zero-trust communication layer between control-plane systems and AI agent processes running on local or remote machines.

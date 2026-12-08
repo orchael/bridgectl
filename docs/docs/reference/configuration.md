@@ -80,6 +80,8 @@ defaults:
 The daemon runs `env-secrets aws --no-shell` on the execution host. Install
 `env-secrets` on the daemon's host PATH before launching a project; a PATH
 added by repository setup cannot select the credential-bearing wrapper.
+Run `bridgectl config verify --full` to confirm that the server can find
+`env-secrets` and retrieve every configured secret source.
 For wrapped sessions, the wrapper and agent use the host PATH and HOME rather
 than PATH and HOME supplied by repository setup. The daemon checks
 the secret source before creating the session and fetches again for the agent

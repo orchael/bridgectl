@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,7 +24,7 @@ type launchSettings struct {
 	Setup   []string          `yaml:"setup"`
 	Env     map[string]string `yaml:"env"`
 	Timeout string            `yaml:"timeout"`
-	Secrets *yaml.Node        `yaml:"secrets"`
+	Secrets *launchSecrets    `yaml:"secrets"`
 	Project struct {
 		ID string `yaml:"id"`
 	} `yaml:"project"`
@@ -34,6 +35,19 @@ type launchSettings struct {
 		Required *bool  `yaml:"required"`
 		URL      string `yaml:"url"`
 	} `yaml:"bridge"`
+}
+
+// launchSecrets mirrors reposetup's secret configuration. It is typed rather
+// than a *yaml.Node because yaml.v3's KnownFields mode decodes a Node field as
+// a plain struct and rejects every key inside it.
+type launchSecrets struct {
+	AWS *launchAWSSecrets `yaml:"aws"`
+}
+
+type launchAWSSecrets struct {
+	Names   []string `yaml:"names"`
+	Region  string   `yaml:"region"`
+	Profile string   `yaml:"profile"`
 }
 
 type launchConfig struct {
@@ -253,10 +267,15 @@ func loadUserLaunchConfig() (*userLaunchConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
+	return parseUserLaunchConfig(path, data)
+}
+
+func parseUserLaunchConfig(path string, data []byte) (*userLaunchConfig, error) {
 	var cfg userLaunchConfig
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil {
+	// An empty file (or one holding only comments) is an empty configuration.
+	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	for name, project := range cfg.Projects {
@@ -313,6 +332,21 @@ func directorySettings(cfg *userLaunchConfig, dir string) (launchSettings, error
 // loadLaunchConfig finds the nearest repository file, stopping at its Git root.
 // A repository file is optional; user configuration works by itself.
 func loadLaunchConfig(dir string) (*launchConfig, error) {
+	path, data, err := findLaunchConfigFile(dir)
+	if err != nil || path == "" {
+		return nil, err
+	}
+	var cfg launchConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return &cfg, nil
+}
+
+// findLaunchConfigFile returns the nearest .bridgectl.yaml from dir up to its
+// Git root (or dir alone outside a repository), and its contents. An empty
+// path means there is no repository file.
+func findLaunchConfigFile(dir string) (string, []byte, error) {
 	root := dir
 	for current := dir; ; current = filepath.Dir(current) {
 		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
@@ -328,21 +362,17 @@ func loadLaunchConfig(dir string) (*launchConfig, error) {
 		candidate := filepath.Join(current, ".bridgectl.yaml")
 		data, err := os.ReadFile(candidate)
 		if err == nil {
-			var cfg launchConfig
-			if err := yaml.Unmarshal(data, &cfg); err != nil {
-				return nil, fmt.Errorf("parse %s: %w", candidate, err)
-			}
-			return &cfg, nil
+			return candidate, data, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("read %s: %w", candidate, err)
+			return "", nil, fmt.Errorf("read %s: %w", candidate, err)
 		}
 		if current == root {
-			return nil, nil
+			return "", nil, nil
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return nil, nil
+			return "", nil, nil
 		}
 		current = parent
 	}

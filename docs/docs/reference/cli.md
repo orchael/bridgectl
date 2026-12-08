@@ -17,6 +17,39 @@ See [agent launch configuration](configuration.md#agent-launch-configuration)
 for user defaults, directory settings, optional repository overrides, Bridge
 login, prelaunch scripts, and secret injection.
 
+## Verify launch configuration
+
+```bash
+bridgectl config verify                 # projects.yaml + .bridgectl.yaml for $PWD
+bridgectl config verify ~/work/crew     # check what a launch in that directory uses
+bridgectl config verify --full          # also check the server environment
+bridgectl config verify --file ./p.yaml # check another user configuration file
+```
+
+`config verify` checks two files:
+
+- the user configuration, `projects.yaml` (a missing default file is fine;
+  a missing `--file` is an error);
+- the repository `.bridgectl.yaml` that a launch in the directory would use:
+  the nearest one from the directory up to its Git root. No repository file
+  is fine.
+
+Both are parsed strictly, so unknown or misspelled keys are reported. It also
+validates `shell`, `timeout`, `setup`, `env` keys, directory keys, project
+paths, `secrets.aws.names`, and the repository file's `version: 1`.
+
+`--full` also checks the environment the server launches agents in:
+
+- every `directories` key and project `path` exists;
+- `env-secrets` is on the server's PATH (on macOS, the PATH recorded in the
+  installed launch agent; on Linux, the systemd user manager's PATH; otherwise
+  the current shell's PATH);
+- each distinct AWS secret source, from either file, can be retrieved using
+  the same `env-secrets aws ... --no-shell` wrapper a launch uses. Values are
+  never printed.
+
+The command exits non-zero if any check fails.
+
 ## List providers
 
 ```bash
