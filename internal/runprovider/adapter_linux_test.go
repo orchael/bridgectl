@@ -243,6 +243,60 @@ func TestRelayLifetimeCancellationInterruptsHTTPUpload(t *testing.T) {
 		t.Fatalf("cancelled HTTP upload status = %d, want 503", response.StatusCode)
 	}
 }
+
+type stalledResponseWriter struct {
+	header   http.Header
+	entered  chan struct{}
+	deadline chan struct{}
+	once     sync.Once
+}
+
+func (w *stalledResponseWriter) Header() http.Header { return w.header }
+func (w *stalledResponseWriter) WriteHeader(int)     {}
+func (w *stalledResponseWriter) Flush()              {}
+func (w *stalledResponseWriter) Write([]byte) (int, error) {
+	w.once.Do(func() { close(w.entered) })
+	<-w.deadline
+	return 0, os.ErrDeadlineExceeded
+}
+func (w *stalledResponseWriter) SetWriteDeadline(time.Time) error {
+	select {
+	case <-w.deadline:
+	default:
+		close(w.deadline)
+	}
+	return nil
+}
+
+func TestRelayLifetimeCancellationInterruptsStalledResponseWrite(t *testing.T) {
+	path := relayFixture(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: event\n\n"))
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	r, err := newRelay(ctx, path, uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	w := &stalledResponseWriter{header: make(http.Header), entered: make(chan struct{}), deadline: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://run/v1/responses", strings.NewReader("{}")))
+		close(done)
+	}()
+	select {
+	case <-w.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not reach response writer")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay remained blocked on response write")
+	}
+}
 func TestRelayRejectsUnsafeSocket(t *testing.T) {
 	path := relayFixture(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	if err := os.Chmod(path, 0666); err != nil {

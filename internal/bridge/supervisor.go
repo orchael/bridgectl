@@ -1340,6 +1340,13 @@ func (s *Supervisor) waitLoop(ms *managedSession) {
 }
 
 func (s *Supervisor) Stop(sessionID string, force bool) error {
+	return s.StopContext(context.Background(), sessionID, force)
+}
+
+// StopContext checks cancellation under the session lock, immediately before
+// changing state or signaling the process. Remote commands use their expiry
+// context so a stop waiting on another session operation cannot act late.
+func (s *Supervisor) StopContext(ctx context.Context, sessionID string, force bool) error {
 	s.mu.RLock()
 	ms, ok := s.sessions[sessionID]
 	s.mu.RUnlock()
@@ -1348,6 +1355,10 @@ func (s *Supervisor) Stop(sessionID string, force bool) error {
 	}
 
 	ms.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		ms.mu.Unlock()
+		return err
+	}
 	if ms.info.State == SessionStateStopped || ms.info.State == SessionStateFailed {
 		slog.Debug("stop called on already-terminated session", "session_id", sessionID, "state", ms.info.State)
 		ms.mu.Unlock()

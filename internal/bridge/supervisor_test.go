@@ -38,6 +38,25 @@ func (p *testProvider) BuildCommand(ctx context.Context, cfg SessionConfig) (*ex
 	return cmd, nil
 }
 
+func TestStopContextExpiresWhileWaitingForSessionLock(t *testing.T) {
+	id := "locked-session"
+	ms := &managedSession{info: SessionInfo{SessionID: id, State: SessionStateRunning}}
+	sup := &Supervisor{sessions: map[string]*managedSession{id: ms}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ms.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- sup.StopContext(ctx, id, false) }()
+	cancel()
+	ms.mu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("late stop returned %v", err)
+	}
+	if ms.info.State != SessionStateRunning {
+		t.Fatalf("late stop changed state to %v", ms.info.State)
+	}
+}
+
 type termTrapProvider struct {
 	testProvider
 }

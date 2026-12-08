@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -34,7 +35,7 @@ func (c *Client) canStop() bool {
 	if c.cfg.StopFunc == nil || c.cfg.CommandPath == "" {
 		return false
 	}
-	if err := os.MkdirAll(c.cfg.CommandPath, 0700); err != nil {
+	if err := ensureDurableCommandDir(c.cfg.CommandPath); err != nil {
 		return false
 	}
 	file, err := os.CreateTemp(c.cfg.CommandPath, ".stop-capability-*")
@@ -96,7 +97,7 @@ func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc fu
 		result.Code = "expired"
 		return result
 	}
-	if os.MkdirAll(c.cfg.CommandPath, 0700) != nil {
+	if ensureDurableCommandDir(c.cfg.CommandPath) != nil {
 		result.Code = "ledger_unavailable"
 		return result
 	}
@@ -145,4 +146,37 @@ func (c *Client) executeStopWith(ctx context.Context, p StopRequest, stopFunc fu
 	defer c.startMu.Unlock()
 	_ = writeCommandRecord(path, record, false)
 	return result
+}
+
+// ensureDurableCommandDir makes the ledger's directory entry durable before a
+// stop claim can be dispatched. A synced claim in an unlinked directory would
+// otherwise disappear after a crash and allow the stop to be dispatched again.
+func ensureDurableCommandDir(path string) error {
+	if path == "" {
+		return fmt.Errorf("empty command directory")
+	}
+	if info, err := os.Stat(path); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("command path is not a directory")
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		parent := filepath.Dir(path)
+		if parent == path {
+			return err
+		}
+		if err := ensureDurableCommandDir(parent); err != nil {
+			return err
+		}
+		if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	} else {
+		return err
+	}
+	parent, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	return parent.Sync()
 }

@@ -245,6 +245,9 @@ func newRemoteStopFunc(sup *bridge.Supervisor, logger *slog.Logger, version stri
 			}
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		ctx = auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: info.ProjectID, RegisteredClaims: jwt.RegisteredClaims{Subject: req.UserID}})
 		_, err = rpc.StopSession(ctx, &bridgev1.StopSessionRequest{SessionId: req.SessionID})
 		return err

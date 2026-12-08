@@ -442,8 +442,9 @@ func TestHeartbeat_SentWithinInterval(t *testing.T) {
 
 	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return nil })
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-	go func() { _ = c.connectAndServe(ctx) }()
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.connectAndServe(ctx) }()
+	defer func() { cancel(); <-done }()
 
 	select {
 	case <-heartbeatSeen:

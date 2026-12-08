@@ -87,6 +87,17 @@ func TestStopCapabilityRequiresHandlerAndWritableLedger(t *testing.T) {
 	}
 }
 
+func TestStopCapabilityProvisionsNestedLedger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "control", "commands")
+	c := New(Config{CommandPath: path, StopFunc: func(context.Context, StopRequest) error { return nil }})
+	if !c.canStop() {
+		t.Fatal("durable ledger could not be provisioned")
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Fatalf("ledger directory: %v, %v", info, err)
+	}
+}
+
 func TestStopExplicitRPCRejectionAndUnknownDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantStatus, wantCode string

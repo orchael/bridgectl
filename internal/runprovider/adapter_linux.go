@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -104,12 +105,16 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(req.Context())
 	defer cancel()
+	var writingResponse atomic.Bool
 	stop := context.AfterFunc(r.lifetime, func() {
 		cancel()
 		// A stalled upload may be blocked in Read. A real HTTP server can
 		// interrupt the socket read; closing Body also releases in-memory
 		// readers used by callers and tests.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		if writingResponse.Load() {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+		}
 		_ = req.Body.Close()
 	})
 	defer stop()
@@ -150,6 +155,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	for {
 		n, readErr := response.Body.Read(buf)
 		if n > 0 {
+			writingResponse.Store(true)
 			if n > remaining || ctx.Err() != nil {
 				if !started {
 					http.Error(w, "provider unavailable", http.StatusServiceUnavailable)

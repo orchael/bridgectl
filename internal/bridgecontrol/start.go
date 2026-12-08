@@ -54,25 +54,48 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 	fingerprint := hex.EncodeToString(mac.Sum(nil))
 	path := filepath.Join(c.cfg.CommandPath, p.ID+".json")
 	if c.cfg.CommandPath != "" {
+		c.startMu.Lock()
+		// A writer holds startMu from claim creation through its first sync.
+		// Reading outside that lock can mistake a partial claim for corruption.
+		var replay *CommandResult
 		if b, err := os.ReadFile(path); err == nil {
 			var old commandRecord
 			if json.Unmarshal(b, &old) != nil {
 				result.Code = "ledger_unavailable"
-				return result
-			}
-			if old.Fingerprint != fingerprint {
+				replay = &result
+			} else if old.Fingerprint != fingerprint {
 				result.Code = "idempotency_conflict"
-				return result
+				replay = &result
+			} else {
+				replay = &old.Result
 			}
-			return old.Result
 		} else if !errors.Is(err, os.ErrNotExist) {
+			result.Code = "ledger_unavailable"
+			replay = &result
+		}
+		c.startMu.Unlock()
+		if replay != nil {
+			return *replay
+		}
+	}
+	c.leaseMu.Lock()
+	leaseLocked := true
+	defer func() {
+		if leaseLocked {
+			c.leaseMu.Unlock()
+		}
+	}()
+	if p.Lease == nil {
+		bound, err := c.sessionExecutionBound(org, inst, p.SessionID)
+		if err != nil {
 			result.Code = "ledger_unavailable"
 			return result
 		}
-	}
-	if p.Lease != nil {
-		c.leaseMu.Lock()
-		defer c.leaseMu.Unlock()
+		if bound {
+			result.Code = "execution_binding_required"
+			return result
+		}
+	} else {
 		if code := c.leaseFence(org, inst, p.SessionID, *p.Lease, false, false); code != "" {
 			result.Code = code
 			return result
@@ -145,6 +168,10 @@ func (c *Client) executeStart(ctx context.Context, p StartRequest) CommandResult
 	}
 	c.startMu.Unlock()
 	locked = false
+	if p.Lease == nil {
+		c.leaseMu.Unlock()
+		leaseLocked = false
+	}
 	deadline, cancel := context.WithDeadline(ctx, p.ExpiresAt)
 	if deadline.Err() != nil {
 		err = deadline.Err()

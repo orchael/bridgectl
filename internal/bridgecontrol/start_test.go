@@ -2,6 +2,10 @@ package bridgecontrol
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -33,6 +37,65 @@ func TestStartClaimIsDurableAndRejectsChangedPayload(t *testing.T) {
 	p.Directory = "/tmp/other"
 	if got := c.executeStart(context.Background(), p); got.Code != "idempotency_conflict" || count != 1 {
 		t.Fatalf("changed replay: %+v, calls %d", got, count)
+	}
+}
+
+func TestStartReplayWaitsForClaimWrite(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error {
+		t.Fatal("replay dispatched a start")
+		return nil
+	}})
+	c.organizationID, c.installationID = org, inst
+	p := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), Directory: "/tmp", ProjectID: "p", Provider: "codex", ExpiresAt: time.Now().Add(10 * time.Second)}
+	raw, _ := json.Marshal(p)
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = mac.Write(raw)
+	record, _ := json.Marshal(commandRecord{Fingerprint: hex.EncodeToString(mac.Sum(nil)), Result: CommandResult{ID: p.ID, Status: "unknown", Code: "delivery_unknown"}})
+	c.startMu.Lock()
+	file, err := os.OpenFile(filepath.Join(c.cfg.CommandPath, p.ID+".json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		c.startMu.Unlock()
+		t.Fatal(err)
+	}
+	done := make(chan CommandResult, 1)
+	go func() { done <- c.executeStart(context.Background(), p) }()
+	select {
+	case got := <-done:
+		t.Fatalf("read incomplete claim: %+v", got)
+	case <-time.After(20 * time.Millisecond):
+	}
+	if _, err := file.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.startMu.Unlock()
+	if got := <-done; got.Status != "unknown" || got.Code != "delivery_unknown" {
+		t.Fatalf("replay: %+v", got)
+	}
+}
+
+func TestUnscopedStartRejectsPersistedSessionBinding(t *testing.T) {
+	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error {
+		t.Fatal("unscoped start dispatched")
+		return nil
+	}}
+	c := New(cfg)
+	lease := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	if err := c.reserveSessionExecution(org, inst, sid, lease); err != nil {
+		t.Fatal(err)
+	}
+	c = New(cfg) // Durable binding survives a daemon restart.
+	c.organizationID, c.installationID = org, inst
+	p := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: sid, Directory: "/tmp", ProjectID: "p", Provider: "codex", ExpiresAt: time.Now().Add(10 * time.Second)}
+	if got := c.executeStart(context.Background(), p); got.Code != "execution_binding_required" {
+		t.Fatalf("unscoped start: %+v", got)
 	}
 }
 
