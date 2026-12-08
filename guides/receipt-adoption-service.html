@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en" dir="ltr" class="docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-guides/receipt-adoption-service" data-has-hydrated="false">
+<head>
+<meta charset="UTF-8">
+<meta name="generator" content="Docusaurus v3.10.2">
+<title data-rh="true">Receipt-key adoption service: disabled integration | Bridgectl</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://orchael.github.io/bridgectl/guides/receipt-adoption-service"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Receipt-key adoption service: disabled integration | Bridgectl"><meta data-rh="true" name="description" content="The DEVICE-31 loader in internal/receiptadoption follows desktopctl feature"><meta data-rh="true" property="og:description" content="The DEVICE-31 loader in internal/receiptadoption follows desktopctl feature"><link data-rh="true" rel="canonical" href="https://orchael.github.io/bridgectl/guides/receipt-adoption-service"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/guides/receipt-adoption-service" hreflang="en"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/guides/receipt-adoption-service" hreflang="x-default"><link rel="stylesheet" href="/bridgectl/assets/css/styles.4c9ca108.css">
+<script src="/bridgectl/assets/js/runtime~main.e48834fe.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/main.5f63075c.js" defer="defer"></script>
+</head>
+<body>
+<svg style="display: none;"><defs>
+<symbol id="theme-svg-external-link" viewBox="0 0 24 24"><path fill="currentColor" d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></symbol>
+</defs></svg>
+<script>!function(){var t=function(){try{return new URLSearchParams(window.location.search).get("docusaurus-theme")}catch(t){}}()||function(){try{return window.localStorage.getItem("theme")}catch(t){}}();document.documentElement.setAttribute("data-theme",t||"light"),document.documentElement.setAttribute("data-theme-choice",t||"light")}(),function(){try{const c=new URLSearchParams(window.location.search).entries();for(var[t,e]of c)if(t.startsWith("docusaurus-data-")){var a=t.replace("docusaurus-data-","data-");document.documentElement.setAttribute(a,e)}}catch(t){}}()</script><div id="__docusaurus"><div role="region" aria-label="Skip to main content"><a class="skipToContent_oQgU" href="#__docusaurus_skipToContent_fallback">Skip to main content</a></div><nav aria-label="Main" class="theme-layout-navbar navbar navbar--fixed-top"><div class="navbar__inner"><div class="theme-layout-navbar-left navbar__items"><button aria-label="Toggle navigation bar" aria-expanded="false" class="navbar__toggle clean-btn" type="button"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-miterlimit="10" stroke-width="2" d="M4 7h22M4 15h22M4 23h22"></path></svg></button><a class="navbar__brand" href="/bridgectl/"><b class="navbar__title text--truncate">AI Agent Bridge</b></a><a class="navbar__item navbar__link" href="/bridgectl/">Docs</a></div><div class="theme-layout-navbar-right navbar__items navbar__items--right"><a href="https://github.com/orchael/bridgectl" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">GitHub<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_BYK_"><use href="#theme-svg-external-link"></use></svg></a><div class="toggle_cwbq colorModeToggle_mngn"><button class="clean-btn toggleButton_n28y toggleButtonDisabled_o9uh" type="button" disabled="" title="system mode" aria-label="Switch between dark and light mode (currently system mode)"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_vh59 lightToggleIcon_u7YJ"><path fill="currentColor" d="M12,9c1.65,0,3,1.35,3,3s-1.35,3-3,3s-3-1.35-3-3S10.35,9,12,9 M12,7c-2.76,0-5,2.24-5,5s2.24,5,5,5s5-2.24,5-5 S14.76,7,12,7L12,7z M2,13l2,0c0.55,0,1-0.45,1-1s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S1.45,13,2,13z M20,13l2,0c0.55,0,1-0.45,1-1 s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S19.45,13,20,13z M11,2v2c0,0.55,0.45,1,1,1s1-0.45,1-1V2c0-0.55-0.45-1-1-1S11,1.45,11,2z M11,20v2c0,0.55,0.45,1,1,1s1-0.45,1-1v-2c0-0.55-0.45-1-1-1C11.45,19,11,19.45,11,20z M5.99,4.58c-0.39-0.39-1.03-0.39-1.41,0 c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0s0.39-1.03,0-1.41L5.99,4.58z M18.36,16.95 c-0.39-0.39-1.03-0.39-1.41,0c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0c0.39-0.39,0.39-1.03,0-1.41 L18.36,16.95z M19.42,5.99c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06c-0.39,0.39-0.39,1.03,0,1.41 s1.03,0.39,1.41,0L19.42,5.99z M7.05,18.36c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06 c-0.39,0.39-0.39,1.03,0,1.41s1.03,0.39,1.41,0L7.05,18.36z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_vh59 darkToggleIcon_b_Kh"><path fill="currentColor" d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_vh59 systemToggleIcon_z_0r"><path fill="currentColor" d="m12 21c4.971 0 9-4.029 9-9s-4.029-9-9-9-9 4.029-9 9 4.029 9 9 9zm4.95-13.95c1.313 1.313 2.05 3.093 2.05 4.95s-0.738 3.637-2.05 4.95c-1.313 1.313-3.093 2.05-4.95 2.05v-14c1.857 0 3.637 0.737 4.95 2.05z"></path></svg></button></div><div class="navbarSearchContainer_pMps"></div></div></div><div role="presentation" class="navbar-sidebar__backdrop"></div></nav><div id="__docusaurus_skipToContent_fallback" class="theme-layout-main main-wrapper mainWrapper_Nncp"><div class="docsWrapper_adik"><button aria-label="Scroll back to top" class="clean-btn theme-back-to-top-button backToTopButton_DQj1" type="button"></button><div class="docRoot_o3m3"><main class="docMainContainer_sDlY docMainContainerEnhanced_WgqU"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_TlEM"><div class="docItemContainer_wz2W"><article><div class="tocCollapsible_ER1K theme-doc-toc-mobile tocMobile_AJBc"><button type="button" class="clean-btn tocCollapsibleButton_LxQl">On this page</button></div><div class="theme-doc-markdown markdown"><header><h1>Receipt-key adoption service: disabled integration</h1></header>
+<p>The DEVICE-31 loader in <code>internal/receiptadoption</code> follows desktopctl feature
+commit <code>a2d0c807c014499ae8dad895739a3d5da88e18da</code>:
+<code>/var/lib/desktopctl/execution-git/receipt-keys/&lt;operationId&gt;.json</code> contains a
+camelCase <code>binding</code> and base64 Ed25519 <code>seed</code>. The loader requires root in
+production, opens the directory without symlink traversal, requires directory
+mode 0700 and a single-link root-owned mode 0600 regular file, and compares the
+stored operation, tenant, jobs, lease generation, instance, image, device,
+organization and installation with the expected binding. It also derives and
+checks the public key and key ID. The in-process signer exposes adoption-domain
+signatures only and does not export the seed. Loading the key does not prove
+that the current desktop lease is authorized or that process containment works.</p>
+<p>This loader and the durable journal are not wired to a service or daemon. Do not
+deploy or call them as an authority. An exact signed-authorization lookup is
+available for a committed journal operation; it does not sign, create a record,
+or treat a missing record as an abort. Journal deletion and restoration of an
+older snapshot cannot currently be detected.</p>
+<p>A production service requires a separately provisioned root-owned private
+journal and socket, a dedicated daemon OS identity unavailable to workload
+processes, kernel peer-credential checks on each connection, and a protocol
+that binds every operation to that peer and the independently signed Desktops
+authorization. Desktops must provide a current lease-generation reservation
+and a crash-safe, externally anchored rollback and revocation fence spanning
+the journal commit. An ordinary online status query or a local counter is not
+sufficient. Service startup must fail closed if these cannot be established; no
+fallback may generate a new journal or key. Independent authenticated lookup
+must return pending when authority or durable state is uncertain.</p>
+<p>The signed authorization and evidence proposal is maintained in the Bridge
+feature branch at <code>docs/desktop-receipt-adoption-proposal.md</code>. Its decision and
+key possession signatures do not enable key registration, dispatch, or a claim
+that the process tree terminated. Those require the separate generation fence
+and protected cgroup proof. No existing daemon or service is changed by this
+prototype.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="fence-21-local-transport-and-desktops-requirements">FENCE-21 local transport and Desktops requirements<a href="#fence-21-local-transport-and-desktops-requirements" class="hash-link" aria-label="Direct link to FENCE-21 local transport and Desktops requirements" title="Direct link to FENCE-21 local transport and Desktops requirements" translate="no">​</a></h2>
+<p><code>ServeLocal</code> is a root-only Unix listener handler. Startup requires a dedicated
+non-root daemon UID and a socket below root-owned directories that are not
+group- or world-writable. Both <code>ServeLocal</code> and <code>CallLocal</code> use <code>SO_PEERCRED</code>;
+the service checks the daemon UID and the client checks that the server is root.
+The daemon UID must not be available to workloads. Local request JSON has
+<code>action</code> (<code>decide</code> or <code>lookup</code>), <code>authorization</code>, and
+<code>authorization_signature</code>; responses are <code>pending</code> or <code>committed</code> with evidence.
+The current production service has no backend and always returns <code>pending</code>.
+It is not started by any daemon, has no readiness advertisement, and does not
+load keys or expose old journal evidence. The service and client APIs are
+independently testable, but not integrated into the running daemon.</p>
+<p>Desktops must provide durable reserve/authorize/commit and same-operation
+lookup, authenticated with a least-privilege service principal, for the exact
+operation ID and canonical binding digest. The binding must include tenant,
+provision and bind jobs, lease ID and generation, organization, installation,
+instance, image, device, key ID and public key. Changed replays must conflict.
+Commit must serialize with lease revocation, and a lost response must reconcile
+by operation ID and digest without a second effect. The service needs an
+externally anchored generation and durable decision so an old local journal
+snapshot cannot produce or return evidence after lease loss. Desktops must
+provide a fresh authenticated current-lease result at each use; a previously
+issued signature is historical and cannot be revoked retroactively. If the
+fence, status, or commit outcome is uncertain, both decide and lookup remain
+pending. Expiry and renewal must not silently change operation identity.</p>
+<p>Desktops PR #71 at <code>fec14576485f14eaeb0be1b0d732bf4047e17fdf</code>
+publishes <code>POST /api/machine/v1/bridge-key-adoptions</code> with <code>reserve</code>
+(<code>binding</code>, <code>workspace_id</code>), <code>authorize</code> and <code>release</code> (<code>operation_id</code>,
+<code>binding_digest</code>), and <code>commit</code> (those fields plus <code>evidence</code>). Reconciliation
+uses <code>GET /api/machine/v1/bridge-key-adoptions?operationId=&lt;uuid&gt;</code> with the
+<code>X-Bridge-Adoption-Binding-Digest</code> header. Reserve computes lowercase SHA-256 of
+<code>desktops-bridge-adoption-reservation-v1\n</code> plus compact Go JSON of the
+ordered <code>{&quot;binding&quot;:...,&quot;workspace_id&quot;:...}</code> object. Its signed authorization
+and evidence bytes match the v1 proposal and use <code>ed25519-sha256:</code> key IDs.
+Authentication uses the dedicated <code>desktops:bridge-key-reserve</code> principal and
+<code>ORCHAEL_BRIDGE_KEY_ADOPTION_SIGNER_FILE</code> signer. <code>evidence_recorded</code> records
+proof, not activation; release after authorization may require reconciliation.</p>
+<p>The signed authorization itself does not include workspace ID or the
+reservation digest, and no implemented atomic current-lease fence spans
+local journal decision and subsequent evidence use. Authenticated response
+transport and the reserved digest therefore cannot substitute for binding
+workspace in independently verifiable evidence, or for an external rollback
+and revocation fence. Adoption-47 responses and their durable lookup need to
+be integrated and tested with those guarantees before a production backend
+can be enabled. The separate legacy key-reservation endpoint still expects
+UUID key IDs. Process containment and termination proof remain independent.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="host-23-effect-staging">HOST-23 effect staging<a href="#host-23-effect-staging" class="hash-link" aria-label="Direct link to HOST-23 effect staging" title="Direct link to HOST-23 effect staging" translate="no">​</a></h2>
+<p><code>EffectStore</code> records independently signed Desktops v2 effect intents in an
+explicitly provisioned durable journal. It serializes intent writes and rejects
+changed operation bindings, stale generations, conflicting effect IDs and a
+late activation after a staged revocation. Reopening the journal permits exact
+intent replay. <code>Stage</code> always returns pending: persistence is not effect
+consumption, and a restored older valid journal cannot be detected locally.
+Nothing in the daemon or local service registers this store as a backend.</p>
+<p>The v2 fence and host-receipt verifiers check the wire domains, exact binding,
+effect IDs, key separation and signatures. Receipt verification does not prove
+that its checkpoint is truthful; this code never signs an independent host
+receipt. The signer must be a separately protected verifier whose checkpoint is
+externally anchored against rollback and whose result is atomic with the
+current Desktops lease and effect. A signed historical fence is insufficient.</p>
+<p>The scoped cgroup launcher remains an unregistered primitive. Its real
+protected hierarchy and process-tree termination cannot be validated on this
+host because <code>/sys/fs/cgroup</code> is read-only. Do not use an accepted stop,
+missing session, restart, or offline state as termination evidence. Execution
+and readiness remain disabled until the host fence, rollback anchor and real
+protected containment are verified together.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="disposable-delegated-cgroup-fixture-fence-24">Disposable delegated-cgroup fixture (FENCE-24)<a href="#disposable-delegated-cgroup-fixture-fence-24" class="hash-link" aria-label="Direct link to Disposable delegated-cgroup fixture (FENCE-24)" title="Direct link to Disposable delegated-cgroup fixture (FENCE-24)" translate="no">​</a></h2>
+<p>Run <code>BRIDGECTL_TEST_CGROUP_ROOT=/path/to/disposable/delegated/cgroup go test -race -count=1 -run &#x27;^TestDelegatedCgroupIntegration$&#x27; ./internal/scopedseal</code>
+only on a test host with a writable cgroup v2 subtree delegated to the test
+identity, permission to create and remove child cgroups and write <code>cgroup.kill</code>,
+a kernel and sandbox permitting <code>clone3(CLONE_INTO_CGROUP)</code>, and <code>setsid</code>
+available. The test creates a uniquely named child, starts only its own shell
+and descendant inside that child, kills that child cgroup, and waits for
+<code>populated 0</code>. It does not test UID isolation, escape prevention against
+privileged descendants, reboot recovery, or an authoritative receipt.</p>
+<p>Without the environment variable the test skips. On this development host the
+cgroup mount is read-only; do not remount it or change developer daemons. A
+separate disposable test host is needed for the real fixture and for a later
+protected hierarchy and termination-proof acceptance test.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="fence-25-local-input-checkpoint">FENCE-25 local input checkpoint<a href="#fence-25-local-input-checkpoint" class="hash-link" aria-label="Direct link to FENCE-25 local input checkpoint" title="Direct link to FENCE-25 local input checkpoint" translate="no">​</a></h2>
+<p>The disabled <code>scopedseal.Protocol.Input</code> prototype serializes an input callback
+with launch and seal under the same binding lock. It accepts input only after a
+successful launch has been durably marked running, and rejects it after the
+seal tombstone. An interrupted or uncertain launch remains pending; a callback
+error can still mean input was delivered and must not trigger a blind retry.
+The scoped-seal store is not rollback protected, and this local lock is not a
+current-lease check. The caller would have to hold the authoritative Desktops
+fence through the effect before any production wiring. No independent
+protected termination signer or process-tree proof is enabled by this change.</p>
+<p>The cross-service consume/lookup proposal is in Bridge PR #72 at
+<code>docs/desktop-receipt-adoption-proposal.md</code> under FENCE-24. Until its authority
+and host rollback anchor are implemented and reconciled, the local service
+continues to return pending and runtime readiness remains disabled.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="consume-26-checkpoint">CONSUME-26 checkpoint<a href="#consume-26-checkpoint" class="hash-link" aria-label="Direct link to CONSUME-26 checkpoint" title="Direct link to CONSUME-26 checkpoint" translate="no">​</a></h2>
+<p>Desktops PR #71 commit <code>03c78b92ecfa62514a7cc983238e4317128ac984</code>
+publishes <code>/api/machine/v2/bridge-key-adoptions/consume</code>. The isolated
+<code>ConsumeClient</code> uses the distinct <code>desktops:bridge-adoption-host</code> token and
+an independent pinned Ed25519 host signer. POST signs the ordered operation,
+binding digest, effect, action, host incarnation and previous/next checkpoint
+fields with <code>desktops-bridge-adoption-consume-v2\n</code>. After an uncertain reply,
+GET uses the original operation and effect IDs and binding-digest header; the
+client compares every returned field and the full request digest. A <code>202</code>,
+unavailable endpoint or mismatched response remains pending. A <code>200</code>
+<code>checkpoint_recorded</code> observation is historical, including after cancellation,
+and does not authorize a local effect or establish current lease validity.</p>
+<p>The client is not connected to the local service or runtime. A protected
+monotonic host incarnation and checkpoint, atomic local effect gate, v2
+termination signer and independently verifiable cgroup boundary are still
+required. Missing authority or any uncertainty must keep readiness closed.</p>
+<p>The user reported that <code>TestDelegatedCgroupIntegration</code> passed at bridgectl
+commit <code>50f75b9e554e1da9875f2c399d5c6be849a1291e</code> on a separate host. This is
+external evidence for the low-level fixture only; it was not rerun on this
+read-only-cgroup host and does not prove the protected runtime or receipt.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="gate-27-consume-binding-checkpoint">GATE-27 consume binding checkpoint<a href="#gate-27-consume-binding-checkpoint" class="hash-link" aria-label="Direct link to GATE-27 consume binding checkpoint" title="Direct link to GATE-27 consume binding checkpoint" translate="no">​</a></h2>
+<p><code>PrepareConsume</code> validates the pinned Desktops v2 fence against the exact
+workspace, lease generation and installation, then maps its operation, action
+and effect ID into the consume-v2 request with the v2 binding digest and the
+supplied host incarnation and previous/next checkpoints. It performs no network
+request and does not authorize a local effect. A current lease, protected
+monotonic checkpoint and atomic local gate remain mandatory; historical
+checkpoint lookup is not proof of any of them. The local service and readiness
+remain disabled.</p>
+<p>On this development host, an explicit disposable fixture attempt failed while
+creating its unique child directory under <code>/sys/fs/cgroup</code> with <code>permission denied</code>; the cgroup mount is read-only. No existing cgroup was modified. The
+separately reported fixture success at <code>50f75b9</code> remains low-level evidence and
+does not prove protected containment, host rollback resistance or a trusted
+termination signer.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="provider-28-adapter-checkpoint">PROVIDER-28 adapter checkpoint<a href="#provider-28-adapter-checkpoint" class="hash-link" aria-label="Direct link to PROVIDER-28 adapter checkpoint" title="Direct link to PROVIDER-28 adapter checkpoint" translate="no">​</a></h2>
+<p><code>internal/runprovider</code> supplies a Linux-only HTTP handler and the blocking
+<code>adapter(ctx, unixSocket)</code> callback shape documented by desktopctl PR #405
+at <code>d6d3f8f5ac4572a308565dd4404a1226f9e8466b</code>. The handler forwards only
+<code>POST /v1/responses</code>, bounds request and response bodies, strips caller headers,
+and checks the Unix server&#x27;s root UID via <code>SO_PEERCRED</code>. Callback cancellation
+cancels in-flight relay requests. The desktopctl relay separately authenticates
+the connecting dedicated run UID. No provider secret enters this component.</p>
+<p>This is not yet a production launcher. The callback requires an <code>OwnedWork</code>
+implementation that creates an exclusive per-run network namespace and run
+identity, serves HTTP only inside that namespace, and stops and reaps the
+work process and listener before returning. That implementation and an
+authoritative session-long lease fence are not present or registered. The
+existing shared-loopback Codex provider cannot supply that isolation. The
+protected cgroup termination receipt and trusted gate are also still missing;
+therefore no capability or runtime readiness is enabled by this package.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="launch-31-socket-validation-checkpoint">LAUNCH-31 socket validation checkpoint<a href="#launch-31-socket-validation-checkpoint" class="hash-link" aria-label="Direct link to LAUNCH-31 socket validation checkpoint" title="Direct link to LAUNCH-31 socket validation checkpoint" translate="no">​</a></h2>
+<p><code>NewOwnedRelay</code> validates the desktopctl socket contract for an explicitly
+supplied non-root run UID: a <code>0600</code> socket owned by that UID inside a
+root-owned <code>0711</code> directory. It resolves the directory without symlinks,
+pins its file descriptor across path renames, checks the Unix peer UID on
+each connection, and fails closed if those checks are unavailable. This is
+an unregistered relay building block, not a launcher or held lease fence.
+The dedicated identity and network namespace, protected cgroup, current
+lease authority spanning preflight through cleanup, rollback anchor, and
+independent termination proof are still required before execution readiness.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="boundary-32-cgroup-lifecycle-checkpoint">BOUNDARY-32 cgroup lifecycle checkpoint<a href="#boundary-32-cgroup-lifecycle-checkpoint" class="hash-link" aria-label="Direct link to BOUNDARY-32 cgroup lifecycle checkpoint" title="Direct link to BOUNDARY-32 cgroup lifecycle checkpoint" translate="no">​</a></h2>
+<p>The unregistered cgroup primitive can kill a disposable subtree and poll for a
+fresh <code>populated 0</code>, rejecting canceled, unreadable and disconnected state.
+This observation is not a termination receipt: secure cgroup ownership and
+migration prevention, binding to a boot incarnation, an externally anchored
+ledger and a trusted signer still need to be established together. The
+in-memory test boundary models these guarantees; it does not supply them. No
+production boundary is registered and execution readiness remains disabled.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="authority-33-host-effect-reconciliation">AUTHORITY-33 host-effect reconciliation<a href="#authority-33-host-effect-reconciliation" class="hash-link" aria-label="Direct link to AUTHORITY-33 host-effect reconciliation" title="Direct link to AUTHORITY-33 host-effect reconciliation" translate="no">​</a></h2>
+<p>Desktops commit <code>d62667f</code> adds <code>POST</code> and <code>GET</code>
+<code>/api/machine/v2/bridge-key-adoptions/effects</code> for <code>start</code> and <code>input</code>.
+The client signs the exact ordered effect, host incarnation, activation
+checkpoint, session and payload digest with the host key. It checks every
+returned lease generation, workspace, installation, session and payload field.
+<code>HostEffectStore</code> records the immutable request before POST and recovers the
+original fields for GET after an uncertain reply; changed replay is rejected.
+The store is not rollback protected and is not registered by the daemon.
+The server&#x27;s <code>reserved</code> result is a durable reservation, not a held lease:
+its transaction ends before a host effect. No start, input, seal receipt or
+runtime readiness is authorized by this client or journal. A protected
+monotonic gate, lease hold spanning the effect, and trusted termination proof
+remain mandatory.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="hold-34-required-authority-and-host-protocol">HOLD-34 required authority and host protocol<a href="#hold-34-required-authority-and-host-protocol" class="hash-link" aria-label="Direct link to HOLD-34 required authority and host protocol" title="Direct link to HOLD-34 required authority and host protocol" translate="no">​</a></h2>
+<p>The Desktops <code>effects</code> POST at <code>d62667f</code> records an effect while holding its
+lease transaction; it releases that lock before the response and is not a
+session-long hold. GET returns reconciliation state, not permission to execute.
+The daemon control <code>Command</code> now carries an <code>ExecutionInput</code> lease and effect
+binding, but no production authority backend validates and holds that binding.
+No production scoped start/stop backend is registered. These gaps prevent a
+safe runtime integration using the existing API alone.</p>
+<p>For Desktops to coordinate implementation, the minimum missing operation is an
+independently authenticated <strong>acquire/renew/release/lookup execution hold</strong> for
+one tenant, lease ID and generation, workspace, Bridge organization and
+installation, session, host incarnation, and immutable hold operation ID.
+Acquire must atomically check the current lease and existing effect binding,
+serialize with revocation, expiration, generation advancement and workspace
+reuse, and durably create a hold. Repeating an identical operation must return
+its original identity; changed bindings conflict. The hold must remain a reuse
+block through network loss, expiry, revocation and host uncertainty. Release or
+revocation must not permit reuse until an independent, exact-binding termination
+receipt has been verified. Lookup must distinguish held, revoking and released
+states after lost replies; an unknown or inaccessible result remains pending.
+A signed expiry alone is insufficient to prove the remote lease is still held.</p>
+<p>The host also needs a privileged gate with state anchored outside snapshots:
+a monotonic host incarnation and checkpoint bound to that hold, plus an atomic
+per-binding gate covering effect identity, launch/input, and durable sealing.
+The gate must stop admitting effects on lease loss and keep the isolated process
+contained until trusted tree-exit proof is produced. Recovery must compare its
+protected checkpoint to the authority before admitting effects; missing,
+rolled-back, conflicting or unverifiable state stays pending. The protected
+signer must independently verify the exact boundary and binding before issuing
+never-started or termination evidence. A separate root-protected hierarchy,
+process identity and key provisioning contract is required; the development
+host&#x27;s read-only cgroup mount is not that resource.</p>
+<p>Input dispatch additionally needs the original effect ID, lease ID and
+generation, workspace and exact session binding delivered through the control
+protocol and checked against the same held gate before any input side effect.
+Until these operations and host resources are implemented and validated
+together, <code>ScopedStartFunc</code> and <code>ScopedStopFunc</code> must not be configured in
+production, and execution capability and termination receipts remain disabled.</p>
+<h2 class="anchor anchorTargetStickyNavbar_lel1" id="input-35-scoped-instruction-envelope">INPUT-35 scoped instruction envelope<a href="#input-35-scoped-instruction-envelope" class="hash-link" aria-label="Direct link to INPUT-35 scoped instruction envelope" title="Direct link to INPUT-35 scoped instruction envelope" translate="no">​</a></h2>
+<p>The daemon control <code>instruct</code> command may carry an <code>execution</code> object with
+<code>tenant_id</code>, <code>lease</code> (<code>lease_id</code>, <code>generation</code>, <code>workspace_id</code>),
+<code>operation_id</code>, <code>effect_id</code>, <code>attempt_id</code>, <code>host_incarnation</code>,
+<code>binding_digest</code>, <code>checkpoint_sha256</code>, and <code>payload_sha256</code>. Organization,
+installation, session and <code>command_id</code> remain top-level fields.
+<code>payload_sha256</code> is lowercase SHA-256 over the UTF-8 instruction text. This
+wire shape requires Bridge agreement before enabling the producer. Session
+binding is durably reserved before a scoped start, and scoped input requires
+an exact match; unbound input cannot use the ordinary instruction callback for
+a recorded scoped session. A changed command or reused effect ID conflicts;
+an uncertain callback outcome is recorded as unknown and is not redispatched.</p>
+<p>The Desktops hold contract at PR #71 head
+<code>1181de7e40696b862d484d7888a8d67af63f76b3</code> uses the same operation, effect,
+attempt, host incarnation, checkpoint, session and payload identity. Its
+signed begin/lookup/finish endpoint does not itself implement the protected
+host gate. No production <code>ScopedInstructionFunc</code> is registered: a caller must
+hold independently verified current authority across the effect and compare
+all tenant and installation identities. The local journal is not rollback
+protected. Missing authority returns <code>execution_authority_unavailable</code>; neither
+this envelope nor a hold reservation enables execution or proves termination.</p></div><footer class="theme-doc-footer docusaurus-mt-lg"><div class="row margin-top--sm theme-doc-footer-edit-meta-row"><div class="col noPrint_LEbx"><a href="https://github.com/orchael/bridgectl/tree/main/docs/docs/guides/receipt-adoption-service.md" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit__XpY" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>Edit this page</a></div><div class="col lastUpdated_VT5W"></div></div></footer></article><nav class="docusaurus-mt-lg pagination-nav" aria-label="Docs pages"></nav></div></div><div class="col col--3"><div class="tableOfContents_nh3p thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#fence-21-local-transport-and-desktops-requirements" class="table-of-contents__link toc-highlight">FENCE-21 local transport and Desktops requirements</a></li><li><a href="#host-23-effect-staging" class="table-of-contents__link toc-highlight">HOST-23 effect staging</a></li><li><a href="#disposable-delegated-cgroup-fixture-fence-24" class="table-of-contents__link toc-highlight">Disposable delegated-cgroup fixture (FENCE-24)</a></li><li><a href="#fence-25-local-input-checkpoint" class="table-of-contents__link toc-highlight">FENCE-25 local input checkpoint</a></li><li><a href="#consume-26-checkpoint" class="table-of-contents__link toc-highlight">CONSUME-26 checkpoint</a></li><li><a href="#gate-27-consume-binding-checkpoint" class="table-of-contents__link toc-highlight">GATE-27 consume binding checkpoint</a></li><li><a href="#provider-28-adapter-checkpoint" class="table-of-contents__link toc-highlight">PROVIDER-28 adapter checkpoint</a></li><li><a href="#launch-31-socket-validation-checkpoint" class="table-of-contents__link toc-highlight">LAUNCH-31 socket validation checkpoint</a></li><li><a href="#boundary-32-cgroup-lifecycle-checkpoint" class="table-of-contents__link toc-highlight">BOUNDARY-32 cgroup lifecycle checkpoint</a></li><li><a href="#authority-33-host-effect-reconciliation" class="table-of-contents__link toc-highlight">AUTHORITY-33 host-effect reconciliation</a></li><li><a href="#hold-34-required-authority-and-host-protocol" class="table-of-contents__link toc-highlight">HOLD-34 required authority and host protocol</a></li><li><a href="#input-35-scoped-instruction-envelope" class="table-of-contents__link toc-highlight">INPUT-35 scoped instruction envelope</a></li></ul></div></div></div></div></main></div></div></div><footer class="theme-layout-footer footer footer--dark"><div class="container container-fluid"><div class="row footer__links"><div class="theme-layout-footer-column col footer__col"><div class="footer__title">Use</div><ul class="footer__items clean-list"><li class="footer__item"><a class="footer__link-item" href="/bridgectl/getting-started/local-server">Local quick start</a></li><li class="footer__item"><a class="footer__link-item" href="/bridgectl/guides/web-ui">Web UI</a></li><li class="footer__item"><a class="footer__link-item" href="/bridgectl/guides/step-ca-tailscale">Step CA over Tailscale</a></li></ul></div><div class="theme-layout-footer-column col footer__col"><div class="footer__title">Reference</div><ul class="footer__items clean-list"><li class="footer__item"><a class="footer__link-item" href="/bridgectl/reference/cli">CLI</a></li><li class="footer__item"><a class="footer__link-item" href="/bridgectl/reference/configuration">Configuration</a></li><li class="footer__item"><a class="footer__link-item" href="/bridgectl/reference/grpc-api">gRPC API</a></li></ul></div></div><div class="footer__bottom text--center"><div class="footer__copyright">Copyright © 2026 AI Agent Bridge contributors.</div></div></div></footer></div>
+</body>
+</html>
