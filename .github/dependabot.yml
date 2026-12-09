@@ -11,7 +11,7 @@ updates:
           - "@anthropic-ai/*"
           - "@google/*"
           - "@openai/*"
-          - "opencode-ai"
+          - "@opencode/cli"
 
   - package-ecosystem: "github-actions"
     directory: "/"

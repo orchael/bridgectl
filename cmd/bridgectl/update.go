@@ -575,9 +575,9 @@ func installVersionedBrewCask(cmd *cobra.Command, v string) error {
 	return err
 }
 
-var agentPackages = map[string]string{"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex", "opencode": "opencode-ai"}
+var agentPackages = map[string]string{"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex", "opencode": "@opencode/cli"}
 
-var agentBinaries = map[string]string{"@anthropic-ai/claude-code": "claude", "@openai/codex": "codex", "opencode-ai": "opencode"}
+var agentBinaries = map[string]string{"@anthropic-ai/claude-code": "claude", "@openai/codex": "codex", "@opencode/cli": "opencode"}
 
 var npmRegistryURL = "https://registry.npmjs.org"
 
@@ -605,6 +605,66 @@ func copyRuntimeFile(src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+func removeLegacyOpenCodePackage(manifestPath string) error {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return err
+	}
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return fmt.Errorf("parse provider runtime manifest: %w", err)
+	}
+	changed := false
+	for _, section := range []string{"dependencies", "devDependencies", "optionalDependencies"} {
+		if len(manifest[section]) == 0 {
+			continue
+		}
+		var deps map[string]json.RawMessage
+		if err := json.Unmarshal(manifest[section], &deps); err != nil {
+			return fmt.Errorf("parse provider runtime %s: %w", section, err)
+		}
+		if _, exists := deps["opencode-ai"]; !exists {
+			continue
+		}
+		delete(deps, "opencode-ai")
+		manifest[section], err = json.Marshal(deps)
+		if err != nil {
+			return err
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	updated, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(manifestPath, append(updated, '\n'), 0o600)
+}
+
+func verifyStagedOpenCode(ctx context.Context, stage, expected string) error {
+	path := filepath.Join(stage, "node_modules", ".bin", "opencode")
+	var command *exec.Cmd
+	if runtime.GOOS == "windows" {
+		command = exec.CommandContext(ctx, "cmd", "/c", path+".cmd", "--version")
+	} else {
+		command = exec.CommandContext(ctx, path, "--version")
+	}
+	command.Dir = stage
+	output, err := command.Output()
+	if err != nil {
+		return fmt.Errorf("run staged OpenCode --version: %w", err)
+	}
+	version := strings.TrimSpace(string(output))
+	version = strings.TrimPrefix(version, "opencode ")
+	version = strings.TrimPrefix(version, "v")
+	if version != expected {
+		return fmt.Errorf("staged OpenCode version %q, want %q", version, expected)
+	}
+	return nil
 }
 
 func installAgentPackages(cmd *cobra.Command, runtimeDir string, selected []string, packages []string) error {
@@ -645,7 +705,22 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 			return fmt.Errorf("stage %s: %w", name, err)
 		}
 	}
+	for _, name := range selected {
+		if name == "opencode" {
+			if err := removeLegacyOpenCodePackage(filepath.Join(stage, "package.json")); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	installArgs := []string{"pnpm", "add", "--save-exact", "--prod"}
+	for _, name := range selected {
+		if name == "opencode" {
+			// OpenCode v2 selects its native executable in postinstall.
+			installArgs = append(installArgs, "--allow-build=@opencode/cli")
+			break
+		}
+	}
 	if _, err := os.Stat(filepath.Join(stage, "pnpm-workspace.yaml")); err == nil {
 		installArgs = append(installArgs, "--workspace-root")
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -667,6 +742,22 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 			}
 			if _, cmdErr := os.Stat(path + ".cmd"); cmdErr != nil {
 				return fmt.Errorf("staged %s binary: %w", name, cmdErr)
+			}
+		}
+		if name == "opencode" {
+			const prefix = "@opencode/cli@"
+			var expected string
+			for _, pkg := range packages {
+				if strings.HasPrefix(pkg, prefix) {
+					expected = strings.TrimPrefix(pkg, prefix)
+					break
+				}
+			}
+			if expected == "" {
+				return errors.New("missing requested OpenCode version")
+			}
+			if err := verifyStagedOpenCode(cmd.Context(), stage, expected); err != nil {
+				return err
 			}
 		}
 	}
@@ -700,6 +791,13 @@ func swapAgentRuntime(runtimeDir, stage string) error {
 		if txn.Had[name] {
 			if err := os.Rename(livePath, backupPath); err != nil {
 				return rollback(fmt.Errorf("replace provider runtime: %w", err))
+			}
+		}
+		if name == "pnpm-workspace.yaml" {
+			if _, err := os.Lstat(stagePath); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return rollback(fmt.Errorf("inspect staged provider workspace: %w", err))
 			}
 		}
 		if err := os.Rename(stagePath, livePath); err != nil {
@@ -757,6 +855,35 @@ func defaultAgentRuntimeDir() string {
 	return filepath.Join(home, ".local", "share", "bridgectl", "providers")
 }
 
+func validateOpenCodeConfigForAgentUpdate(configPath, runtimeDir string, explicitRuntimeDir bool) error {
+	if configPath == "" {
+		return nil
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return fmt.Errorf("read server config before OpenCode update: %w", err)
+	}
+	if explicitRuntimeDir && (cfg.Runtime.ProviderRoot == "" || canonicalLaunchPath(cfg.Runtime.ProviderRoot) != canonicalLaunchPath(runtimeDir)) {
+		return nil // This update targets a different provider runtime.
+	}
+	providerCfg, configured := cfg.Providers["opencode"]
+	if !configured {
+		return nil
+	}
+	legacyBinary := strings.Contains(providerCfg.Binary, "opencode-ai")
+	standalone := false
+	for _, arg := range providerCfg.Args {
+		if arg == "--standalone" {
+			standalone = true
+			break
+		}
+	}
+	if legacyBinary || (providerCfg.Transport != "opencode_server" && !standalone) {
+		return fmt.Errorf("OpenCode config %s still uses a v1 binary or shared-service args; set providers.opencode.binary to ./node_modules/.bin/opencode and providers.opencode.args to [\"--standalone\"], then retry the agent update and restart the daemon", configPath)
+	}
+	return nil
+}
+
 func newUpdateAgentsCmd() *cobra.Command {
 	var versionFlag, runtimeDir string
 	var claudeVersion, codexVersion, opencodeVersion string
@@ -786,6 +913,7 @@ func newUpdateAgentsCmd() *cobra.Command {
 		if versionFlag != "" && versions[selection] != "" {
 			return fmt.Errorf("use either --version or --%s-version", selection)
 		}
+		explicitRuntimeDir := runtimeDir != ""
 		if runtimeDir == "" {
 			runtimeDir = defaultAgentRuntimeDir()
 		}
@@ -802,6 +930,14 @@ func newUpdateAgentsCmd() *cobra.Command {
 		selected := []string{selection}
 		if selection == "all" {
 			selected = []string{"claude", "codex", "opencode"}
+		}
+		for _, name := range selected {
+			if name == "opencode" {
+				if err := validateOpenCodeConfigForAgentUpdate(defaultServerConfigPath(localserver.StateDir()), runtimeDir, explicitRuntimeDir); err != nil {
+					return err
+				}
+				break
+			}
 		}
 		var packages []string
 		for _, name := range selected {

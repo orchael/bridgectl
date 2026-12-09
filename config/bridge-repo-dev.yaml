@@ -32,6 +32,12 @@ providers:
     startup_timeout: "60s"
     startup_probe: "output"
     prompt_pattern: "(?m)(>\\s*$|›)"
+  opencode:
+    binary: "./node_modules/.bin/opencode"
+    args: ["--standalone"]
+    startup_timeout: "60s"
+    startup_probe: "output"
+    prompt_pattern: "❯"
 
 allowed_paths:
   - "/home"

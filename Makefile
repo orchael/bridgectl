@@ -239,6 +239,17 @@ dev-session-claude: dev-server-start dev-check
 dev-session-codex: dev-server-start dev-check
 	$(DEV_BRIDGECTL) session start --provider codex "$(DEV_REPO)"
 
+.PHONY: dev-check-opencode dev-session-opencode
+dev-check-opencode:
+	@if [ ! -x node_modules/.bin/opencode ]; then \
+		echo "OpenCode v2 is not installed in node_modules — run 'make agents-setup' first." >&2; exit 1; \
+	fi
+	@version="$$(node_modules/.bin/opencode --version)"; case "$$version" in 2.*|v2.*|opencode\ v2.*) ;; \
+		*) echo "OpenCode v2 is required; found $$version" >&2; exit 1 ;; esac
+
+dev-session-opencode: dev-check-opencode dev-server-start
+	$(DEV_BRIDGECTL) session start --provider opencode "$(DEV_REPO)"
+
 .PHONY: deps setup
 setup:
 	bash ./scripts/setup-go-path.sh

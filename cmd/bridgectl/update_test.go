@@ -63,9 +63,51 @@ func TestNpmVersionRejectsMissingVersion(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	_, err := npmVersion(context.Background(), server.Client(), server.URL, "opencode-ai", "99.0.0")
+	_, err := npmVersion(context.Background(), server.Client(), server.URL, "@opencode/cli", "99.0.0")
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("expected missing version error, got %v", err)
+	}
+}
+
+func TestUpdateAgentsRejectsLegacyOpenCodeConfigBeforeInstall(t *testing.T) {
+	root := t.TempDir()
+	runtimeDir := filepath.Join(root, "providers")
+	stateDir := filepath.Join(root, "state")
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldConfig := fmt.Sprintf("runtime:\n  provider_root: %q\nproviders:\n  opencode:\n    binary: ./node_modules/opencode-ai/bin/opencode.exe\n    args: []\n    startup_timeout: 45s\n    startup_probe: output\n", runtimeDir)
+	configPath := filepath.Join(stateDir, "bridge.yaml")
+	if err := os.WriteFile(configPath, []byte(oldConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	cmd := newUpdateAgentsCmd()
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+	cmd.SetArgs([]string{"opencode", "--runtime-dir", runtimeDir})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "restart the daemon") {
+		t.Fatalf("expected actionable v1 config rejection, got %v", err)
+	}
+	if entries, err := os.ReadDir(runtimeDir); err != nil || len(entries) != 0 {
+		t.Fatalf("provider runtime changed before config migration: %v, %v", entries, err)
+	}
+	newConfig := strings.Replace(oldConfig, "./node_modules/opencode-ai/bin/opencode.exe", "./node_modules/.bin/opencode", 1)
+	if err := os.WriteFile(configPath, []byte(newConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOpenCodeConfigForAgentUpdate(configPath, runtimeDir, true); err == nil {
+		t.Fatal("v2 binary with shared-service args was accepted")
+	}
+	newConfig = strings.Replace(newConfig, "args: []", "args: [\"--standalone\"]", 1)
+	if err := os.WriteFile(configPath, []byte(newConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOpenCodeConfigForAgentUpdate(configPath, runtimeDir, true); err != nil {
+		t.Fatalf("migrated config still rejected: %v", err)
 	}
 }
 
@@ -396,7 +438,7 @@ func TestSwapAgentRuntimeRollsBackOnMissingStagedModules(t *testing.T) {
 }
 
 func TestRecoverAgentRuntimeAtSwapBoundaries(t *testing.T) {
-	for _, moved := range []int{0, 1, 2, 3, 4, 5, 6} {
+	for moved := 0; moved <= 2*len(agentRuntimeItems); moved++ {
 		t.Run(fmt.Sprint(moved), func(t *testing.T) {
 			root := t.TempDir()
 			live, backup := filepath.Join(root, "live"), filepath.Join(root, ".bridgectl-agents-backup-test")
@@ -417,7 +459,7 @@ func TestRecoverAgentRuntimeAtSwapBoundaries(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			txn := agentUpdateTransaction{Backup: backup, State: "in_progress", Had: map[string]bool{"package.json": true, "pnpm-lock.yaml": true, "node_modules": true}}
+			txn := agentUpdateTransaction{Backup: backup, State: "in_progress", Had: map[string]bool{"package.json": true, "pnpm-lock.yaml": true, "pnpm-workspace.yaml": true, "node_modules": true}}
 			if err := atomicJSON(agentUpdateMarker(live), txn); err != nil {
 				t.Fatal(err)
 			}
@@ -439,7 +481,7 @@ func TestRecoverAgentRuntimeAtSwapBoundaries(t *testing.T) {
 			if err := recoverAgentRuntime(live); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range agentRuntimeItems[:2] {
+			for _, name := range agentRuntimeItems[:3] {
 				got, err := os.ReadFile(filepath.Join(live, name))
 				if err != nil || string(got) != "old" {
 					t.Fatalf("%s = %q, %v", name, got, err)
@@ -452,6 +494,35 @@ func TestRecoverAgentRuntimeAtSwapBoundaries(t *testing.T) {
 				t.Fatalf("marker remains: %v", err)
 			}
 		})
+	}
+}
+
+func TestRecoverAgentRuntimePreservesWorkspaceUnknownToOldTransaction(t *testing.T) {
+	root := t.TempDir()
+	live, backup := filepath.Join(root, "live"), filepath.Join(root, ".bridgectl-agents-backup-old")
+	for _, dir := range []string{live, backup} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workspace := filepath.Join(live, "pnpm-workspace.yaml")
+	if err := os.WriteFile(workspace, []byte("allowBuilds:\n  '@opencode/cli': true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backup, "package.json"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldMarker := agentUpdateTransaction{Backup: backup, State: "in_progress", Had: map[string]bool{
+		"package.json": true, "pnpm-lock.yaml": false, "node_modules": false,
+	}}
+	if err := atomicJSON(agentUpdateMarker(live), oldMarker); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverAgentRuntime(live); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(workspace); err != nil || !strings.Contains(string(got), "@opencode/cli") {
+		t.Fatalf("workspace from old transaction was lost: %q, %v", got, err)
 	}
 }
 

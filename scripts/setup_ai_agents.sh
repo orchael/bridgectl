@@ -122,7 +122,11 @@ corepack pnpm install --frozen-lockfile
 echo "==> Verifying installed CLI versions"
 ./node_modules/.bin/claude --version
 ./node_modules/.bin/codex --version || true
-./node_modules/.bin/opencode --version || true
+opencode_version="$(./node_modules/.bin/opencode --version)"
+case "$opencode_version" in
+  2.*|v2.*|opencode\ v2.*) echo "$opencode_version" ;;
+  *) echo "OpenCode v2 is required; installed version is $opencode_version" >&2; exit 1 ;;
+esac
 if command -v agy >/dev/null 2>&1; then
   agy --version || true
 else

@@ -13,7 +13,7 @@ Use this setup on every machine that will run a bridge server or use the example
 - At least one provider CLI credential:
   - `CLAUDE_CODE_OAUTH_TOKEN` for Claude
   - `OPENAI_API_KEY` or Codex auth files for Codex
-  - `OPENAI_API_KEY` for OpenCode
+  - `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` for OpenCode v2 (or use native OpenCode login)
   - OAuth2 credentials for Gemini (`agy`) at `~/.gemini/oauth_creds.json`
 
 ## Install on Linux (apt)
@@ -73,10 +73,13 @@ is a separate workflow for development certificates, provider CLIs, and host set
 
 ## Install Provider CLIs
 
-The repository pins the provider CLIs in the root `package.json`.
+The repository pins the provider CLIs in the root `package.json`, including
+OpenCode v2 via `@opencode/cli`. The repository config launches its local
+`node_modules/.bin/opencode` binary with `--standalone`.
 
 ```bash
 pnpm install --frozen-lockfile
+./node_modules/.bin/opencode --version # must print 2.x
 ```
 
 Export the provider credentials that match the provider you plan to run:
