@@ -735,7 +735,17 @@ install-user-service:
 		mkdir -p ~/.config/systemd/user; \
 		legacy=~/.config/systemd/user/bridge.service; \
 		canonical=~/.config/systemd/user/bridgectl.service; \
-		if [ -e "$$legacy" ] && [ ! -L "$$legacy" ]; then \
+		legacy_conflict=0; \
+		if [ -L "$$legacy" ]; then \
+			legacy_target=$$(readlink "$$legacy"); \
+			case "$$legacy_target" in \
+				/dev/null|bridgectl.service|"$$canonical") ;; \
+				*) legacy_conflict=1 ;; \
+			esac; \
+		elif [ -e "$$legacy" ]; then \
+			legacy_conflict=1; \
+		fi; \
+		if [ "$$legacy_conflict" -eq 1 ]; then \
 			echo "Existing user bridge.service found at $$legacy; leaving it in place."; \
 			echo "After active sessions finish, preserve any custom settings, then run:"; \
 			echo "  systemctl --user disable --now bridge.service"; \

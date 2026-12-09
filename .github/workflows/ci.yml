@@ -48,6 +48,9 @@ jobs:
       - name: Run tests with coverage
         run: ./scripts/test-go-coverage.sh
 
+      - name: Check source user-service migration
+        run: ./scripts/smoke-install-user-service.sh
+
       - name: Enforce maintained package coverage
         run: make test-cover-maintained
 
