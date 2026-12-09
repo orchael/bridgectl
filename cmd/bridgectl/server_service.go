@@ -73,14 +73,16 @@ func runManagedServerAction(cmd *cobra.Command, action string) (bool, error) {
 }
 
 type systemdUnit struct {
-	name        string
-	activeState string
+	name         string
+	activeState  string
+	fragmentPath string
 }
 
 func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	var loaded []systemdUnit
+	var masked []string
 	for _, unit := range []string{"bridge.service", "bridgectl.service"} {
-		out, err := serverServiceCommand(5*time.Second, "systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState")
+		out, err := serverServiceCommand(5*time.Second, "systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "FragmentPath")
 		if errors.Is(err, exec.ErrNotFound) {
 			return true, missingServiceError(action,
 				fmt.Sprintf("cannot %s the bridge server with systemd: systemctl was not found on PATH.", action),
@@ -97,21 +99,33 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 				fmt.Sprintf("cannot %s the bridge server with systemd: user unit %s is unusable: %v", action, unit, err),
 				fmt.Sprintf("Check it with 'systemctl --user status %s'. A masked unit can be restored with 'systemctl --user unmask %s'; after editing a unit file run 'systemctl --user daemon-reload'.", unit, unit))
 		}
-		if state == "loaded" {
-			loaded = append(loaded, systemdUnit{name: unit, activeState: activeState})
+		switch state {
+		case "loaded":
+			loaded = append(loaded, systemdUnit{name: unit, activeState: activeState, fragmentPath: systemdFragmentPath(out)})
+		case "masked":
+			masked = append(masked, unit)
 		}
 	}
 	if len(loaded) == 0 {
+		if len(masked) > 0 {
+			return true, managedServiceError(
+				fmt.Sprintf("cannot %s the bridge server with systemd: %s is masked and no usable bridge user service is installed.", action, strings.Join(masked, " and ")),
+				"Check the intended unit with 'systemctl --user status bridge.service bridgectl.service'. Restore the packaged bridgectl.service or its desktop override; an older bridge.service mask can remain in place. After changing unit files run 'systemctl --user daemon-reload'.")
+		}
 		return true, missingServiceError(action,
 			fmt.Sprintf("cannot %s the bridge server: no systemd user service is installed (looked for bridge.service and bridgectl.service).", action),
-			"Install the bridgectl .deb package, which provides /usr/lib/systemd/user/bridge.service, then run:\n  systemctl --user daemon-reload\n  systemctl --user enable --now bridge.service\n"+
-				"For a binary installed another way, copy packaging/bridge.user.service from the bridgectl repository to ~/.config/systemd/user/bridge.service (run 'mkdir -p ~/.config/systemd/user' first) and replace its ExecStart line with:\n"+
+			"Install the bridgectl .deb package, which provides /usr/lib/systemd/user/bridgectl.service, then run:\n  systemctl --user daemon-reload\n  systemctl --user enable --now bridgectl.service\n"+
+				"For a binary installed another way, copy packaging/bridgectl.user.service from the bridgectl repository to ~/.config/systemd/user/bridgectl.service (run 'mkdir -p ~/.config/systemd/user' first) and replace its ExecStart line with:\n"+
 				"  "+systemdExecStart(serviceBinaryPath())+"\n"+
-				"Then run:\n  systemctl --user daemon-reload\n  systemctl --user enable --now bridge.service")
+				"Then run:\n  systemctl --user daemon-reload\n  systemctl --user enable --now bridgectl.service")
 	}
 	selected := loaded[0]
 	if len(loaded) > 1 {
 		switch {
+		case loaded[0].fragmentPath != "" && loaded[0].fragmentPath == loaded[1].fragmentPath:
+			// The old bridge.service name can be a symlink alias of the
+			// packaged bridgectl.service, not a second server.
+			selected = loaded[1]
 		case systemdUnitOperating(loaded[0].activeState) && !systemdUnitOperating(loaded[1].activeState):
 			selected = loaded[0]
 		case systemdUnitOperating(loaded[1].activeState) && !systemdUnitOperating(loaded[0].activeState):
@@ -139,6 +153,15 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	return true, err
 }
 
+func systemdFragmentPath(out []byte) string {
+	for _, line := range strings.Split(string(out), "\n") {
+		if path, ok := strings.CutPrefix(line, "FragmentPath="); ok {
+			return strings.TrimSpace(path)
+		}
+	}
+	return ""
+}
+
 func systemdUnitOperating(state string) bool {
 	switch state {
 	case "active", "activating", "reloading", "deactivating":
@@ -158,7 +181,7 @@ func parseSystemdUnitState(out []byte) (state, activeState string, err error) {
 		}
 	}
 	switch state {
-	case "loaded", "not-found":
+	case "loaded", "not-found", "masked":
 		if activeState == "" {
 			return "", "", fmt.Errorf("systemctl show did not report ActiveState")
 		}

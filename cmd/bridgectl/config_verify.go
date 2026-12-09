@@ -745,10 +745,10 @@ func systemdServiceEnvironment(run func(args ...string) ([]byte, error), readFil
 	fallback := func(reason string) serverEnvironment {
 		return serverEnvironment{Env: os.Environ(), Source: reason}
 	}
-	type unitInfo struct{ name, active, pid string }
+	type unitInfo struct{ name, active, pid, fragmentPath string }
 	var loaded []unitInfo
 	for _, unit := range []string{"bridge.service", "bridgectl.service"} {
-		out, err := run("--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "MainPID")
+		out, err := run("--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "MainPID", "-p", "FragmentPath")
 		if err != nil {
 			continue
 		}
@@ -759,7 +759,7 @@ func systemdServiceEnvironment(run func(args ...string) ([]byte, error), readFil
 			}
 		}
 		if props["LoadState"] == "loaded" {
-			loaded = append(loaded, unitInfo{unit, props["ActiveState"], props["MainPID"]})
+			loaded = append(loaded, unitInfo{unit, props["ActiveState"], props["MainPID"], props["FragmentPath"]})
 		}
 	}
 	var selected unitInfo
@@ -768,6 +768,9 @@ func systemdServiceEnvironment(run func(args ...string) ([]byte, error), readFil
 		return fallback("no bridge.service or bridgectl.service user unit")
 	case len(loaded) == 1:
 		selected = loaded[0]
+	case loaded[0].fragmentPath != "" && loaded[0].fragmentPath == loaded[1].fragmentPath:
+		// Both names resolve to the same unit. Prefer its canonical name.
+		selected = loaded[1]
 	case systemdUnitOperating(loaded[0].active) && !systemdUnitOperating(loaded[1].active):
 		selected = loaded[0]
 	case systemdUnitOperating(loaded[1].active) && !systemdUnitOperating(loaded[0].active):

@@ -4,5 +4,5 @@ set -eu
 # The bridge runs as a user service; per-user enablement is the user's
 # responsibility. We do not touch user-unit state on package removal.
 # Users can stop and disable the service themselves:
-#   systemctl --user stop bridge
-#   systemctl --user disable bridge
+#   systemctl --user stop bridgectl
+#   systemctl --user disable bridgectl

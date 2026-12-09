@@ -733,9 +733,38 @@ install-user-service:
 		echo "LaunchAgent installed. Run 'launchctl start com.orchael.bridgectl' to start now."; \
 	elif [ "$$OS" = "Linux" ]; then \
 		mkdir -p ~/.config/systemd/user; \
-		cp packaging/bridge.user.service ~/.config/systemd/user/bridge.service; \
+		legacy=~/.config/systemd/user/bridge.service; \
+		canonical=~/.config/systemd/user/bridgectl.service; \
+		legacy_conflict=0; \
+		if [ -L "$$legacy" ]; then \
+			legacy_target=$$(readlink "$$legacy"); \
+			case "$$legacy_target" in \
+				/dev/null|bridgectl.service|"$$canonical") ;; \
+				*) legacy_conflict=1 ;; \
+			esac; \
+		elif [ -e "$$legacy" ]; then \
+			legacy_conflict=1; \
+		fi; \
+		if [ "$$legacy_conflict" -eq 1 ]; then \
+			echo "Existing user bridge.service found at $$legacy; leaving it in place."; \
+			echo "After active sessions finish, preserve any custom settings, then run:"; \
+			echo "  systemctl --user disable --now bridge.service"; \
+			echo "  mv $$legacy $${legacy}.backup"; \
+			echo "  make install-user-service"; \
+			echo "  systemctl --user enable --now bridgectl.service"; \
+			exit 1; \
+		fi; \
+		if [ -e "$$canonical" ] || [ -L "$$canonical" ]; then \
+			echo "Existing user bridgectl.service found at $$canonical; leaving it in place."; \
+			echo "Review its settings and EnvironmentFile before changing it; preserve custom settings in a drop-in."; \
+			exit 1; \
+		fi; \
+		cp packaging/bridgectl.user.service "$$canonical"; \
+		if [ ! -e "$$legacy" ] && [ ! -L "$$legacy" ]; then \
+			ln -s bridgectl.service "$$legacy"; \
+		fi; \
 		systemctl --user daemon-reload; \
-		echo "Run 'systemctl --user enable --now bridge' to start the service"; \
+		echo "Run 'systemctl --user enable --now bridgectl' to start the service"; \
 	else \
 		echo "Unsupported OS: $$OS"; exit 1; \
 	fi

@@ -153,7 +153,7 @@ bridgectl update --force           # update even with active sessions (ends them
    process, then waits up to 60 seconds for it to report the new version:
    - Linux: the systemd user unit, under your own user manager, whose cgroup
      contains the server process,
-     `bridge.service` (package) or `bridgectl.service` (ai-desktop), with
+     `bridgectl.service` (including the old `bridge.service` alias), with
      `systemctl --user daemon-reload` and `systemctl --user restart`.
    - macOS: the `bridgectl server install-agent` launch agent, when its job
      runs the server process, with `launchctl bootout` and `launchctl
@@ -281,7 +281,7 @@ They never fall back to the direct process commands: if the unit or agent is not
 installed, or `systemctl`/`launchctl` fails, the command exits with an error that
 names the failure, how to fix it (for example
 `bridgectl server install-agent --start` on macOS, or
-`systemctl --user enable --now bridge.service` on Linux), and the `--direct`
+`systemctl --user enable --now bridgectl.service` on Linux), and the `--direct`
 commands to use instead. Use `--direct`
 to run the foreground server or signal its PID, including when testing with a
 separate state directory. When `BRIDGECTL_STATE_DIR` is set, `server start` and
@@ -290,8 +290,9 @@ Server configuration flags apply only with `--direct`
 when a managed service is installed; configure the service itself for managed
 starts. The packaged systemd unit and installed launch agent invoke
 `server start --direct` to avoid delegating back to their managers.
-When both Linux
-user units are installed, only the active one is selected automatically.
+The old `bridge.service` package name is an alias of `bridgectl.service` and
+does not start a second server. A masked alias is skipped when the canonical
+unit is loaded; desktopctl hosts may retain that mask during migration.
 
 Common server flags:
 

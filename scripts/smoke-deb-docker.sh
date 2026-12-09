@@ -58,6 +58,9 @@ docker run -d \
     apt-get update -qq
     dpkg -i /tmp/$DEB_BASENAME || true
     apt-get install -f -y -qq
+    test -f /usr/lib/systemd/user/bridgectl.service
+    test \"\$(readlink /usr/lib/systemd/user/bridge.service)\" = bridgectl.service
+    grep -Fxq \"EnvironmentFile=-%h/.config/bridgectl/agents.env\" /usr/lib/systemd/user/bridgectl.service
     /usr/bin/bridgectl server start --direct --config /etc/bridgectl/bridge.yaml >/tmp/bridge.log 2>&1 &
     bridge_pid=\$!
     for i in \$(seq 1 15); do

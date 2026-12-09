@@ -6,6 +6,7 @@ After=default.target
 [Service]
 Type=notify
 ExecStart=/usr/bin/bridgectl server start --direct
+EnvironmentFile=-%h/.config/bridgectl/agents.env
 Restart=on-failure
 RestartSec=5s
 Environment=HOME=%h

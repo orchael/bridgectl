@@ -98,7 +98,7 @@ func TestParseSystemdUnitState(t *testing.T) {
 		{name: "loaded", output: "LoadState=loaded\nActiveState=active\n", state: "loaded", activeState: "active"},
 		{name: "activating", output: "LoadState=loaded\nActiveState=activating\n", state: "loaded", activeState: "activating"},
 		{name: "absent", output: "LoadState=not-found\nActiveState=inactive\n", state: "not-found", activeState: "inactive"},
-		{name: "masked", output: "LoadState=masked\nActiveState=inactive\n", wantErr: true},
+		{name: "masked", output: "LoadState=masked\nActiveState=inactive\n", state: "masked", activeState: "inactive"},
 		{name: "error", output: "LoadState=error\nActiveState=inactive\n", wantErr: true},
 		{name: "bad setting", output: "LoadState=bad-setting\nActiveState=inactive\n", wantErr: true},
 		{name: "missing", output: "ActiveState=inactive\n", wantErr: true},
@@ -111,6 +111,106 @@ func TestParseSystemdUnitState(t *testing.T) {
 				t.Fatalf("parseSystemdUnitState(%q) = %q, %q, %v", tt.output, state, activeState, err)
 			}
 		})
+	}
+}
+
+func TestSystemdMaskedPackageUnitUsesDesktopUnit(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return false }
+	for _, action := range []string{"start", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			var calls []string
+			serverServiceCommand = func(_ time.Duration, name string, args ...string) ([]byte, error) {
+				call := name + " " + strings.Join(args, " ")
+				calls = append(calls, call)
+				if args[1] == "show" {
+					if args[2] == "bridge.service" {
+						return []byte("LoadState=masked\nActiveState=inactive\n"), nil
+					}
+					return []byte("LoadState=loaded\nActiveState=active\n"), nil
+				}
+				return nil, nil
+			}
+			cmd := newServerStartCmd()
+			if action == "stop" {
+				cmd = newServerStopCmd()
+			}
+			if handled, err := runSystemdServerAction(cmd, action); !handled || err != nil {
+				t.Fatalf("%s desktop unit: handled=%v, err=%v", action, handled, err)
+			}
+			if got := calls[len(calls)-1]; got != "systemctl --user "+action+" bridgectl.service" {
+				t.Fatalf("last manager call = %q", got)
+			}
+		})
+	}
+}
+
+func TestSystemdOnlyMaskedUnitExplainsFix(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatalf("must not manage masked unit: %v", args)
+		}
+		if args[2] == "bridge.service" {
+			return []byte("LoadState=masked\nActiveState=inactive\n"), nil
+		}
+		return []byte("LoadState=not-found\nActiveState=inactive\n"), nil
+	}
+	for _, action := range []string{"start", "stop"} {
+		cmd := newServerStartCmd()
+		if action == "stop" {
+			cmd = newServerStopCmd()
+		}
+		if handled, err := runSystemdServerAction(cmd, action); !handled || err == nil || !strings.Contains(err.Error(), "bridge.service is masked") || !strings.Contains(err.Error(), "bridgectl.service") {
+			t.Fatalf("%s masked unit: handled=%v, err=%v", action, handled, err)
+		}
+	}
+}
+
+func TestSystemdPackageAliasSelectsCanonicalUnit(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	for _, action := range []string{"start", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			var managed string
+			serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+				if args[1] == "show" {
+					return []byte("LoadState=loaded\nActiveState=active\nFragmentPath=/usr/lib/systemd/user/bridgectl.service\n"), nil
+				}
+				managed = strings.Join(args, " ")
+				return nil, nil
+			}
+			cmd := newServerStartCmd()
+			if action == "stop" {
+				cmd = newServerStopCmd()
+			}
+			if handled, err := runSystemdServerAction(cmd, action); !handled || err != nil {
+				t.Fatalf("%s package alias: handled=%v, err=%v", action, handled, err)
+			}
+			if want := "--user " + action + " bridgectl.service"; managed != want {
+				t.Fatalf("managed command = %q, want %q", managed, want)
+			}
+		})
+	}
+}
+
+func TestPackagedUserServiceLoadsAgentCredentials(t *testing.T) {
+	unit, err := os.ReadFile("../../packaging/bridgectl.user.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ExecStart=/usr/bin/bridgectl server start --direct",
+		"EnvironmentFile=-%h/.config/bridgectl/agents.env",
+	} {
+		if !strings.Contains(string(unit), want) {
+			t.Fatalf("packaged service missing %q", want)
+		}
 	}
 }
 
@@ -260,7 +360,7 @@ func TestSystemdWithoutConfiguredUnitExplainsFix(t *testing.T) {
 		if !handled || err == nil {
 			t.Fatalf("no configured unit %s: handled=%v, err=%v", action, handled, err)
 		}
-		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridge.service", "mkdir -p ~/.config/systemd/user", systemdExecStart(serviceBinaryPath()), "bridgectl server start --direct", "bridgectl server stop --direct"} {
+		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridgectl.service", "mkdir -p ~/.config/systemd/user", systemdExecStart(serviceBinaryPath()), "bridgectl server start --direct", "bridgectl server stop --direct"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s error %q is missing %q", action, err, want)
 			}
