@@ -73,14 +73,25 @@ docker run -d \
     tail -f /dev/null
   " >/dev/null
 
-for _ in $(seq 1 30); do
+# Fresh Ubuntu images must download package indexes before the bridge starts.
+# On GitHub runners this can take longer than the old 30-second health window.
+container_exited=false
+for _ in $(seq 1 120); do
   if docker exec "$CONTAINER" /usr/local/bin/plain-healthcheck >/dev/null 2>&1; then
     echo "DEB SMOKE PASSED: suite=$SUITE"
     exit 0
   fi
+  if [[ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" != "true" ]]; then
+    echo "DEB SMOKE: container exited before becoming healthy: suite=$SUITE" >&2
+    container_exited=true
+    break
+  fi
   sleep 1
 done
 
+if [[ "$container_exited" == false ]]; then
+  echo "DEB SMOKE: container did not become healthy within 120 seconds: suite=$SUITE" >&2
+fi
 docker exec "$CONTAINER" sh -c 'cat /tmp/bridge.log' >&2 || true
 docker logs "$CONTAINER" >&2 || true
 echo "DEB SMOKE FAILED: suite=$SUITE" >&2
