@@ -55,7 +55,7 @@ func TestUpdateAgentsAllUsesRequestedAndLatestVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	argsPath := filepath.Join(root, "pnpm-args")
-	script := "#!/bin/sh\nprintf '%s\n' \"$@\" > \"$AGENT_ARGS_PATH\"\n/bin/mkdir -p node_modules/.bin\nfor agent in claude codex opencode; do printf ready > node_modules/.bin/$agent; done\nprintf lock > pnpm-lock.yaml\n"
+	script := "#!/bin/sh\nprintf '%s\n' \"$@\" > \"$AGENT_ARGS_PATH\"\n/bin/mkdir -p node_modules/.bin\nfor agent in claude codex; do printf ready > node_modules/.bin/$agent; done\nprintf '#!/bin/sh\necho \"opencode v3.1.0\"\n' > node_modules/.bin/opencode\n/bin/chmod +x node_modules/.bin/opencode\nprintf lock > pnpm-lock.yaml\n"
 	if err := os.WriteFile(filepath.Join(bin, "corepack"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +87,82 @@ func TestUpdateAgentsAllUsesRequestedAndLatestVersions(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(live, "node_modules", ".bin", name)); err != nil {
 			t.Errorf("missing installed %s: %v", name, err)
 		}
+	}
+}
+
+func TestUpdateAgentsMigratesOpenCodeAndRetainsBuildPermission(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell command fixture")
+	}
+	root := t.TempDir()
+	live, bin := filepath.Join(root, "runtime"), filepath.Join(root, "bin")
+	for _, dir := range []string{live, bin} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldManifest := `{"private":true,"dependencies":{"opencode-ai":"1.19.6","@openai/codex":"1.4.0"}}`
+	if err := os.WriteFile(filepath.Join(live, "package.json"), []byte(oldManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+case " $* " in
+  *" @opencode/cli@2.4.5 "*)
+    /usr/bin/grep -q '"opencode-ai"' package.json && exit 20
+    printf '{"private":true,"dependencies":{"@opencode/cli":"2.4.5","@openai/codex":"1.4.0"}}\n' > package.json
+    printf 'allowBuilds:\n  "@opencode/cli": true\n' > pnpm-workspace.yaml
+    ;;
+  *" @openai/codex@1.4.0 "*)
+    /usr/bin/grep -q '@opencode/cli' pnpm-workspace.yaml || exit 21
+    printf '{"private":true,"dependencies":{"@opencode/cli":"2.4.5","@openai/codex":"1.4.0"}}\n' > package.json
+    ;;
+  *) exit 22 ;;
+esac
+/bin/mkdir -p node_modules/.bin
+printf '#!/bin/sh\necho "opencode v2.4.5"\n' > node_modules/.bin/opencode
+/bin/chmod +x node_modules/.bin/opencode
+printf ready > node_modules/.bin/codex
+printf lock > pnpm-lock.yaml
+`
+	if err := os.WriteFile(filepath.Join(bin, "corepack"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	if err := installAgentPackages(cmd, live, []string{"opencode"}, []string{"@opencode/cli@2.4.5"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := installAgentPackages(cmd, live, []string{"codex"}, []string{"@openai/codex@1.4.0"}); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(live, "package.json"))
+	if err != nil || !strings.Contains(string(manifest), `"@opencode/cli"`) || strings.Contains(string(manifest), `"opencode-ai"`) {
+		t.Fatalf("migrated manifest = %q, %v", manifest, err)
+	}
+	workspace, err := os.ReadFile(filepath.Join(live, "pnpm-workspace.yaml"))
+	if err != nil || !strings.Contains(string(workspace), "@opencode/cli") {
+		t.Fatalf("build permission was lost: %q, %v", workspace, err)
+	}
+	if err := verifyStagedOpenCode(context.Background(), live, "2.4.5"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifyStagedOpenCodeRejectsLegacyBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell command fixture")
+	}
+	stage := t.TempDir()
+	bin := filepath.Join(stage, "node_modules", ".bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\necho '1.19.6'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyStagedOpenCode(context.Background(), stage, "2.4.5"); err == nil || !strings.Contains(err.Error(), "want") {
+		t.Fatalf("expected v1 collision to be rejected, got %v", err)
 	}
 }
 

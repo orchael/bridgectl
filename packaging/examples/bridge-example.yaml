@@ -99,12 +99,12 @@ providers:
 #     required_env: ["CLAUDE_CODE_OAUTH_TOKEN"]
 #     prompt_pattern: '(?m)(❯|>\s*$)'
 
-# Uncomment to enable OpenCode (requires OPENAI_API_KEY or CLAUDE_CODE_OAUTH_TOKEN):
+# Uncomment to enable OpenCode v2 (OPENAI_API_KEY, ANTHROPIC_API_KEY, or native OpenCode login):
 # OpenCode ships as a native binary installed via npm — no Node.js invocation needed.
 #
 #   opencode:
 #     binary: "./node_modules/.bin/opencode"
-#     args: []
+#     args: ["--standalone"]
 #     startup_timeout: "45s"
 #     startup_probe: "output"
 

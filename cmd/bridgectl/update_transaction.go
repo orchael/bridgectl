@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-var agentRuntimeItems = []string{"package.json", "pnpm-lock.yaml", "node_modules"}
+var agentRuntimeItems = []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "node_modules"}
 
 type agentUpdateTransaction struct {
 	Backup string          `json:"backup"`

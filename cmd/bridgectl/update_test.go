@@ -396,7 +396,7 @@ func TestSwapAgentRuntimeRollsBackOnMissingStagedModules(t *testing.T) {
 }
 
 func TestRecoverAgentRuntimeAtSwapBoundaries(t *testing.T) {
-	for _, moved := range []int{0, 1, 2, 3, 4, 5, 6} {
+	for moved := 0; moved <= 2*len(agentRuntimeItems); moved++ {
 		t.Run(fmt.Sprint(moved), func(t *testing.T) {
 			root := t.TempDir()
 			live, backup := filepath.Join(root, "live"), filepath.Join(root, ".bridgectl-agents-backup-test")
@@ -417,7 +417,7 @@ func TestRecoverAgentRuntimeAtSwapBoundaries(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			txn := agentUpdateTransaction{Backup: backup, State: "in_progress", Had: map[string]bool{"package.json": true, "pnpm-lock.yaml": true, "node_modules": true}}
+			txn := agentUpdateTransaction{Backup: backup, State: "in_progress", Had: map[string]bool{"package.json": true, "pnpm-lock.yaml": true, "pnpm-workspace.yaml": true, "node_modules": true}}
 			if err := atomicJSON(agentUpdateMarker(live), txn); err != nil {
 				t.Fatal(err)
 			}
@@ -439,7 +439,7 @@ func TestRecoverAgentRuntimeAtSwapBoundaries(t *testing.T) {
 			if err := recoverAgentRuntime(live); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range agentRuntimeItems[:2] {
+			for _, name := range agentRuntimeItems[:3] {
 				got, err := os.ReadFile(filepath.Join(live, name))
 				if err != nil || string(got) != "old" {
 					t.Fatalf("%s = %q, %v", name, got, err)
