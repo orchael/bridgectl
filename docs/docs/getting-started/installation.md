@@ -43,8 +43,8 @@ bridgectl update
 
 `update` stops without changing anything if sessions are active, because the
 server restart ends them; `bridgectl update --force` continues anyway. It then
-upgrades the package (using `sudo` for apt), restarts the active
-`bridgectl.service` user unit (including its old `bridge.service` alias) on the new binary, and ends
+upgrades the package (using `sudo` for apt), restarts the user unit that owns
+the running server (`bridge.service` or `bridgectl.service`) on the new binary, and ends
 with `bridgectl doctor` so you can confirm the server runs the new version. See
 the [CLI update reference](../reference/cli.md#updates).
 
@@ -57,20 +57,31 @@ hand after active sessions finish:
 ```bash
 bridgectl session list
 systemctl --user status bridge.service bridgectl.service
+systemctl --user show bridge.service bridgectl.service -p FragmentPath -p MainPID
 systemctl --user daemon-reload
 ```
 
-Then restart the active service. For a standalone package installation:
+Then restart only the unit that owns the running server. If both names report
+the same `FragmentPath`, they are aliases; use `bridgectl.service`. If an
+independent user-owned `bridge.service` is active, restart that unit instead.
+For a standalone package installation using the alias:
 
 ```bash
 systemctl --user restart bridgectl.service
 bridgectl doctor
 ```
 
-For a managed desktop with user drop-ins:
+For a managed desktop with `bridgectl.service` user drop-ins:
 
 ```bash
 systemctl --user restart bridgectl.service
+bridgectl doctor
+```
+
+For an independent active legacy unit:
+
+```bash
+systemctl --user restart bridge.service
 bridgectl doctor
 ```
 

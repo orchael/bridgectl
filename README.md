@@ -565,9 +565,10 @@ an alias for existing enabled installations; enable only one name per user.
 The unit loads `~/.config/bridgectl/agents.env` when present. Managed hosts can
 add systemd user drop-ins for their configuration and credentials.
 If a source install previously created `~/.config/systemd/user/bridge.service`,
-`make install-user-service` stops before installing the new unit. Finish active
-sessions first, then follow the migration commands it prints. Preserve any
-custom settings from the old unit in a `bridgectl.service` drop-in.
+`make install-user-service` stops before installing the new unit. It also leaves
+an existing customized `bridgectl.service` untouched. Finish active sessions
+first, then follow the legacy migration commands it prints. Preserve any custom
+settings from the old unit in a `bridgectl.service` drop-in.
 
 **Supported Ubuntu suites:** `noble` (24.04 LTS) and `plucky` (25.04). Replace `noble` above with `plucky` if you are on Ubuntu 25.04. The repository does not publish a `stable` or `jammy` suite — using any other suite name will result in a "does not have a Release file" error from apt.
 

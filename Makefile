@@ -734,6 +734,7 @@ install-user-service:
 	elif [ "$$OS" = "Linux" ]; then \
 		mkdir -p ~/.config/systemd/user; \
 		legacy=~/.config/systemd/user/bridge.service; \
+		canonical=~/.config/systemd/user/bridgectl.service; \
 		if [ -e "$$legacy" ] && [ ! -L "$$legacy" ]; then \
 			echo "Existing user bridge.service found at $$legacy; leaving it in place."; \
 			echo "After active sessions finish, preserve any custom settings, then run:"; \
@@ -743,7 +744,12 @@ install-user-service:
 			echo "  systemctl --user enable --now bridgectl.service"; \
 			exit 1; \
 		fi; \
-		cp packaging/bridgectl.user.service ~/.config/systemd/user/bridgectl.service; \
+		if [ -e "$$canonical" ] || [ -L "$$canonical" ]; then \
+			echo "Existing user bridgectl.service found at $$canonical; leaving it in place."; \
+			echo "Review its settings and EnvironmentFile before changing it; preserve custom settings in a drop-in."; \
+			exit 1; \
+		fi; \
+		cp packaging/bridgectl.user.service "$$canonical"; \
 		if [ ! -e "$$legacy" ] && [ ! -L "$$legacy" ]; then \
 			ln -s bridgectl.service "$$legacy"; \
 		fi; \
