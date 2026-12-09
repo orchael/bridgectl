@@ -56,6 +56,11 @@ func recoverAgentRuntime(runtimeDir string) error {
 	}
 	if txn.State == "in_progress" {
 		for _, name := range agentRuntimeItems {
+			had, recorded := txn.Had[name]
+			if !recorded {
+				// Transactions written before this item was tracked must leave it alone.
+				continue
+			}
 			live, old := filepath.Join(runtimeDir, name), filepath.Join(txn.Backup, name)
 			_, oldErr := os.Lstat(old)
 			if oldErr != nil && !errors.Is(oldErr, os.ErrNotExist) {
@@ -65,10 +70,10 @@ func recoverAgentRuntime(runtimeDir string) error {
 			if liveErr != nil && !errors.Is(liveErr, os.ErrNotExist) {
 				return liveErr
 			}
-			if txn.Had[name] && errors.Is(oldErr, os.ErrNotExist) && errors.Is(liveErr, os.ErrNotExist) {
+			if had && errors.Is(oldErr, os.ErrNotExist) && errors.Is(liveErr, os.ErrNotExist) {
 				return fmt.Errorf("cannot restore %s: both live and backup are missing", name)
 			}
-			if oldErr == nil || !txn.Had[name] {
+			if oldErr == nil || !had {
 				if liveErr == nil {
 					if err := os.RemoveAll(live); err != nil {
 						return fmt.Errorf("remove staged %s: %w", name, err)

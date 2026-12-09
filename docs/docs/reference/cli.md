@@ -148,6 +148,13 @@ and installs the selected agents. An existing directory with other files but
 no `package.json` is rejected to avoid overwriting a partial runtime. The user
 running the command must be able to write there. Pause new session launches
 while the runtime files are replaced.
+Before upgrading OpenCode from v1, check the discovered server `bridge.yaml`.
+If `providers.opencode.binary` points to `opencode-ai` or its `args` are empty,
+set `binary: "./node_modules/.bin/opencode"` and
+`args: ["--standalone"]`. Remove an `OPENAI_API_KEY`-only `required_env` if the
+daemon will use Anthropic credentials. The updater refuses a v1 OpenCode
+configuration before changing the runtime. After updating OpenCode, restart
+the daemon when its sessions can be stopped so it loads the new configuration.
 The default directory is `runtime.provider_root` from the discovered server
 config when set, otherwise `$XDG_DATA_HOME/bridgectl/providers` or
 `~/.local/share/bridgectl/providers`. Configure `runtime.provider_root` if

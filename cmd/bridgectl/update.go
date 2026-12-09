@@ -855,6 +855,35 @@ func defaultAgentRuntimeDir() string {
 	return filepath.Join(home, ".local", "share", "bridgectl", "providers")
 }
 
+func validateOpenCodeConfigForAgentUpdate(configPath, runtimeDir string, explicitRuntimeDir bool) error {
+	if configPath == "" {
+		return nil
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return fmt.Errorf("read server config before OpenCode update: %w", err)
+	}
+	if explicitRuntimeDir && (cfg.Runtime.ProviderRoot == "" || canonicalLaunchPath(cfg.Runtime.ProviderRoot) != canonicalLaunchPath(runtimeDir)) {
+		return nil // This update targets a different provider runtime.
+	}
+	providerCfg, configured := cfg.Providers["opencode"]
+	if !configured {
+		return nil
+	}
+	legacyBinary := strings.Contains(providerCfg.Binary, "opencode-ai")
+	standalone := false
+	for _, arg := range providerCfg.Args {
+		if arg == "--standalone" {
+			standalone = true
+			break
+		}
+	}
+	if legacyBinary || (providerCfg.Transport != "opencode_server" && !standalone) {
+		return fmt.Errorf("OpenCode config %s still uses a v1 binary or shared-service args; set providers.opencode.binary to ./node_modules/.bin/opencode and providers.opencode.args to [\"--standalone\"], then retry the agent update and restart the daemon", configPath)
+	}
+	return nil
+}
+
 func newUpdateAgentsCmd() *cobra.Command {
 	var versionFlag, runtimeDir string
 	var claudeVersion, codexVersion, opencodeVersion string
@@ -884,6 +913,7 @@ func newUpdateAgentsCmd() *cobra.Command {
 		if versionFlag != "" && versions[selection] != "" {
 			return fmt.Errorf("use either --version or --%s-version", selection)
 		}
+		explicitRuntimeDir := runtimeDir != ""
 		if runtimeDir == "" {
 			runtimeDir = defaultAgentRuntimeDir()
 		}
@@ -900,6 +930,14 @@ func newUpdateAgentsCmd() *cobra.Command {
 		selected := []string{selection}
 		if selection == "all" {
 			selected = []string{"claude", "codex", "opencode"}
+		}
+		for _, name := range selected {
+			if name == "opencode" {
+				if err := validateOpenCodeConfigForAgentUpdate(defaultServerConfigPath(localserver.StateDir()), runtimeDir, explicitRuntimeDir); err != nil {
+					return err
+				}
+				break
+			}
 		}
 		var packages []string
 		for _, name := range selected {
