@@ -1,6 +1,7 @@
 package localserver
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/orchael/bridgectl/internal/bridge"
@@ -26,4 +27,20 @@ func TestDefaultProvidersReportInteraction(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenCodeV2DefaultUsesPrivateServer(t *testing.T) {
+	for _, def := range knownProviders() {
+		if def.ID != "opencode" {
+			continue
+		}
+		if !slices.Contains(def.Args, "--standalone") {
+			t.Fatalf("OpenCode args %q must use a private server so session credentials reach the model", def.Args)
+		}
+		if len(def.RequiredEnv) != 0 {
+			t.Fatalf("OpenCode must allow either OpenAI or Anthropic auth: required env %q", def.RequiredEnv)
+		}
+		return
+	}
+	t.Fatal("OpenCode missing from known providers")
 }

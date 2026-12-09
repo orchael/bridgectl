@@ -1823,7 +1823,7 @@ func knownProviders() []providerDef {
 		{
 			ID:             "opencode",
 			Binary:         "opencode",
-			Args:           nil,
+			Args:           []string{"--standalone"},
 			StartupTimeout: 60 * time.Second,
 			StartupProbe:   "output",
 			PromptPattern:  `❯`,

@@ -239,6 +239,11 @@ dev-session-claude: dev-server-start dev-check
 dev-session-codex: dev-server-start dev-check
 	$(DEV_BRIDGECTL) session start --provider codex "$(DEV_REPO)"
 
+.PHONY: dev-session-opencode
+dev-session-opencode: dev-server-start
+	@command -v opencode >/dev/null 2>&1 || { echo "OpenCode v2 is not on PATH" >&2; exit 1; }
+	$(DEV_BRIDGECTL) session start --provider opencode "$(DEV_REPO)"
+
 .PHONY: deps setup
 setup:
 	bash ./scripts/setup-go-path.sh
