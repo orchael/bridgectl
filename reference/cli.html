@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">CLI Reference | Bridgectl</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://orchael.github.io/bridgectl/reference/cli"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="CLI Reference | Bridgectl"><meta data-rh="true" name="description" content="The main CLI is bridgectl. Build it with make build-cli."><meta data-rh="true" property="og:description" content="The main CLI is bridgectl. Build it with make build-cli."><link data-rh="true" rel="canonical" href="https://orchael.github.io/bridgectl/reference/cli"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/cli" hreflang="en"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/cli" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"CLI Reference","item":"https://orchael.github.io/bridgectl/reference/cli"}]}</script><link rel="stylesheet" href="/bridgectl/assets/css/styles.4c9ca108.css">
-<script src="/bridgectl/assets/js/runtime~main.d7fb2e64.js" defer="defer"></script>
-<script src="/bridgectl/assets/js/main.54b49004.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/runtime~main.043b6844.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/main.1471c1b7.js" defer="defer"></script>
 </head>
 <body>
 <svg style="display: none;"><defs>
@@ -136,7 +136,7 @@ process, then waits up to 60 seconds for it to report the new version:</p>
 <ul>
 <li class="">Linux: the systemd user unit, under your own user manager, whose cgroup
 contains the server process,
-<code>bridge.service</code> (package) or <code>bridgectl.service</code> (ai-desktop), with
+<code>bridgectl.service</code> (including the old <code>bridge.service</code> alias), with
 <code>systemctl --user daemon-reload</code> and <code>systemctl --user restart</code>.</li>
 <li class="">macOS: the <code>bridgectl server install-agent</code> launch agent, when its job
 runs the server process, with <code>launchctl bootout</code> and <code>launchctl bootstrap</code>. The Homebrew cask&#x27;s uninstall step boots the agent out during
@@ -221,7 +221,7 @@ They never fall back to the direct process commands: if the unit or agent is not
 installed, or <code>systemctl</code>/<code>launchctl</code> fails, the command exits with an error that
 names the failure, how to fix it (for example
 <code>bridgectl server install-agent --start</code> on macOS, or
-<code>systemctl --user enable --now bridge.service</code> on Linux), and the <code>--direct</code>
+<code>systemctl --user enable --now bridgectl.service</code> on Linux), and the <code>--direct</code>
 commands to use instead. Use <code>--direct</code>
 to run the foreground server or signal its PID, including when testing with a
 separate state directory. When <code>BRIDGECTL_STATE_DIR</code> is set, <code>server start</code> and
@@ -230,8 +230,9 @@ Server configuration flags apply only with <code>--direct</code>
 when a managed service is installed; configure the service itself for managed
 starts. The packaged systemd unit and installed launch agent invoke
 <code>server start --direct</code> to avoid delegating back to their managers.
-When both Linux
-user units are installed, only the active one is selected automatically.</p>
+The old <code>bridge.service</code> package name is an alias of <code>bridgectl.service</code> and
+does not start a second server. A masked alias is skipped when the canonical
+unit is loaded; desktopctl hosts may retain that mask during migration.</p>
 <p>Common server flags:</p>
 <table><thead><tr><th>Flag</th><th>Description</th></tr></thead><tbody><tr><td><code>--listen &lt;addr&gt;</code></td><td>Enables secure TCP mode, for example <code>0.0.0.0:9445</code> or a Tailscale IP.</td></tr><tr><td><code>--san &lt;name&gt;</code></td><td>Adds DNS names or IP addresses to the server certificate. Repeat or pass comma-separated values.</td></tr><tr><td><code>--config &lt;path&gt;</code></td><td>Loads a YAML config. If omitted, the server checks user config locations.</td></tr><tr><td><code>--db-path &lt;path&gt;</code></td><td>Enables persisted session metadata and PTY history.</td></tr><tr><td><code>--step-ca-url &lt;url&gt;</code></td><td>Uses Step CA for server certificate issuance.</td></tr><tr><td><code>--step-ca-root &lt;path&gt;</code></td><td>Root certificate for the Step CA.</td></tr><tr><td><code>--step-ca-provisioner &lt;name&gt;</code></td><td>Step CA provisioner, such as <code>bridge-jwk</code> or <code>acme</code>.</td></tr></tbody></table>
 <h2 class="anchor anchorTargetStickyNavbar_lel1" id="client-credential-commands">Client Credential Commands<a href="#client-credential-commands" class="hash-link" aria-label="Direct link to Client Credential Commands" title="Direct link to Client Credential Commands" translate="no">​</a></h2>
