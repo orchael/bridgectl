@@ -324,6 +324,11 @@ type LoggingConfig struct {
 
 // Load reads and parses a YAML configuration file.
 func Load(path string) (*Config, error) {
+	return LoadWithEnv(path, os.Getenv)
+}
+
+// LoadWithEnv loads a configuration using getenv to expand runtime paths.
+func LoadWithEnv(path string, getenv func(string) string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
@@ -354,7 +359,7 @@ func Load(path string) (*Config, error) {
 	}
 	applyDefaults(cfg)
 	synthesizeSecurity(cfg)
-	if err := expandRuntimeConfig(cfg); err != nil {
+	if err := expandRuntimeConfig(cfg, getenv); err != nil {
 		return nil, err
 	}
 	if err := validate(cfg); err != nil {
@@ -568,11 +573,11 @@ func applyDefaults(cfg *Config) {
 	}
 }
 
-func expandRuntimeConfig(cfg *Config) error {
+func expandRuntimeConfig(cfg *Config, getenv func(string) string) error {
 	if cfg.Runtime.ProviderRoot == "" {
 		return nil
 	}
-	expanded, err := expandProviderRoot(cfg.Runtime.ProviderRoot)
+	expanded, err := expandProviderRoot(cfg.Runtime.ProviderRoot, getenv)
 	if err != nil {
 		return err
 	}
@@ -580,12 +585,12 @@ func expandRuntimeConfig(cfg *Config) error {
 	return nil
 }
 
-func expandProviderRoot(root string) (string, error) {
+func expandProviderRoot(root string, getenv func(string) string) (string, error) {
 	var missing []string
 	expanded := os.Expand(root, func(name string) string {
 		switch name {
 		case "HOME", "XDG_DATA_HOME":
-			value := os.Getenv(name)
+			value := getenv(name)
 			if value == "" {
 				missing = append(missing, name)
 			}

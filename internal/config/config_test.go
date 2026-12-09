@@ -926,6 +926,25 @@ sessions:
 	}
 }
 
+func TestLoadWithEnvUsesProvidedHome(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge.yaml")
+	if err := os.WriteFile(path, []byte("runtime:\n  provider_root: $HOME/providers\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadWithEnv(path, func(key string) string {
+		if key == "HOME" {
+			return "/desktop-user"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Runtime.ProviderRoot != "/desktop-user/providers" {
+		t.Fatalf("provider root = %q", cfg.Runtime.ProviderRoot)
+	}
+}
+
 func TestLoadValidateCertDurations(t *testing.T) {
 	base := `
 server:

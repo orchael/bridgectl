@@ -152,6 +152,13 @@ The default directory is `runtime.provider_root` from the discovered server
 config when set, otherwise `$XDG_DATA_HOME/bridgectl/providers` or
 `~/.local/share/bridgectl/providers`. Configure `runtime.provider_root` if
 you use a custom directory so the daemon launches the updated CLIs.
+With sudo, discovery uses the invoking user's `~/.config/bridgectl/bridge.yaml`
+or `config.yaml` and expands `$HOME` using that user's home. For a server
+using a different config, pass `--server-config /absolute/path/to/config.yaml`,
+or select the target directly with `--runtime-dir`. A config using
+`$XDG_DATA_HOME` needs `--runtime-dir` under sudo because the user's XDG
+environment cannot be reliably recovered. Invalid discovered configs cause
+an error rather than silently updating a different directory.
 `--version` requires one agent; an all-agent update can pin individual agents
 with `--claude-version`, `--codex-version`, or `--opencode-version` while the
 others use npm's latest version. Gemini uses the native `agy` binary and is

@@ -32,6 +32,33 @@ func TestLoadUpdateConfig(t *testing.T) {
 	}
 }
 
+func TestDefaultAgentRuntimeDir(t *testing.T) {
+	t.Setenv("SUDO_USER", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+	configPath := filepath.Join(t.TempDir(), "server.yaml")
+	for _, tc := range []struct {
+		name, content, want string
+		wantErr             bool
+	}{
+		{name: "configured", content: "runtime:\n  provider_root: /opt/bridgectl\n", want: "/opt/bridgectl"},
+		{name: "home expansion", content: "runtime:\n  provider_root: $HOME/providers\n", want: filepath.Join(home, "providers")},
+		{name: "fallback", content: "providers: {}\n", want: filepath.Join(home, ".local/share/bridgectl/providers")},
+		{name: "invalid config", content: "runtime: [", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(configPath, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := defaultAgentRuntimeDir(configPath)
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Fatalf("runtime = %q, %v; want %q, error=%v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestLoadUpdateConfigRejectsUnknownAndInsecureFields(t *testing.T) {
 	for _, content := range []string{"version: 1\nupdate:\n  logni: true\n", "version: 1\nupdate:\n  bridge: http://bridge.example\n", "version: 2\nupdate:\n  doctor: true\n"} {
 		path := filepath.Join(t.TempDir(), "update.yaml")

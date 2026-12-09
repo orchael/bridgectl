@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -744,21 +745,59 @@ func npmVersion(ctx context.Context, client *http.Client, registry, pkg, version
 	return result.Version, nil
 }
 
-func defaultAgentRuntimeDir() string {
-	if path := defaultServerConfigPath(localserver.StateDir()); path != "" {
-		if cfg, err := config.Load(path); err == nil && cfg.Runtime.ProviderRoot != "" {
-			return cfg.Runtime.ProviderRoot
+func defaultAgentRuntimeDir(serverConfig string) (string, error) {
+	getenv := os.Getenv
+	if sudoUser := os.Getenv("SUDO_USER"); os.Geteuid() == 0 && sudoUser != "" && sudoUser != "root" {
+		u, err := user.Lookup(sudoUser)
+		if err != nil || u.HomeDir == "" {
+			return "", fmt.Errorf("cannot determine home directory for sudo user %q; use --runtime-dir", sudoUser)
+		}
+		getenv = func(key string) string {
+			switch key {
+			case "HOME":
+				return u.HomeDir
+			case "XDG_DATA_HOME":
+				return "" // sudo does not reliably preserve the user's XDG environment.
+			default:
+				return os.Getenv(key)
+			}
+		}
+		if serverConfig == "" {
+			for _, name := range []string{"bridge.yaml", "config.yaml"} {
+				path := filepath.Join(u.HomeDir, ".config", "bridgectl", name)
+				if _, err := os.Stat(path); err == nil {
+					serverConfig = path
+					break
+				}
+			}
+			if serverConfig == "" {
+				return "", fmt.Errorf("no server config found for sudo user %q; use --server-config or --runtime-dir", sudoUser)
+			}
+		}
+	} else if serverConfig == "" {
+		serverConfig = defaultServerConfigPath(localserver.StateDir())
+	}
+	if serverConfig != "" {
+		cfg, err := config.LoadWithEnv(serverConfig, getenv)
+		if err != nil {
+			return "", fmt.Errorf("load server config %q: %w", serverConfig, err)
+		}
+		if cfg.Runtime.ProviderRoot != "" {
+			return cfg.Runtime.ProviderRoot, nil
 		}
 	}
-	if data := os.Getenv("XDG_DATA_HOME"); data != "" {
-		return filepath.Join(data, "bridgectl", "providers")
+	if data := getenv("XDG_DATA_HOME"); data != "" {
+		return filepath.Join(data, "bridgectl", "providers"), nil
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "share", "bridgectl", "providers")
+	home := getenv("HOME")
+	if home == "" {
+		return "", errors.New("HOME is unset; use --runtime-dir")
+	}
+	return filepath.Join(home, ".local", "share", "bridgectl", "providers"), nil
 }
 
 func newUpdateAgentsCmd() *cobra.Command {
-	var versionFlag, runtimeDir string
+	var versionFlag, runtimeDir, serverConfig string
 	var claudeVersion, codexVersion, opencodeVersion string
 	cmd := &cobra.Command{Use: "agents [all|claude|codex|opencode]", Short: "Install npm agent versions into the provider runtime", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		selection := "all"
@@ -787,7 +826,11 @@ func newUpdateAgentsCmd() *cobra.Command {
 			return fmt.Errorf("use either --version or --%s-version", selection)
 		}
 		if runtimeDir == "" {
-			runtimeDir = defaultAgentRuntimeDir()
+			var err error
+			runtimeDir, err = defaultAgentRuntimeDir(serverConfig)
+			if err != nil {
+				return err
+			}
 		}
 		if !filepath.IsAbs(runtimeDir) {
 			return errors.New("--runtime-dir must be absolute")
@@ -824,5 +867,6 @@ func newUpdateAgentsCmd() *cobra.Command {
 	cmd.Flags().StringVar(&codexVersion, "codex-version", "", "exact Codex version for an all-agent update")
 	cmd.Flags().StringVar(&opencodeVersion, "opencode-version", "", "exact OpenCode version for an all-agent update")
 	cmd.Flags().StringVar(&runtimeDir, "runtime-dir", "", "provider runtime directory (default: user data directory)")
+	cmd.Flags().StringVar(&serverConfig, "server-config", "", "server YAML config used to discover the provider runtime")
 	return cmd
 }
