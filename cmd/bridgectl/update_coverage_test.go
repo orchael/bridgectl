@@ -23,7 +23,7 @@ func TestUpdateAgentsAllUsesRequestedAndLatestVersions(t *testing.T) {
 	wantPaths := map[string]string{
 		"/@anthropic-ai%2Fclaude-code/2.0.0": "2.0.0",
 		"/@openai%2Fcodex/latest":            "1.4.0",
-		"/opencode-ai/latest":                "3.1.0",
+		"/@opencode%2Fcli/latest":            "3.1.0",
 	}
 	seen := map[string]bool{}
 	var seenMu sync.Mutex
@@ -75,10 +75,13 @@ func TestUpdateAgentsAllUsesRequestedAndLatestVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"@anthropic-ai/claude-code@2.0.0", "@openai/codex@1.4.0", "opencode-ai@3.1.0"} {
+	for _, want := range []string{"@anthropic-ai/claude-code@2.0.0", "@openai/codex@1.4.0", "@opencode/cli@3.1.0"} {
 		if !strings.Contains(string(args), want+"\n") {
 			t.Errorf("missing %s in pnpm args %q", want, args)
 		}
+	}
+	if !strings.Contains(string(args), "--allow-build=@opencode/cli\n") {
+		t.Errorf("missing OpenCode native postinstall allowance in pnpm args %q", args)
 	}
 	for _, name := range []string{"claude", "codex", "opencode"} {
 		if _, err := os.Stat(filepath.Join(live, "node_modules", ".bin", name)); err != nil {

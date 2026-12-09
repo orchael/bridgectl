@@ -575,9 +575,9 @@ func installVersionedBrewCask(cmd *cobra.Command, v string) error {
 	return err
 }
 
-var agentPackages = map[string]string{"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex", "opencode": "opencode-ai"}
+var agentPackages = map[string]string{"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex", "opencode": "@opencode/cli"}
 
-var agentBinaries = map[string]string{"@anthropic-ai/claude-code": "claude", "@openai/codex": "codex", "opencode-ai": "opencode"}
+var agentBinaries = map[string]string{"@anthropic-ai/claude-code": "claude", "@openai/codex": "codex", "@opencode/cli": "opencode"}
 
 var npmRegistryURL = "https://registry.npmjs.org"
 
@@ -646,6 +646,13 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 		}
 	}
 	installArgs := []string{"pnpm", "add", "--save-exact", "--prod"}
+	for _, name := range selected {
+		if name == "opencode" {
+			// OpenCode v2 selects its native executable in postinstall.
+			installArgs = append(installArgs, "--allow-build=@opencode/cli")
+			break
+		}
+	}
 	if _, err := os.Stat(filepath.Join(stage, "pnpm-workspace.yaml")); err == nil {
 		installArgs = append(installArgs, "--workspace-root")
 	} else if !errors.Is(err, os.ErrNotExist) {

@@ -501,10 +501,13 @@ The released binaries are signed with a Developer ID certificate and notarized b
 
 The bridgectl Homebrew package does **not** install provider CLIs. Install
 Node.js 24 for the Node-based providers and install OpenCode v2 separately;
-bridgectl launches its `opencode` executable directly:
+bridgectl launches its `opencode` executable directly. The repository's
+`pnpm install --frozen-lockfile` installs pinned OpenCode v2 from
+`@opencode/cli`; for a machine-wide executable, use the official Homebrew tap:
 
 ```bash
 brew install node@24
+brew install anomalyco/tap/opencode-v2
 ```
 
 **Run the daemon at login (optional):**
@@ -776,7 +779,7 @@ Full documentation source: [docs/docs/intro.md](docs/docs/intro.md)
 | Provider | Binary | Required auth |
 |----------|--------|---------------|
 | `claude` | `./node_modules/.bin/claude` | `CLAUDE_CODE_OAUTH_TOKEN` |
-| `opencode` | `opencode` v2, launched with `--standalone` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or native OpenCode login |
+| `opencode` | `./node_modules/.bin/opencode` v2 in repository configs, launched with `--standalone` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or native OpenCode login |
 | `codex` | `./node_modules/.bin/codex` | Existing account, `CODEX_AUTH`, or API key ([precedence](docs/docs/reference/configuration.md#codex-authentication)) |
 | `gemini` | `agy` | OAuth2 credentials (`~/.gemini/oauth_creds.json`) |
 

@@ -73,10 +73,13 @@ is a separate workflow for development certificates, provider CLIs, and host set
 
 ## Install Provider CLIs
 
-The repository pins the provider CLIs in the root `package.json`.
+The repository pins the provider CLIs in the root `package.json`, including
+OpenCode v2 via `@opencode/cli`. The repository config launches its local
+`node_modules/.bin/opencode` binary with `--standalone`.
 
 ```bash
 pnpm install --frozen-lockfile
+./node_modules/.bin/opencode --version # must print 2.x
 ```
 
 Export the provider credentials that match the provider you plan to run:

@@ -17,7 +17,8 @@ transport is incomplete and is not part of this acceptance test.
 
 ## Isolated production Bridge run
 
-1. Confirm `opencode --version` reports v2, and build this checkout's
+1. Install the repository's pinned provider CLIs, confirm
+   `./node_modules/.bin/opencode --version` reports v2, and build this checkout's
    `bin/bridgectl`. Use a unique `DEV_STATE_DIR` and a scratch repository.
    Seed `DEV_STATE_DIR/bridge.yaml` from `config/bridge-repo-dev.yaml` before
    login. Never run the test against the installed bridgectl service.

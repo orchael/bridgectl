@@ -63,7 +63,7 @@ func TestNpmVersionRejectsMissingVersion(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	_, err := npmVersion(context.Background(), server.Client(), server.URL, "opencode-ai", "99.0.0")
+	_, err := npmVersion(context.Background(), server.Client(), server.URL, "@opencode/cli", "99.0.0")
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("expected missing version error, got %v", err)
 	}

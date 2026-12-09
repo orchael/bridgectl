@@ -50,7 +50,7 @@ providers:
     fallbacks: ["codex"]
     prompt_pattern: "(?m)(❯|>\\s*$)"
   opencode:
-    binary: "opencode"
+    binary: "./node_modules/.bin/opencode"
     args: ["--standalone"]
     startup_timeout: "45s"
     startup_probe: "output"
