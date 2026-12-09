@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,11 +20,11 @@ import (
 // Launch settings are separate from daemon configuration. The repository file
 // can set session defaults without changing a running daemon.
 type launchSettings struct {
-	Shell   string                `yaml:"shell"`
-	Setup   []string              `yaml:"setup"`
-	Env     map[string]string     `yaml:"env"`
-	Timeout string                `yaml:"timeout"`
-	Secrets *launchSecretSettings `yaml:"secrets"`
+	Shell   string            `yaml:"shell"`
+	Setup   []string          `yaml:"setup"`
+	Env     map[string]string `yaml:"env"`
+	Timeout string            `yaml:"timeout"`
+	Secrets *launchSecrets    `yaml:"secrets"`
 	Project struct {
 		ID string `yaml:"id"`
 	} `yaml:"project"`
@@ -36,14 +37,14 @@ type launchSettings struct {
 	} `yaml:"bridge"`
 }
 
-// launchSecretSettings mirrors the supported user-config secret shape. The
-// launch resolver does not fetch secrets, but it must accept the same config
-// file as the project setup coordinator.
-type launchSecretSettings struct {
-	AWS *launchAWSSecretSettings `yaml:"aws"`
+// launchSecrets mirrors reposetup's secret configuration. It is typed rather
+// than a *yaml.Node because yaml.v3's KnownFields mode decodes a Node field as
+// a plain struct and rejects every key inside it.
+type launchSecrets struct {
+	AWS *launchAWSSecrets `yaml:"aws"`
 }
 
-type launchAWSSecretSettings struct {
+type launchAWSSecrets struct {
 	Names   []string `yaml:"names"`
 	Region  string   `yaml:"region"`
 	Profile string   `yaml:"profile"`
@@ -266,10 +267,15 @@ func loadUserLaunchConfig() (*userLaunchConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
+	return parseUserLaunchConfig(path, data)
+}
+
+func parseUserLaunchConfig(path string, data []byte) (*userLaunchConfig, error) {
 	var cfg userLaunchConfig
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil {
+	// An empty file (or one holding only comments) is an empty configuration.
+	if err := decodeSingleYAMLDocument(decoder, &cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	for name, project := range cfg.Projects {
@@ -278,6 +284,26 @@ func loadUserLaunchConfig() (*userLaunchConfig, error) {
 		}
 	}
 	return &cfg, nil
+}
+
+// decodeSingleYAMLDocument decodes the first document into out and rejects any
+// further document, which would otherwise be silently ignored. An empty
+// stream decodes as the zero value.
+func decodeSingleYAMLDocument(decoder *yaml.Decoder, out any) error {
+	if err := decoder.Decode(out); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return err
+		}
+		return errors.New("multiple YAML documents are not supported")
+	}
+	return nil
 }
 
 func (s *launchSettings) apply(override launchSettings) {
@@ -326,6 +352,21 @@ func directorySettings(cfg *userLaunchConfig, dir string) (launchSettings, error
 // loadLaunchConfig finds the nearest repository file, stopping at its Git root.
 // A repository file is optional; user configuration works by itself.
 func loadLaunchConfig(dir string) (*launchConfig, error) {
+	path, data, err := findLaunchConfigFile(dir)
+	if err != nil || path == "" {
+		return nil, err
+	}
+	var cfg launchConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return &cfg, nil
+}
+
+// findLaunchConfigFile returns the nearest .bridgectl.yaml from dir up to its
+// Git root (or dir alone outside a repository), and its contents. An empty
+// path means there is no repository file.
+func findLaunchConfigFile(dir string) (string, []byte, error) {
 	root := dir
 	for current := dir; ; current = filepath.Dir(current) {
 		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
@@ -341,21 +382,17 @@ func loadLaunchConfig(dir string) (*launchConfig, error) {
 		candidate := filepath.Join(current, ".bridgectl.yaml")
 		data, err := os.ReadFile(candidate)
 		if err == nil {
-			var cfg launchConfig
-			if err := yaml.Unmarshal(data, &cfg); err != nil {
-				return nil, fmt.Errorf("parse %s: %w", candidate, err)
-			}
-			return &cfg, nil
+			return candidate, data, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("read %s: %w", candidate, err)
+			return "", nil, fmt.Errorf("read %s: %w", candidate, err)
 		}
 		if current == root {
-			return nil, nil
+			return "", nil, nil
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return nil, nil
+			return "", nil, nil
 		}
 		current = parent
 	}
@@ -366,6 +403,12 @@ func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, pro
 	if err != nil {
 		return resolvedLaunch{}, err
 	}
+	return resolveLaunchFor(user, dirArg, projectFlag, providerFlag, directoryGiven, projectGiven, providerGiven, providerShortcut)
+}
+
+// resolveLaunchFor is resolveLaunch with an already-loaded user configuration.
+func resolveLaunchFor(user *userLaunchConfig, dirArg, projectFlag, providerFlag string, directoryGiven, projectGiven, providerGiven, providerShortcut bool) (resolvedLaunch, error) {
+	var err error
 	dir := dirArg
 	var alias projectEntry
 	aliasFound := false

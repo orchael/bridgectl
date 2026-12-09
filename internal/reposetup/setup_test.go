@@ -933,3 +933,42 @@ func TestUserSetupMatchesRepoThroughSymlink(t *testing.T) {
 		t.Fatalf("setup via symlinked repo = %+v, %v", cfg, err)
 	}
 }
+
+func TestResolveEffectiveUsesGivenUserFileAndRepoFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "unused"))
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	userFile := filepath.Join(home, "custom.yaml")
+	user := "defaults:\n  env: {A: one}\n  secrets: {aws: {names: [base], region: us-east-1}}\ndirectories:\n  " + repo + ":\n    env: {B: two}\n"
+	if err := os.WriteFile(userFile, []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nsetup: [\"true\"]\nenv: {A: repo}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eff, err := ResolveEffective(userFile, "", repo, "", "")
+	if err != nil {
+		t.Fatalf("ResolveEffective: %v", err)
+	}
+	want := []string{"env-secrets", "aws", "--secret", "base", "--region", "us-east-1", "--no-shell", "--"}
+	if strings.Join(eff.SecretWrapper, " ") != strings.Join(want, " ") {
+		t.Fatalf("wrapper = %q", eff.SecretWrapper)
+	}
+	if eff.Env["A"] != "repo" || eff.Env["B"] != "two" || len(eff.Setup) != 1 {
+		t.Fatalf("effective = %+v", eff)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "alt.yaml"), []byte("version: 1\nsecrets: {aws: {names: [alt]}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alt, err := ResolveEffective(userFile, "alt.yaml", repo, "", "")
+	if err != nil || !strings.Contains(strings.Join(alt.SecretWrapper, " "), "--secret alt") {
+		t.Fatalf("repo_setup.config_path not honored: %v %v", alt.SecretWrapper, err)
+	}
+	if got := MergeEnv([]string{"A=x", "C=y"}, map[string]string{"A": "z"}); strings.Join(got, ",") != "A=z,C=y" {
+		t.Fatalf("MergeEnv = %q", got)
+	}
+}

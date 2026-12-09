@@ -101,6 +101,9 @@ does not start the agent. An interactive launch explains likely AWS
 configuration issues and asks whether to retry once without the configured
 secret sources. Declining cancels the launch. Noninteractive launches stop
 without prompting. The retry does not modify saved configuration.
+Run `bridgectl config verify --full` to confirm that the server can find
+`env-secrets` and retrieve every configured secret source.
+
 For wrapped sessions, the wrapper and agent use the host PATH and HOME rather
 than PATH and HOME supplied by repository setup. The daemon checks
 the secret source before creating the session and fetches again for the agent

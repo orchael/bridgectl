@@ -126,11 +126,15 @@ func canonicalSetupPath(path string) string {
 }
 
 func loadUserSetupConfigFor(repoPath, projectID, projectAlias string) (*fileConfig, error) {
-	cfg := &fileConfig{Version: 1}
 	path, err := userSetupPath()
 	if err != nil {
 		return nil, err
 	}
+	return loadUserSetupConfigFrom(path, repoPath, projectID, projectAlias)
+}
+
+func loadUserSetupConfigFrom(path, repoPath, projectID, projectAlias string) (*fileConfig, error) {
+	cfg := &fileConfig{Version: 1}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if projectAlias != "" {
