@@ -155,6 +155,7 @@ type Server struct {
 
 	// Certificate renewal (secure mode only).
 	renewCancel              context.CancelFunc               // cancels the renewal goroutine
+	renewDone                chan struct{}                    // closed when renewal stops touching PKI files
 	serverSANs               []string                         // SANs for cert re-issuance
 	stepCA                   *StepCAConfig                    // nil for auto-PKI mode (legacy)
 	certProvider             certprovider.CertificateProvider // v1.1 provider (may be nil during transition)
@@ -1058,7 +1059,11 @@ func Start(cfg Config) (*Server, error) {
 		s.certRenewalCheckInterval = cfg.CertRenewalCheckInterval
 		renewCtx, renewCancel := context.WithCancel(context.Background())
 		s.renewCancel = renewCancel
-		go s.certRenewalLoop(renewCtx)
+		s.renewDone = make(chan struct{})
+		go func() {
+			defer close(s.renewDone)
+			s.certRenewalLoop(renewCtx)
+		}()
 	}
 
 	// Install the reload listener before advertising gRPC health: login may
@@ -1351,6 +1356,16 @@ func (s *Server) Stop() {
 		s.logger.Warn("graceful session shutdown timed out, forced remaining sessions", "error", err)
 	}
 	cancel()
+	// Session draining must not wait behind a stalled certificate authority.
+	// Renewal HTTP requests observe the canceled lifetime; bound the join as a
+	// safeguard against an SDK operation that does not promptly return.
+	if s.renewDone != nil {
+		select {
+		case <-s.renewDone:
+		case <-time.After(5 * time.Second):
+			s.logger.Warn("certificate renewal did not stop within shutdown budget")
+		}
+	}
 
 	select {
 	case <-done:
@@ -1449,6 +1464,7 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 
 // defaultCertRenewalCheckInterval is how often the renewal loop checks cert expiry.
 const defaultCertRenewalCheckInterval = 1 * time.Hour
+const certRenewalRequestTimeout = 20 * time.Second
 
 // certRenewalLoop periodically checks the server and local-client
 // certificates' expiry and renews each when less than 1/3 of its total
@@ -1458,7 +1474,7 @@ const defaultCertRenewalCheckInterval = 1 * time.Hour
 // are unaffected — only new TLS handshakes use the renewed cert.
 func (s *Server) certRenewalLoop(ctx context.Context) {
 	// Check once at startup to handle already-expired certs.
-	s.checkAndRenew()
+	s.checkAndRenewContext(ctx)
 
 	interval := s.certRenewalCheckInterval
 	if interval <= 0 {
@@ -1472,14 +1488,23 @@ func (s *Server) certRenewalLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.checkAndRenew()
+			s.checkAndRenewContext(ctx)
 		}
 	}
 }
 
 func (s *Server) checkAndRenew() {
-	s.renewServerCertIfNeeded()
-	s.renewLocalClientCertIfNeeded()
+	s.checkAndRenewContext(context.Background())
+}
+
+func (s *Server) checkAndRenewContext(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	s.renewServerCertIfNeeded(ctx)
+	if ctx.Err() == nil {
+		s.renewLocalClientCertIfNeeded()
+	}
 }
 
 // renewLocalClientCertIfNeeded keeps the local-client cert (used by
@@ -1490,7 +1515,7 @@ func (s *Server) renewLocalClientCertIfNeeded() {
 	}
 }
 
-func (s *Server) renewServerCertIfNeeded() {
+func (s *Server) renewServerCertIfNeeded(ctx context.Context) {
 	if !s.manageServerCert {
 		return
 	}
@@ -1524,7 +1549,9 @@ func (s *Server) renewServerCertIfNeeded() {
 		)
 	}
 
-	if err := RenewServerCertMaterial(s.pkiMat, s.serverSANs, s.logger, s.stepCA, s.certValidity); err != nil {
+	requestCtx, cancel := context.WithTimeout(ctx, certRenewalRequestTimeout)
+	defer cancel()
+	if err := renewServerCertMaterialContext(requestCtx, s.pkiMat, s.serverSANs, s.logger, s.stepCA, s.certValidity); err != nil {
 		s.logger.Error("cert renewal: failed to renew server certificate", "error", err)
 		return
 	}
@@ -1796,7 +1823,7 @@ func knownProviders() []providerDef {
 		{
 			ID:             "opencode",
 			Binary:         "opencode",
-			Args:           nil,
+			Args:           []string{"--standalone"},
 			StartupTimeout: 60 * time.Second,
 			StartupProbe:   "output",
 			PromptPattern:  `❯`,

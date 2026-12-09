@@ -2,11 +2,11 @@ allowBuilds:
   '@anthropic-ai/claude-code': true
   '@github/keytar': true
   node-pty: true
-  opencode-ai: true
+  '@opencode/cli': true
 minimumReleaseAgeExclude:
   - '@openai/codex@0.148.0-darwin-x64'
 onlyBuiltDependencies:
   - node-pty
   - '@anthropic-ai/claude-code'
   - '@github/keytar'
-  - opencode-ai
+  - '@opencode/cli'

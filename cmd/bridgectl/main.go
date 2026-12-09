@@ -54,6 +54,7 @@ directory and asks whether to use it or start a new one.`,
 
 	root.AddCommand(
 		newInitCmd(),
+		newConfigCmd(),
 		newProviderCmd(),
 		newSessionCmd(),
 		newServerCmd(),

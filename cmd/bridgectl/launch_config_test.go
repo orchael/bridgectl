@@ -382,13 +382,17 @@ func TestLaunchConfigPrecedenceAndOptionalRepoFile(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	user := "defaults:\n  project:\n    id: global\n  agent:\n    provider: codex\ndirectories:\n  " + repo + ":\n    project:\n      id: directory\n    agent:\n      provider: opencode\n"
+	user := "defaults:\n  project:\n    id: global\n  agent:\n    provider: codex\n  secrets:\n    aws:\n      names: [marka/local]\n      region: us-east-1\n      profile: marka\ndirectories:\n  " + repo + ":\n    project:\n      id: directory\n    agent:\n      provider: opencode\n    secrets:\n      aws:\n        names: [marka/local]\n        region: us-east-1\n        profile: marka\n"
 	if err := os.WriteFile(filepath.Join(configDir, "projects.yaml"), []byte(user), 0600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := resolveLaunch(repo, "local", "claude", true, false, false, false)
 	if err != nil || got.Project != "directory" || got.Provider != "opencode" {
 		t.Fatalf("user-only config: %+v %v", got, err)
+	}
+	userConfig, err := loadUserLaunchConfig()
+	if err != nil || userConfig.Defaults.Secrets == nil || userConfig.Directories[repo].Secrets == nil {
+		t.Fatalf("user secrets config failed to load: %+v, %v", userConfig, err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte("version: 1\nproject:\n  id: repo\nagent:\n  provider: gemini\n"), 0600); err != nil {
 		t.Fatal(err)

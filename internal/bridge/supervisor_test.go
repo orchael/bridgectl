@@ -54,6 +54,25 @@ func (p *testProvider) BuildCommand(ctx context.Context, cfg SessionConfig) (*ex
 	return cmd, nil
 }
 
+func TestStopContextExpiresWhileWaitingForSessionLock(t *testing.T) {
+	id := "locked-session"
+	ms := &managedSession{info: SessionInfo{SessionID: id, State: SessionStateRunning}}
+	sup := &Supervisor{sessions: map[string]*managedSession{id: ms}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ms.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- sup.StopContext(ctx, id, false) }()
+	cancel()
+	ms.mu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("late stop returned %v", err)
+	}
+	if ms.info.State != SessionStateRunning {
+		t.Fatalf("late stop changed state to %v", ms.info.State)
+	}
+}
+
 type termTrapProvider struct {
 	testProvider
 }
@@ -175,6 +194,51 @@ func TestSecretWrapperUsesHostExecutableBeforeRepositorySetup(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("repository executable was used: %v", err)
+	}
+}
+
+func TestConfiguredSecretFetchFailureIsActionableAndCanBeBypassedForOneLaunch(t *testing.T) {
+	repo, wrapperDir := t.TempDir(), t.TempDir()
+	wrapper := filepath.Join(wrapperDir, "env-secrets")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapperDir)
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	runner := workingWrapperRunner{path: wrapper}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(runner))
+	defer sup.Close()
+
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "failed-secret", RepoPath: repo, Options: map[string]string{"provider": "fake"}})
+	if err == nil || !strings.Contains(err.Error(), SecretLoadFailureMarker) || !strings.Contains(err.Error(), "region, profile") {
+		t.Fatalf("secret retrieval failure = %v", err)
+	}
+
+	info, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "skip-secret", RepoPath: repo, Options: map[string]string{"provider": "fake"}, SkipSecrets: true})
+	if err != nil {
+		t.Fatalf("one-launch bypass failed: %v", err)
+	}
+	sup.mu.RLock()
+	ms := sup.sessions[info.SessionID]
+	sup.mu.RUnlock()
+	if ms == nil || ms.startConfig.SecretWrapped {
+		t.Fatalf("bypass session retained secret wrapper: %+v", ms)
+	}
+}
+
+func TestMissingEnvSecretsReportsInstallGuidance(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithRepoSetupRunner(failingSecretRunner{}))
+	defer sup.Close()
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "p", SessionID: "missing-env-secrets", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}})
+	if err == nil || !strings.Contains(err.Error(), SecretLoadFailureMarker) || !strings.Contains(err.Error(), "npm install -g env-secrets") {
+		t.Fatalf("missing env-secrets error = %v", err)
 	}
 }
 
@@ -2438,4 +2502,146 @@ func (p *exitImmediateTestProvider) BuildCommand(ctx context.Context, cfg Sessio
 		truePath = "/usr/bin/true"
 	}
 	return exec.CommandContext(ctx, truePath), nil
+}
+
+type blockingTerminalStore struct {
+	SessionStore
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingTerminalStore) Save(info SessionInfo) error {
+	if info.State == SessionStateStopped || info.State == SessionStateFailed {
+		s.once.Do(func() {
+			close(s.entered)
+			<-s.release
+		})
+	}
+	return s.SessionStore.Save(info)
+}
+
+type blockingInitialStore struct {
+	SessionStore
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingInitialStore) Save(info SessionInfo) error {
+	if info.State == SessionStateRunning {
+		s.once.Do(func() {
+			close(s.entered)
+			<-s.release
+		})
+	}
+	return s.SessionStore.Save(info)
+}
+
+func TestShutdownDeadlineWhileInitialStoreWriteBlocked(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	blocked := &blockingInitialStore{SessionStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(blocked.release) }) }
+	defer release()
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStore(blocked))
+	repo := t.TempDir()
+	startDone := make(chan error, 1)
+	go func() {
+		_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "project", SessionID: "blocked-initial-save", RepoPath: repo, Options: map[string]string{"provider": "fake"}})
+		startDone <- err
+	}()
+	select {
+	case <-blocked.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial store write did not start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- sup.Shutdown(ctx) }()
+	select {
+	case err := <-shutdownDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial store write blocked shutdown beyond its deadline")
+	}
+	release()
+	if err := <-startDone; err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	settleCtx, settleCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer settleCancel()
+	if err := sup.waitForAllSessions(settleCtx); err != nil {
+		t.Fatalf("terminal write after release: %v", err)
+	}
+}
+
+func TestShutdownWaitsForTerminalStoreWrite(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&testProvider{id: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	blocked := &blockingTerminalStore{SessionStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+	telemetryObserver := &telemetrySpy{ended: make(chan struct{}), closed: make(chan struct{})}
+	controlObserver := newControlSpy()
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024, time.Minute, WithStore(blocked), WithTelemetry(telemetryObserver), WithControlObserver(controlObserver))
+	if _, err := sup.Start(context.Background(), SessionConfig{ProjectID: "project", SessionID: "persist-before-return", RepoPath: t.TempDir(), Options: map[string]string{"provider": "fake"}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sup.Shutdown(ctx) }()
+	select {
+	case <-blocked.entered:
+	case <-ctx.Done():
+		close(blocked.release)
+		t.Fatal("terminal write did not start")
+	}
+	select {
+	case <-telemetryObserver.ended:
+	default:
+		t.Fatal("terminal telemetry was delayed behind persistence")
+	}
+	states := controlObserver.states()
+	if len(states) == 0 || states[len(states)-1] != SessionStateStopped {
+		t.Fatalf("terminal control notification was delayed behind persistence: %v", states)
+	}
+	select {
+	case <-telemetryObserver.closed:
+		t.Fatal("telemetry closed before persistence completed")
+	case <-controlObserver.closeSeen:
+		t.Fatal("control observer closed before persistence completed")
+	default:
+	}
+	select {
+	case err := <-done:
+		close(blocked.release)
+		t.Fatalf("shutdown returned before terminal write: %v", err)
+	case <-time.After(75 * time.Millisecond):
+	}
+	close(blocked.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	infos, err := store.LoadAll()
+	if err != nil || len(infos) != 1 || infos[0].State != SessionStateStopped || !infos[0].ExitRecorded {
+		t.Fatalf("terminal state not persisted: %+v, %v", infos, err)
+	}
 }

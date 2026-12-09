@@ -2,6 +2,10 @@ package bridgecontrol
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,6 +40,91 @@ func TestStartClaimIsDurableAndRejectsChangedPayload(t *testing.T) {
 	}
 }
 
+func TestStartReplayWaitsForClaimWrite(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error {
+		t.Fatal("replay dispatched a start")
+		return nil
+	}})
+	c.organizationID, c.installationID = org, inst
+	p := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), Directory: "/tmp", ProjectID: "p", Provider: "codex", ExpiresAt: time.Now().Add(10 * time.Second)}
+	raw, _ := json.Marshal(p)
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	_, _ = mac.Write(raw)
+	record, _ := json.Marshal(commandRecord{Fingerprint: hex.EncodeToString(mac.Sum(nil)), Result: CommandResult{ID: p.ID, Status: "unknown", Code: "delivery_unknown"}})
+	c.startMu.Lock()
+	file, err := os.OpenFile(filepath.Join(c.cfg.CommandPath, p.ID+".json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		c.startMu.Unlock()
+		t.Fatal(err)
+	}
+	done := make(chan CommandResult, 1)
+	go func() { done <- c.executeStart(context.Background(), p) }()
+	select {
+	case got := <-done:
+		t.Fatalf("read incomplete claim: %+v", got)
+	case <-time.After(20 * time.Millisecond):
+	}
+	if _, err := file.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.startMu.Unlock()
+	if got := <-done; got.Status != "unknown" || got.Code != "delivery_unknown" {
+		t.Fatalf("replay: %+v", got)
+	}
+}
+
+func TestUnscopedStartRejectsPersistedSessionBinding(t *testing.T) {
+	org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error {
+		t.Fatal("unscoped start dispatched")
+		return nil
+	}}
+	c := New(cfg)
+	lease := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+	if err := c.reserveSessionExecution(org, inst, sid, lease); err != nil {
+		t.Fatal(err)
+	}
+	c = New(cfg) // Durable binding survives a daemon restart.
+	c.organizationID, c.installationID = org, inst
+	p := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: sid, Directory: "/tmp", ProjectID: "p", Provider: "codex", ExpiresAt: time.Now().Add(10 * time.Second)}
+	if got := c.executeStart(context.Background(), p); got.Code != "execution_binding_required" {
+		t.Fatalf("unscoped start: %+v", got)
+	}
+}
+
+func TestUnscopedStartDoesNotWaitForUnrelatedInput(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := New(Config{Credential: "test", CommandPath: t.TempDir(),
+		InstructionFunc: func(context.Context, string, string, string) error { close(entered); <-release; return nil },
+		StartFunc:       func(context.Context, StartRequest) error { return nil },
+	})
+	c.organizationID, c.installationID = org, inst
+	cmd := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, SessionID: uuid.NewString(), UserID: uuid.NewString(), Action: "instruct", Text: "slow", ExpiresAt: time.Now().Add(10 * time.Second)}
+	inputDone := make(chan CommandResult, 1)
+	go func() { inputDone <- c.executeCommand(context.Background(), cmd) }()
+	defer func() { close(release); <-inputDone }()
+	<-entered
+	start := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), Directory: "/tmp", ProjectID: "p", Provider: "codex", ExpiresAt: time.Now().Add(2 * time.Second)}
+	startDone := make(chan CommandResult, 1)
+	go func() { startDone <- c.executeStart(context.Background(), start) }()
+	select {
+	case got := <-startDone:
+		if got.Status != "accepted" {
+			t.Fatalf("unrelated start: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unrelated input blocked ordinary start")
+	}
+}
+
 func TestStartUnknownIsNotRetriedAfterRestart(t *testing.T) {
 	count := 0
 	cfg := Config{Credential: "test", CommandPath: t.TempDir(), StartFunc: func(context.Context, StartRequest) error { count++; return errors.New("ambiguous") }}
@@ -50,6 +139,46 @@ func TestStartUnknownIsNotRetriedAfterRestart(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("start invoked %d times", count)
+	}
+}
+
+func TestScopedStartReplayAfterSealPreservesOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"accepted", nil, "accepted"},
+		{"unknown", errors.New("uncertain delivery"), "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			org, inst, sid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			lease := LeaseBinding{LeaseID: uuid.NewString(), Generation: 1, WorkspaceID: uuid.NewString()}
+			calls := 0
+			cfg := Config{Credential: "test", CommandPath: t.TempDir(),
+				ScopedStartFunc:          func(context.Context, StartRequest) error { calls++; return tc.err },
+				ScopedStopFunc:           func(context.Context, LeaseSealRequest) error { return nil },
+				ScopedSessionMatchesFunc: func(context.Context, LeaseSealRequest) (bool, error) { return true, nil },
+			}
+			c := New(cfg)
+			c.organizationID, c.installationID = org, inst
+			p := StartRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: sid, Directory: "/workspace", ProjectID: "project", Provider: "codex", ExpiresAt: time.Now().Add(20 * time.Second), Lease: &lease}
+			if got := c.executeStart(context.Background(), p); got.Status != tc.want {
+				t.Fatalf("initial start: %+v", got)
+			}
+			if code := c.leaseFence(org, inst, sid, lease, true, true); code != "" {
+				t.Fatalf("seal: %s", code)
+			}
+			c = New(cfg)
+			c.organizationID, c.installationID = org, inst
+			if got := c.executeStart(context.Background(), p); got.Status != tc.want || calls != 1 {
+				t.Fatalf("replay after seal: %+v, calls %d", got, calls)
+			}
+			p.ID = uuid.NewString()
+			if got := c.executeStart(context.Background(), p); got.Code != "lease_sealed" || calls != 1 {
+				t.Fatalf("new start after seal: %+v, calls %d", got, calls)
+			}
+		})
 	}
 }
 

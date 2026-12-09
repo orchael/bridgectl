@@ -167,22 +167,24 @@ func (s *Supervisor) acquireReuse(ctx context.Context, key string) (func(), erro
 }
 
 type managedSession struct {
-	mu           sync.Mutex
-	telemetryMu  sync.Mutex
-	info         SessionInfo
-	startConfig  SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
-	provider     Provider
-	cmd          *exec.Cmd
-	ptmx         *os.File       // non-nil for PTY-backed sessions
-	stdin        io.WriteCloser // non-nil for stream-JSON sessions
-	streamJSON   bool           // true when provider uses stream-JSON mode
-	buf          *ByteBuffer
-	cancel       context.CancelFunc
-	stopGrace    time.Duration
-	lastActivity time.Time
-	forceStop    bool
-	recovered    bool
-	readerDone   chan struct{}
+	mu             sync.Mutex
+	persistMu      sync.Mutex // orders initial and terminal store writes without blocking session state
+	telemetryMu    sync.Mutex
+	info           SessionInfo
+	startConfig    SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
+	provider       Provider
+	cmd            *exec.Cmd
+	ptmx           *os.File       // non-nil for PTY-backed sessions
+	stdin          io.WriteCloser // non-nil for stream-JSON sessions
+	streamJSON     bool           // true when provider uses stream-JSON mode
+	buf            *ByteBuffer
+	cancel         context.CancelFunc
+	stopGrace      time.Duration
+	lastActivity   time.Time
+	forceStop      bool
+	recovered      bool
+	readerDone     chan struct{}
+	terminalWrites int // protected by mu; shutdown waits for terminal writes
 
 	stripANSI bool // strip ANSI escape codes from PTY output before forwarding
 
@@ -300,9 +302,10 @@ func launchFingerprint(cfg SessionConfig) string {
 		}
 	}
 	data, _ := json.Marshal(struct {
-		Options map[string]string
-		Env     []string
-	}{options, cfg.Env})
+		Options     map[string]string
+		Env         []string
+		SkipSecrets bool
+	}{options, cfg.Env, cfg.SkipSecrets})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
@@ -413,8 +416,11 @@ func (s *Supervisor) monitorRecoveredProcess(ms *managedSession) {
 				ms.info.StoppedAt = nowUTC()
 				ms.info.ProcessID = 0
 			}
+			ms.terminalWrites++
+			info := ms.info
 			ms.mu.Unlock()
-			s.persistSession(ms.snapshotInfo())
+			s.notifyControl(info)
+			s.persistTerminal(ms, info)
 			return
 		}
 	}
@@ -429,6 +435,17 @@ func (s *Supervisor) persistSession(info SessionInfo) {
 	if err := s.store.Save(info); err != nil {
 		slog.Warn("session store: failed to persist session", "session_id", info.SessionID, "error", err)
 	}
+}
+
+// persistTerminal marks completion separately from the in-memory state so
+// shutdown can wait with its context while a terminal store write is in flight.
+func (s *Supervisor) persistTerminal(ms *managedSession, info SessionInfo) {
+	ms.persistMu.Lock()
+	s.persistSession(info)
+	ms.persistMu.Unlock()
+	ms.mu.Lock()
+	ms.terminalWrites--
+	ms.mu.Unlock()
 }
 
 // persistChunk writes a single PTY output chunk to the store. Errors are
@@ -663,7 +680,9 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 
 	var secretWrapper []string
 	var err error
-	if cfg.SetupSnapshot != nil {
+	if cfg.SkipSecrets {
+		secretWrapper = nil
+	} else if cfg.SetupSnapshot != nil {
 		secretWrapper = cfg.SetupSnapshot.SecretWrapper()
 	} else if source, ok := s.repoSetup.(RepoProjectSetup); ok {
 		secretWrapper, err = source.SecretWrapperProject(cfg.RepoPath, cfg.ProjectID, cfg.ProjectAlias)
@@ -676,7 +695,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if len(secretWrapper) > 0 {
 		secretWrapper, err = ResolveSecretWrapper(secretWrapper, os.Environ(), cfg.RepoPath)
 		if err != nil {
-			return nil, fmt.Errorf("%w: secret wrapper lookup: %v; agent not started", ErrRepoSetupFailed, err)
+			return nil, fmt.Errorf("%w: %s: env-secrets is unavailable on the execution host PATH; install it with `npm install -g env-secrets` (https://github.com/markcallen/env-secrets), then retry; agent not started: %v", ErrRepoSetupFailed, SecretLoadFailureMarker, err)
 		}
 	}
 
@@ -698,7 +717,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 
 	if len(secretWrapper) > 0 {
 		if err := verifySecretWrapper(ctx, secretWrapper, cfg.RepoPath, SecretProcessEnv(cfg.Env, os.Environ(), cfg.RepoPath)); err != nil {
-			return nil, fmt.Errorf("%w: secret preflight failed: %v; agent not started", ErrRepoSetupFailed, err)
+			return nil, fmt.Errorf("%w: %s: env-secrets could not retrieve the configured AWS secret; check its name, region, profile, and execution-host AWS permissions. Fix the configuration or accept a one-launch retry without configured secrets; agent not started (%v)", ErrRepoSetupFailed, SecretLoadFailureMarker, err)
 		}
 		cfg.SecretWrapped = true
 		cfg.SecretWrapper = secretWrapper
@@ -854,6 +873,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		s.observeSessionStarted(ms)
 		go s.readLoopStreamJSON(ms, stdoutPipe)
+		ms.persistMu.Lock()
 		go s.waitLoop(ms)
 	} else {
 		ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
@@ -885,12 +905,16 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		s.mu.Unlock()
 		s.observeSessionStarted(ms)
 		go s.readLoop(ms)
+		ms.persistMu.Lock()
 		go s.waitLoop(ms)
 	}
 	s.startInteractionWatcher(sessionCtx, provider, ms, cfg)
 
-	info := ms.snapshotInfo()
+	ms.mu.Lock()
+	info := ms.info
+	ms.mu.Unlock()
 	s.persistSession(info)
+	ms.persistMu.Unlock()
 	return &info, nil
 }
 
@@ -1342,6 +1366,7 @@ func (s *Supervisor) waitLoop(ms *managedSession) {
 	}
 	tsession := telemetrySessionLocked(ms)
 	infoCopy := ms.info
+	ms.terminalWrites++
 	ms.telemetryMu.Lock()
 	ms.cancel()
 	ms.mu.Unlock()
@@ -1350,11 +1375,17 @@ func (s *Supervisor) waitLoop(ms *managedSession) {
 	}
 	ms.telemetryMu.Unlock()
 	s.notifyControl(infoCopy)
-
-	s.persistSession(ms.snapshotInfo())
+	s.persistTerminal(ms, infoCopy)
 }
 
 func (s *Supervisor) Stop(sessionID string, force bool) error {
+	return s.StopContext(context.Background(), sessionID, force)
+}
+
+// StopContext checks cancellation under the session lock, immediately before
+// changing state or signaling the process. Remote commands use their expiry
+// context so a stop waiting on another session operation cannot act late.
+func (s *Supervisor) StopContext(ctx context.Context, sessionID string, force bool) error {
 	s.mu.RLock()
 	ms, ok := s.sessions[sessionID]
 	s.mu.RUnlock()
@@ -1363,6 +1394,10 @@ func (s *Supervisor) Stop(sessionID string, force bool) error {
 	}
 
 	ms.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		ms.mu.Unlock()
+		return err
+	}
 	if ms.info.State == SessionStateStopped || ms.info.State == SessionStateFailed {
 		slog.Debug("stop called on already-terminated session", "session_id", sessionID, "state", ms.info.State)
 		ms.mu.Unlock()
@@ -1393,9 +1428,10 @@ func (s *Supervisor) Stop(sessionID string, force bool) error {
 					ms.info.StoppedAt = nowUTC()
 					ms.info.ProcessID = 0
 					stoppedInfo := ms.info
+					ms.terminalWrites++
 					ms.mu.Unlock()
-					s.persistSession(ms.snapshotInfo())
 					s.notifyControl(stoppedInfo)
+					s.persistTerminal(ms, stoppedInfo)
 					return
 				}
 				time.Sleep(100 * time.Millisecond)
@@ -1408,9 +1444,10 @@ func (s *Supervisor) Stop(sessionID string, force bool) error {
 			ms.info.StoppedAt = nowUTC()
 			ms.info.ProcessID = 0
 			stoppedInfo := ms.info
+			ms.terminalWrites++
 			ms.mu.Unlock()
-			s.persistSession(ms.snapshotInfo())
 			s.notifyControl(stoppedInfo)
+			s.persistTerminal(ms, stoppedInfo)
 		}()
 		return nil
 	}
@@ -1877,7 +1914,7 @@ func (s *Supervisor) waitForAllSessions(ctx context.Context) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if len(s.nonTerminalSessionIDs()) == 0 {
+		if s.allSessionsPersisted() {
 			return nil
 		}
 		select {
@@ -1886,6 +1923,20 @@ func (s *Supervisor) waitForAllSessions(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Supervisor) allSessionsPersisted() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ms := range s.sessions {
+		ms.mu.Lock()
+		done := (ms.info.State == SessionStateStopped || ms.info.State == SessionStateFailed) && ms.terminalWrites == 0
+		ms.mu.Unlock()
+		if !done {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Supervisor) Close() {

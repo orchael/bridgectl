@@ -45,6 +45,11 @@ fi
 # Node / pnpm (for AI agent CLIs and TypeScript linting)
 check "node" "node"
 check "pnpm" "pnpm"
+check "env-secrets" "env-secrets"
+if ! command -v env-secrets >/dev/null 2>&1; then
+  echo "  Install env-secrets with: npm install -g env-secrets"
+  echo "  See https://github.com/markcallen/env-secrets"
+fi
 
 # Git hooks
 check "pre-commit" "pre-commit"

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -209,9 +210,10 @@ func TestLaunchAgentPaths(t *testing.T) {
 func withDarwin(t *testing.T) (bootstrapped *[]string, bootedOut *int) {
 	t.Helper()
 
-	origGOOS, origBootstrap, origBootout := currentGOOS, bootstrapLaunchAgentFn, bootoutLaunchAgentFn
+	origGOOS, origLookPath, origBootstrap, origBootout := currentGOOS, lookPathEnvSecretsFn, bootstrapLaunchAgentFn, bootoutLaunchAgentFn
 	t.Cleanup(func() {
 		currentGOOS = origGOOS
+		lookPathEnvSecretsFn = origLookPath
 		bootstrapLaunchAgentFn = origBootstrap
 		bootoutLaunchAgentFn = origBootout
 	})
@@ -219,6 +221,7 @@ func withDarwin(t *testing.T) (bootstrapped *[]string, bootedOut *int) {
 	calls := []string{}
 	boots := 0
 	currentGOOS = "darwin"
+	lookPathEnvSecretsFn = func(string) (string, error) { return "/usr/local/bin/env-secrets", nil }
 	bootstrapLaunchAgentFn = func(plistPath string) error {
 		calls = append(calls, plistPath)
 		return nil
@@ -229,6 +232,15 @@ func withDarwin(t *testing.T) (bootstrapped *[]string, bootedOut *int) {
 	}
 
 	return &calls, &boots
+}
+
+func TestInstallAgentWarnsWhenEnvSecretsIsMissing(t *testing.T) {
+	withDarwin(t)
+	lookPathEnvSecretsFn = func(string) (string, error) { return "", exec.ErrNotFound }
+	out, err := runCmd(t, newServerInstallAgentCmd())
+	require.NoError(t, err)
+	require.Contains(t, out, "WARNING: env-secrets is missing")
+	require.Contains(t, out, "npm install -g env-secrets")
 }
 
 func runCmd(t *testing.T, cmd *cobra.Command, args ...string) (string, error) {

@@ -18,6 +18,60 @@ machine name so login does not depend on the OS hostname. Secret values from an 
 into the agent child process, not into persistent daemon configuration or
 session metadata.
 
+AWS secret sources can be configured as user-wide defaults and overridden by
+directory mappings or repository config. When a configured source cannot be
+resolved, bridgectl must not start the agent silently without those values. An
+interactive CLI may offer a one-launch retry without configured secret sources;
+noninteractive launches fail closed. Installers and setup checks diagnose
+whether `env-secrets` is available on the execution host and explain how to
+install it.
+
+`bridgectl config verify [directory]` checks the user launch configuration
+(`projects.yaml`) and the repository `.bridgectl.yaml` that a launch in that
+directory would use (nearest from the directory up to its Git root), with the
+same strict parsing for both. It validates shell, timeout, setup, env keys,
+directory and project paths, secret source settings, and the repository file
+version. `--full` also checks that configured directories and project paths
+exist, that timeouts fit the server's `repo_setup.max_timeout`, and that the
+secrets each launch location gets can be retrieved. For the requested directory
+and every configured directory and project path, it resolves the effective
+settings with the daemon's own resolver (defaults, project by path or remote,
+directory entry, repository file) and probes in that directory using the
+installed server service's environment plus the configured `env`, the
+daemon's trusted-wrapper resolution, and the same `env-secrets ... --no-shell`
+wrapper a launch uses. Setup and login-shell output is reported as unverified.
+Without an installed service it says that server credentials were not
+verified. Secret values are
+never printed. The command exits non-zero when any check fails.
+
+Acceptance criteria:
+
+- A `projects.yaml` with `secrets.aws` blocks in `defaults`, `directories`, or
+  `projects` loads for launch (regression: strict parsing rejected them).
+- An empty `projects.yaml` loads as an empty configuration.
+- A file with more than one YAML document is rejected rather than having its
+  later documents silently ignored.
+- Unknown keys in either file, including inside `secrets`, are reported as
+  errors.
+- A missing default `projects.yaml` or absent `.bridgectl.yaml` is not an
+  error; a missing `--file` is.
+- `config verify` without `--full` touches no directories, binaries, or AWS.
+- `config verify --full` probes the effective secret source of the requested
+  directory and of each configured launch location in that directory, so
+  inherited secrets and remote-matched projects are covered.
+- `config verify --full` applies configured `env` to the probe, expands the
+  server config with the service's environment, loads an explicit
+  `--server-config` even with no timeouts set, and kills a timed-out probe's
+  process group.
+- On macOS, `config verify --full` uses the loaded launchd job's environment
+  (including inherited variables), even if its plist is gone, and says when it
+  falls back to the plist of an unloaded job.
+- `config verify --full` resolves secrets from the server's own
+  `projects.yaml` and `repo_setup.config_path`, and probes nothing when the
+  server has `repo_setup.enabled: false`.
+- `config verify --full` never runs an `env-secrets` the daemon would refuse,
+  such as one inside the repository.
+
 ## 1. Overview
 
 The AI Agent Bridge is a standalone server and Go SDK that provides a secure, zero-trust communication layer between control-plane systems and AI agent processes running on local or remote machines.

@@ -26,6 +26,13 @@ alias for older installations. Enable one name only. The unit loads
 `~/.config/bridgectl/agents.env` when present; managed hosts can add user
 drop-ins for additional configuration and credentials.
 
+If you configure AWS secrets for agent sessions, install
+[`env-secrets`](https://github.com/markcallen/env-secrets) for the same login
+user (`npm install -g env-secrets`) and make sure its executable is on the
+server's `PATH`. The macOS `bridgectl server install-agent` command and
+`make check-deps` check for it. The installer warns if it is missing, and the
+server blocks launches that require secrets until it is installed.
+
 ## Upgrade a running server
 
 As the bridge login user, run:

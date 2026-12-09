@@ -143,6 +143,7 @@ make dev-login
 # Run an agent through the repository-local bridgectl build.
 make dev-session-codex DEV_REPO=/workspace/my-repo
 make dev-session-claude DEV_REPO=/workspace/my-repo
+make dev-session-opencode DEV_REPO=/workspace/my-repo
 
 # Run the provider CLI with the local Bridge diagnostic MCP server.
 make dev-codex DEV_REPO=/workspace/my-repo
@@ -161,6 +162,25 @@ make dev-claude DEV_MCP=0
 make local-codex
 make local-claude
 ```
+
+For an OpenCode v2 telemetry acceptance run, use a fresh `DEV_STATE_DIR` and
+`make dev-login DEV_BRIDGE_URL=https://bridge.orchael.com` to enroll that
+isolated daemon. Enrollment requires the normal Bridge device approval. In the
+isolated `bridge.yaml`, opt in to redacted terminal capture with
+`telemetry.kinds: [all]` and `telemetry.include_redacted_text: true`; keep the
+collector URL and credential file written by login. Start the daemon with API
+keys injected into its environment (for example, `env-secrets aws ... --no-shell
+-- make dev-server-start DEV_STATE_DIR=...`), then run
+`make dev-session-opencode DEV_STATE_DIR=...`. OpenCode v2 runs with
+`--standalone`, so its private server receives the daemon's credentials instead
+of using a separate background service. In the TUI, use `/models` to select an
+OpenAI model for one session and an Anthropic model for a separate session.
+Use a scratch repository and benign prompts; inspect delivery and completeness
+before analyzing the redacted telemetry. The
+[OpenCode v2 acceptance test](docs/docs/guides/opencode-v2-bridge-test.md)
+lists the full evidence to record, and the
+[telemetry guide](docs/docs/guides/telemetry.md) explains retention and
+completeness limits.
 
 #### Bridge diagnostics in dev agents
 
@@ -479,10 +499,15 @@ brew install orchael/bridgectl/bridgectl
 
 The released binaries are signed with a Developer ID certificate and notarized by Apple, so they run without a Gatekeeper prompt.
 
-Homebrew does **not** install the provider CLIs or their runtime. `bridgectl` launches `claude`, `codex`, `gemini`, and `opencode` through Node.js 24, so install that separately:
+The bridgectl Homebrew package does **not** install provider CLIs. Install
+Node.js 24 for the Node-based providers and install OpenCode v2 separately;
+bridgectl launches its `opencode` executable directly. The repository's
+`pnpm install --frozen-lockfile` installs pinned OpenCode v2 from
+`@opencode/cli`; for a machine-wide executable, use the official Homebrew tap:
 
 ```bash
 brew install node@24
+brew install anomalyco/tap/opencode-v2
 ```
 
 **Run the daemon at login (optional):**
@@ -755,7 +780,7 @@ Full documentation source: [docs/docs/intro.md](docs/docs/intro.md)
 | Provider | Binary | Required auth |
 |----------|--------|---------------|
 | `claude` | `./node_modules/.bin/claude` | `CLAUDE_CODE_OAUTH_TOKEN` |
-| `opencode` | `./node_modules/.bin/opencode` | `OPENAI_API_KEY` |
+| `opencode` | `./node_modules/.bin/opencode` v2 in repository configs, launched with `--standalone` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or native OpenCode login |
 | `codex` | `./node_modules/.bin/codex` | Existing account, `CODEX_AUTH`, or API key ([precedence](docs/docs/reference/configuration.md#codex-authentication)) |
 | `gemini` | `agy` | OAuth2 credentials (`~/.gemini/oauth_creds.json`) |
 

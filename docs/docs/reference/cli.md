@@ -17,6 +17,76 @@ See [agent launch configuration](configuration.md#agent-launch-configuration)
 for user defaults, directory settings, optional repository overrides, Bridge
 login, prelaunch scripts, and secret injection.
 
+## Verify launch configuration
+
+```bash
+bridgectl config verify                 # projects.yaml + .bridgectl.yaml for $PWD
+bridgectl config verify ~/work/crew     # check what a launch in that directory uses
+bridgectl config verify --full          # also check the server environment
+bridgectl config verify --file ./p.yaml # check another user configuration file
+bridgectl config verify --full --server-config /etc/bridge.yaml
+```
+
+`config verify` checks two files:
+
+- the user configuration, `projects.yaml` (a missing default file is fine;
+  a missing `--file` is an error);
+- the repository `.bridgectl.yaml` that a launch in the directory would use:
+  the nearest one from the directory up to its Git root. No repository file
+  is fine.
+
+Both are parsed strictly, so unknown or misspelled keys are reported. It also
+rejects multiple YAML documents in one file, and validates `shell`,
+`timeout` (a positive duration), `setup`, `env` keys,
+directory keys, project paths, `secrets.aws.names`, and the repository file's
+`version: 1` and its `update` section (see
+[Updates](#updates)). A project without `path` is a valid alias for use with an
+explicit directory.
+
+`--full` also checks the environment the server launches agents in:
+
+- every `directories` key and project `path` exists;
+- each `timeout` fits the server's `repo_setup.max_timeout` (15m by default),
+  read from `--server-config`, else the service's own `--config` (relative to
+  the service's working directory), else the usual server config discovery
+  evaluated with the service's environment. Variables in the server config
+  expand with the service's environment too. A selected server config that
+  cannot be loaded is reported as a failure, even when no timeout is set;
+- the secrets each launch location gets can be retrieved by the server. For
+  the requested directory and every configured directory and project path,
+  verify resolves the settings a launch there receives with the server's own
+  resolver: `defaults`, the project matched by path or `remote`, the
+  `directories` entry, and the repository file. Inherited secrets are
+  therefore checked in every directory that inherits them, and a project
+  matched by `remote` is checked in the clone being verified. Each location
+  is probed separately, because the server filters PATH per repository.
+- The server's side of that resolution uses what the server reads: its own
+  `projects.yaml` (found with the service's `XDG_CONFIG_HOME` and `HOME`;
+  `--file` is used instead, as if the server loaded it) and its
+  `repo_setup.config_path`. When the server config sets
+  `repo_setup.enabled: false`, the server ignores configured secrets and none
+  are probed.
+- The probe uses the installed service's environment. On macOS this is the
+  loaded launchd job's environment, including inherited variables, or the
+  launch agent plist's
+  `EnvironmentVariables` when the job is not loaded (reported as what the
+  service gets when it starts). On Linux it is the actual environment of the
+  running `bridge.service` or `bridgectl.service`, chosen the same way
+  `bridgectl server start` chooses, so `EnvironmentFile=` and
+  `UnsetEnvironment=` apply; a stopped or ambiguous service is reported as
+  unavailable. The probe adds the location's configured `env`, selects
+  `env-secrets` with the daemon's trust rules (absolute PATH entries only,
+  nothing inside the repository), and runs the same
+  `env-secrets aws ... --no-shell` wrapper a launch uses, from that directory.
+  Output from `setup` and the login shell it runs in is not reproduced, and
+  verify says so for locations that use them. A probe gets the daemon's 30s
+  preflight deadline; one that times out, or is interrupted with Ctrl-C, has
+  its whole process group killed. Values are never printed. With no installed
+  service, the shell's environment is used and the output says that server
+  credentials were not verified.
+
+The command exits non-zero if any check fails.
+
 ## List providers
 
 ```bash
@@ -148,6 +218,13 @@ and installs the selected agents. An existing directory with other files but
 no `package.json` is rejected to avoid overwriting a partial runtime. The user
 running the command must be able to write there. Pause new session launches
 while the runtime files are replaced.
+Before upgrading OpenCode from v1, check the discovered server `bridge.yaml`.
+If `providers.opencode.binary` points to `opencode-ai` or its `args` are empty,
+set `binary: "./node_modules/.bin/opencode"` and
+`args: ["--standalone"]`. Remove an `OPENAI_API_KEY`-only `required_env` if the
+daemon will use Anthropic credentials. The updater refuses a v1 OpenCode
+configuration before changing the runtime. After updating OpenCode, restart
+the daemon when its sessions can be stopped so it loads the new configuration.
 The default directory is `runtime.provider_root` from the discovered server
 config when set, otherwise `$XDG_DATA_HOME/bridgectl/providers` or
 `~/.local/share/bridgectl/providers`. Configure `runtime.provider_root` if

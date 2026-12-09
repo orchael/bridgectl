@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 )
 
 func testLogger() *slog.Logger {
@@ -120,6 +121,9 @@ func TestConnectAndServe_ValidCredential_HandshakeAndNonEmptySnapshot(t *testing
 	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot {
 		return []SessionSnapshot{{SessionID: "s1", Provider: "codex", ProjectID: "p1", Status: StatusRunning, CreatedAt: time.Now()}}
 	})
+	c.cfg.StartFunc = func(context.Context, StartRequest) error { return nil }
+	c.cfg.StopFunc = func(context.Context, StopRequest) error { return nil }
+	c.cfg.CommandPath = t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	_ = c.connectAndServe(ctx)
@@ -139,6 +143,13 @@ func TestConnectAndServe_ValidCredential_HandshakeAndNonEmptySnapshot(t *testing
 	}
 	if hp.BridgectlVersion != "test-version" {
 		t.Fatalf("bridgectl_version = %q, want test-version", hp.BridgectlVersion)
+	}
+	var capabilities map[string]bool
+	if err := json.Unmarshal(hp.Capabilities, &capabilities); err != nil {
+		t.Fatalf("decode capabilities: %v", err)
+	}
+	if !capabilities["stop_session"] || capabilities["lease_seal"] {
+		t.Fatalf("unexpected stop capabilities: %+v", capabilities)
 	}
 	if snapshotEnv.Type != msgSessionSnapshot {
 		t.Fatalf("expected session_snapshot, got %q", snapshotEnv.Type)
@@ -432,13 +443,196 @@ func TestHeartbeat_SentWithinInterval(t *testing.T) {
 
 	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return nil })
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-	go func() { _ = c.connectAndServe(ctx) }()
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.connectAndServe(ctx) }()
+	defer func() { cancel(); <-done }()
 
 	select {
 	case <-heartbeatSeen:
 	case <-time.After(testTimeout):
 		t.Fatal("no heartbeat received within timeout")
+	}
+}
+
+func TestStopIsReadWhileUnrelatedCommandBlocks(t *testing.T) {
+	org, inst := uuid.NewString(), uuid.NewString()
+	entered, release := make(chan struct{}), make(chan struct{})
+	stopResult := make(chan CommandResult, 1)
+	duplicateResult := make(chan CommandResult, 1)
+	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
+		if _, err := serverReadEnvelope(conn); err != nil {
+			t.Errorf("hello: %v", err)
+			return
+		}
+		ack := helloAckPayload{OrganizationID: org, InstallationID: inst, ProtocolVersion: ProtocolVersion, HeartbeatIntervalSeconds: 30}
+		if err := serverWriteEnvelope(conn, msgHelloAck, "ack", ack); err != nil {
+			t.Errorf("hello ack: %v", err)
+			return
+		}
+		if _, err := serverReadEnvelope(conn); err != nil {
+			t.Errorf("snapshot: %v", err)
+			return
+		}
+		command := Command{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), Action: "instruct", Text: "slow", ExpiresAt: time.Now().Add(20 * time.Second)}
+		if err := serverWriteEnvelope(conn, "command", "command", command); err != nil {
+			t.Errorf("send command: %v", err)
+			return
+		}
+		select {
+		case <-entered:
+		case <-time.After(testTimeout):
+			t.Error("instruction did not start")
+			return
+		}
+		stop := StopRequest{ID: uuid.NewString(), OrganizationID: org, InstallationID: inst, UserID: uuid.NewString(), SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(2 * time.Second)}
+		if err := serverWriteEnvelope(conn, "stop_session", "stop", stop); err != nil {
+			t.Errorf("send stop: %v", err)
+			return
+		}
+		env, err := serverReadEnvelope(conn)
+		if err != nil {
+			t.Errorf("stop result: %v", err)
+			return
+		}
+		if env.Type != "stop_session_result" {
+			t.Errorf("first response = %s, want stop_session_result", env.Type)
+			return
+		}
+		var result CommandResult
+		if err := json.Unmarshal(env.Payload, &result); err != nil {
+			t.Errorf("decode stop result: %v", err)
+			return
+		}
+		stopResult <- result
+		for i := 0; i < commandQueueCapacity; i++ {
+			queued := command
+			queued.ID = uuid.NewString()
+			if err := serverWriteEnvelope(conn, "command", queued.ID, queued); err != nil {
+				t.Errorf("fill command queue: %v", err)
+				return
+			}
+		}
+		if err := serverWriteEnvelope(conn, "command", "duplicate", command); err != nil {
+			t.Errorf("send executing duplicate: %v", err)
+			return
+		}
+		env, err = serverReadEnvelope(conn)
+		if err != nil || env.Type != "command_result" {
+			t.Errorf("duplicate result: type=%s err=%v", env.Type, err)
+			return
+		}
+		if err := json.Unmarshal(env.Payload, &result); err != nil {
+			t.Errorf("decode duplicate result: %v", err)
+			return
+		}
+		duplicateResult <- result
+	})
+	defer fs.Close()
+	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return nil })
+	c.cfg.CommandPath = t.TempDir()
+	c.cfg.InstructionFunc = func(context.Context, string, string, string) error { close(entered); <-release; return nil }
+	c.cfg.StopFunc = func(context.Context, StopRequest) error { return nil }
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.connectAndServe(ctx) }()
+	defer func() {
+		close(release)
+		cancel()
+		c.stopStartWorkers()
+		<-done
+		c.workerWG.Wait()
+	}()
+	select {
+	case result := <-stopResult:
+		if result.Status != "accepted" {
+			t.Fatalf("stop while instruction blocked: %+v", result)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("stop was blocked by unrelated instruction")
+	}
+	select {
+	case result := <-duplicateResult:
+		if result.Status != "unknown" || result.Code != "delivery_unknown" {
+			t.Fatalf("saturated executing duplicate: %+v", result)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("saturated duplicate received no result")
+	}
+}
+
+func TestCommandWorkerAdmissionRecoversOnSameConnection(t *testing.T) {
+	first, second, resume := make(chan CommandResult, 1), make(chan CommandResult, 1), make(chan struct{})
+	var resumeOnce sync.Once
+	releaseResume := func() { resumeOnce.Do(func() { close(resume) }) }
+	defer releaseResume()
+	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
+		if _, _, err := serverHandshake(conn, 30); err != nil {
+			t.Errorf("handshake: %v", err)
+			return
+		}
+		command := Command{ID: uuid.NewString(), OrganizationID: "org-1", InstallationID: "install-1", SessionID: "s", UserID: "u", Action: "instruct", Text: "first", ExpiresAt: time.Now().Add(10 * time.Second)}
+		if err := serverWriteEnvelope(conn, "command", "first", command); err != nil {
+			t.Errorf("first command: %v", err)
+			return
+		}
+		env, err := serverReadEnvelope(conn)
+		if err != nil {
+			t.Errorf("first result: %v", err)
+			return
+		}
+		var result CommandResult
+		if err := json.Unmarshal(env.Payload, &result); err != nil {
+			t.Errorf("decode first: %v", err)
+			return
+		}
+		first <- result
+		<-resume
+		command.ID, command.Text = uuid.NewString(), "second"
+		if err := serverWriteEnvelope(conn, "command", "second", command); err != nil {
+			t.Errorf("second command: %v", err)
+			return
+		}
+		env, err = serverReadEnvelope(conn)
+		if err != nil {
+			t.Errorf("second result: %v", err)
+			return
+		}
+		if err := json.Unmarshal(env.Payload, &result); err != nil {
+			t.Errorf("decode second: %v", err)
+			return
+		}
+		second <- result
+	})
+	defer fs.Close()
+	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return nil })
+	c.cfg.CommandPath = t.TempDir()
+	c.cfg.InstructionFunc = func(context.Context, string, string, string) error { return nil }
+	for i := 0; i < cap(c.commandSlots); i++ {
+		c.commandSlots <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.connectAndServe(ctx) }()
+	defer func() { cancel(); c.stopStartWorkers(); <-done; c.workerWG.Wait() }()
+	select {
+	case got := <-first:
+		if got.Status != "unknown" || got.Code != "delivery_unknown" {
+			t.Fatalf("saturated command: %+v", got)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("first command response missing")
+	}
+	for i := 0; i < cap(c.commandSlots); i++ {
+		<-c.commandSlots
+	}
+	releaseResume()
+	select {
+	case got := <-second:
+		if got.Status != "accepted" {
+			t.Fatalf("command after worker capacity recovered: %+v", got)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("worker admission did not recover without reconnect")
 	}
 }
 

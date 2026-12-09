@@ -1,6 +1,7 @@
 package localserver
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -23,6 +25,61 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRenewalTransportCancelsStalledCARequest(t *testing.T) {
+	entered := make(chan struct{})
+	finished := make(chan struct{})
+	ca := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+		close(finished)
+	}))
+	defer ca.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	client := &http.Client{Transport: renewalTransport(&StepCAConfig{requestContext: ctx}, http.DefaultTransport)}
+	result := make(chan error, 1)
+	go func() {
+		resp, err := client.Get(ca.URL)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("renewal did not reach CA")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled renewal did not cancel")
+	}
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("CA did not observe cancellation")
+	}
+}
+
+func TestRenewalTransportKeepsResponseReadable(t *testing.T) {
+	ca := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "renewed")
+	}))
+	defer ca.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := &http.Client{Transport: renewalTransport(&StepCAConfig{requestContext: ctx}, http.DefaultTransport)}
+	resp, err := client.Get(ca.URL)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, "renewed", string(body))
+}
 
 // fakeCertRequester returns a function that writes placeholder cert and key
 // files and records which SANs were requested.

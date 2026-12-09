@@ -1,6 +1,7 @@
 package localserver
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -99,6 +101,53 @@ func stepCATransport(rootPath string) (http.RoundTripper, error) {
 	}, nil
 }
 
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type renewalResponseBody struct {
+	io.ReadCloser
+	stop   func() bool
+	cancel context.CancelFunc
+}
+
+func (b *renewalResponseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.stop()
+	b.cancel()
+	return err
+}
+
+// The Step CA SDK accepts a transport rather than a request context. Bind its
+// HTTP calls to the renewal lifetime without changing CLI issuance behavior.
+func renewalTransport(stepCA *StepCAConfig, base http.RoundTripper) http.RoundTripper {
+	if stepCA == nil || stepCA.requestContext == nil {
+		return base
+	}
+	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if err := stepCA.requestContext.Err(); err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithCancel(req.Context())
+		stop := context.AfterFunc(stepCA.requestContext, cancel)
+		resp, err := base.RoundTrip(req.WithContext(ctx))
+		if err != nil {
+			stop()
+			cancel()
+			return nil, err
+		}
+		resp.Body = &renewalResponseBody{ReadCloser: resp.Body, stop: stop, cancel: cancel}
+		return resp, nil
+	})
+}
+
+func renewalContextErr(stepCA *StepCAConfig) error {
+	if stepCA != nil && stepCA.requestContext != nil {
+		return stepCA.requestContext.Err()
+	}
+	return nil
+}
+
 func requestCertJWK(stepCA *StepCAConfig, sans []string, certPath, keyPath string, logger *slog.Logger) error {
 	// Read provisioner password.
 	password, err := readProvisionerPassword(stepCA.ProvisionerPasswordFile)
@@ -117,6 +166,7 @@ func requestCertJWK(stepCA *StepCAConfig, sans []string, certPath, keyPath strin
 	if err != nil {
 		return fmt.Errorf("build Step CA transport: %w", err)
 	}
+	tr = renewalTransport(stepCA, tr)
 
 	// Discover the provisioner and decrypt its key with the password.
 	prov, err := ca.NewProvisioner(provName, "", stepCA.URL, password, ca.WithTransport(tr))
@@ -152,6 +202,9 @@ func requestCertJWK(stepCA *StepCAConfig, sans []string, certPath, keyPath strin
 	if err != nil {
 		return fmt.Errorf("sign certificate (CN=%s, SANs=%v): %w",
 			signReq.CsrPEM.Subject.CommonName, signReq.CsrPEM.DNSNames, err)
+	}
+	if err := renewalContextErr(stepCA); err != nil {
+		return err
 	}
 
 	// Write the certificate PEM.
@@ -210,12 +263,12 @@ func requestCertACME(stepCA *StepCAConfig, sans []string, certPath, keyPath stri
 	pool.AppendCertsFromPEM(rootPEM)
 
 	config.HTTPClient = &http.Client{
-		Transport: &http.Transport{
+		Transport: renewalTransport(stepCA, &http.Transport{
 			TLSClientConfig: &tls.Config{
 				RootCAs:    pool,
 				MinVersion: tls.VersionTLS12,
 			},
-		},
+		}),
 		Timeout: 30 * time.Second,
 	}
 
@@ -246,6 +299,9 @@ func requestCertACME(stepCA *StepCAConfig, sans []string, certPath, keyPath stri
 	})
 	if err != nil {
 		return fmt.Errorf("obtain ACME certificate: %w", err)
+	}
+	if err := renewalContextErr(stepCA); err != nil {
+		return err
 	}
 
 	// Write cert and key (lego returns PEM-encoded bytes).
@@ -294,7 +350,7 @@ func renewCertMTLS(stepCA *StepCAConfig, certPath, keyPath string, logger *slog.
 	// certificate — causing Step CA to return "missing client
 	// certificate". GetClientCertificate bypasses that matching and
 	// lets Step CA decide whether to accept the cert.
-	tr := &http.Transport{
+	baseTr := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 				return &cert, nil
@@ -303,6 +359,7 @@ func renewCertMTLS(stepCA *StepCAConfig, certPath, keyPath string, logger *slog.
 			MinVersion: tls.VersionTLS12,
 		},
 	}
+	tr := renewalTransport(stepCA, baseTr)
 
 	client, err := ca.NewClient(stepCA.URL, ca.WithTransport(tr))
 	if err != nil {
@@ -312,6 +369,9 @@ func renewCertMTLS(stepCA *StepCAConfig, certPath, keyPath string, logger *slog.
 	resp, err := client.Renew(tr)
 	if err != nil {
 		return fmt.Errorf("mTLS renew: %w", err)
+	}
+	if err := renewalContextErr(stepCA); err != nil {
+		return err
 	}
 
 	// Write the renewed certificate PEM.

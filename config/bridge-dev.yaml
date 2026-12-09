@@ -50,11 +50,10 @@ providers:
     fallbacks: ["codex"]
     prompt_pattern: "(?m)(❯|>\\s*$)"
   opencode:
-    binary: "./node_modules/opencode-ai/bin/opencode.exe"
-    args: []
+    binary: "./node_modules/.bin/opencode"
+    args: ["--standalone"]
     startup_timeout: "45s"
     startup_probe: "output"
-    required_env: ["OPENAI_API_KEY"]
     fallbacks: ["codex"]
     prompt_pattern: "❯"
   codex:

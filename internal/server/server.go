@@ -163,6 +163,7 @@ func (s *BridgeServer) StartSession(ctx context.Context, req *bridgev1.StartSess
 		Fallbacks:    s.providerFallbacks[req.Provider],
 		InitialCols:  req.InitialCols,
 		InitialRows:  req.InitialRows,
+		SkipSecrets:  req.SkipSecrets,
 	}
 	if err := s.supervisor.SnapshotSetup(&sessionCfg); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "launch configuration on execution host: %v; agent not started", err)
@@ -299,7 +300,7 @@ func (s *BridgeServer) StopSession(ctx context.Context, req *bridgev1.StopSessio
 		return nil, err
 	}
 	s.logger.Info("stopping session", "session_id", req.SessionId, "force", req.Force)
-	if err := s.supervisor.Stop(req.SessionId, req.Force); err != nil {
+	if err := s.supervisor.StopContext(ctx, req.SessionId, req.Force); err != nil {
 		s.logger.Warn("stop session failed", "session_id", req.SessionId, "error", err)
 		return nil, mapBridgeError(err, "stop session")
 	}
