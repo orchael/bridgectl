@@ -251,7 +251,7 @@ func TestInstallAgentRefusesOffMacOS(t *testing.T) {
 	_, err := runCmd(t, newServerInstallAgentCmd())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "macOS-only")
-	require.Contains(t, err.Error(), "packaging/bridge.user.service")
+	require.Contains(t, err.Error(), "packaging/bridgectl.user.service")
 
 	_, err = runCmd(t, newServerUninstallAgentCmd())
 	require.Error(t, err)

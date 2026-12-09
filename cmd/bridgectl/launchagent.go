@@ -190,7 +190,7 @@ var (
 // errLaunchAgentUnsupported explains why the command is a no-op off macOS.
 func errLaunchAgentUnsupported() error {
 	return fmt.Errorf(
-		"launch agents are macOS-only (this is %s); on Linux install the systemd user unit from packaging/bridge.user.service",
+		"launch agents are macOS-only (this is %s); on Linux install the systemd user unit from packaging/bridgectl.user.service",
 		currentGOOS,
 	)
 }

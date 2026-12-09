@@ -165,8 +165,51 @@ func TestSystemdOnlyMaskedUnitExplainsFix(t *testing.T) {
 		if action == "stop" {
 			cmd = newServerStopCmd()
 		}
-		if handled, err := runSystemdServerAction(cmd, action); !handled || err == nil || !strings.Contains(err.Error(), "bridge.service is masked") || !strings.Contains(err.Error(), "systemctl --user unmask bridge.service") {
+		if handled, err := runSystemdServerAction(cmd, action); !handled || err == nil || !strings.Contains(err.Error(), "bridge.service is masked") || !strings.Contains(err.Error(), "bridgectl.service") {
 			t.Fatalf("%s masked unit: handled=%v, err=%v", action, handled, err)
+		}
+	}
+}
+
+func TestSystemdPackageAliasSelectsCanonicalUnit(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	for _, action := range []string{"start", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			var managed string
+			serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+				if args[1] == "show" {
+					return []byte("LoadState=loaded\nActiveState=active\nFragmentPath=/usr/lib/systemd/user/bridgectl.service\n"), nil
+				}
+				managed = strings.Join(args, " ")
+				return nil, nil
+			}
+			cmd := newServerStartCmd()
+			if action == "stop" {
+				cmd = newServerStopCmd()
+			}
+			if handled, err := runSystemdServerAction(cmd, action); !handled || err != nil {
+				t.Fatalf("%s package alias: handled=%v, err=%v", action, handled, err)
+			}
+			if want := "--user " + action + " bridgectl.service"; managed != want {
+				t.Fatalf("managed command = %q, want %q", managed, want)
+			}
+		})
+	}
+}
+
+func TestPackagedUserServiceLoadsAgentCredentials(t *testing.T) {
+	unit, err := os.ReadFile("../../packaging/bridgectl.user.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ExecStart=/usr/bin/bridgectl server start --direct",
+		"EnvironmentFile=-%h/.config/bridgectl/agents.env",
+	} {
+		if !strings.Contains(string(unit), want) {
+			t.Fatalf("packaged service missing %q", want)
 		}
 	}
 }
@@ -317,7 +360,7 @@ func TestSystemdWithoutConfiguredUnitExplainsFix(t *testing.T) {
 		if !handled || err == nil {
 			t.Fatalf("no configured unit %s: handled=%v, err=%v", action, handled, err)
 		}
-		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridge.service", "mkdir -p ~/.config/systemd/user", systemdExecStart(serviceBinaryPath()), "bridgectl server start --direct", "bridgectl server stop --direct"} {
+		for _, want := range []string{"no systemd user service is installed", "systemctl --user enable --now bridgectl.service", "mkdir -p ~/.config/systemd/user", systemdExecStart(serviceBinaryPath()), "bridgectl server start --direct", "bridgectl server stop --direct"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s error %q is missing %q", action, err, want)
 			}

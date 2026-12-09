@@ -15,15 +15,16 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/bridgec
   | sudo tee /etc/apt/sources.list.d/bridgectl.list >/dev/null
 sudo apt-get update
 sudo apt-get install -y bridgectl
-systemctl --user enable --now bridge.service
+systemctl --user enable --now bridgectl.service
 ```
 
 **Supported suites:** `noble` (24.04 LTS) and `plucky` (25.04). Replace `noble` with `plucky` if you are on Ubuntu 25.04.
 
 Run `systemctl --user` as the login user who will run the server. The package
-ships a user unit named `bridge.service`; it does not ship a system unit named
-`bridgectl.service`. If your host supplies a custom user unit, such as an
-ai-desktop's `bridgectl.service`, use that unit instead and do not enable both.
+ships `bridgectl.service` as a user unit, with `bridge.service` retained as an
+alias for older installations. Enable one name only. The unit loads
+`~/.config/bridgectl/agents.env` when present; managed hosts can add user
+drop-ins for additional configuration and credentials.
 
 ## Upgrade a running server
 
@@ -36,7 +37,7 @@ bridgectl update
 `update` stops without changing anything if sessions are active, because the
 server restart ends them; `bridgectl update --force` continues anyway. It then
 upgrades the package (using `sudo` for apt), restarts the active
-`bridge.service` or `bridgectl.service` user unit on the new binary, and ends
+`bridgectl.service` user unit (including its old `bridge.service` alias) on the new binary, and ends
 with `bridgectl doctor` so you can confirm the server runs the new version. See
 the [CLI update reference](../reference/cli.md#updates).
 
@@ -52,15 +53,14 @@ systemctl --user status bridge.service bridgectl.service
 systemctl --user daemon-reload
 ```
 
-Then restart only the unit that is active. For a standalone package
-installation:
+Then restart the active service. For a standalone package installation:
 
 ```bash
-systemctl --user restart bridge.service
+systemctl --user restart bridgectl.service
 bridgectl doctor
 ```
 
-For an ai-desktop with its custom user unit:
+For a managed desktop with user drop-ins:
 
 ```bash
 systemctl --user restart bridgectl.service
@@ -68,8 +68,8 @@ bridgectl doctor
 ```
 
 `bridgectl doctor` reports when the running server version differs from the
-installed CLI. Do not enable `bridge.service` on a host that already uses a
-custom bridge unit.
+installed CLI. Keep an existing `bridge.service` mask on managed desktops;
+the package alias and `bridgectl.service` refer to one service on standalone hosts.
 
 `doctor` also checks the `node` on `PATH` against `.nvmrc` in the provider
 root. The `.nvmrc` major is a minimum, matching `"engines": {"node": ">=24"}`

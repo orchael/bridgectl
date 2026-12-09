@@ -722,9 +722,9 @@ install-user-service:
 		echo "LaunchAgent installed. Run 'launchctl start com.orchael.bridgectl' to start now."; \
 	elif [ "$$OS" = "Linux" ]; then \
 		mkdir -p ~/.config/systemd/user; \
-		cp packaging/bridge.user.service ~/.config/systemd/user/bridge.service; \
+		cp packaging/bridgectl.user.service ~/.config/systemd/user/bridgectl.service; \
 		systemctl --user daemon-reload; \
-		echo "Run 'systemctl --user enable --now bridge' to start the service"; \
+		echo "Run 'systemctl --user enable --now bridgectl' to start the service"; \
 	else \
 		echo "Unsupported OS: $$OS"; exit 1; \
 	fi

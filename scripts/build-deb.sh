@@ -52,8 +52,11 @@ install -m 0755 "$ROOT_DIR/bin/bridgectl" "$PKG_ROOT/usr/bin/bridgectl"
 # Default config and systemd user unit
 install -m 0644 "$ROOT_DIR/packaging/bridge.yaml" \
   "$PKG_ROOT/etc/bridgectl/bridge.yaml"
-install -m 0644 "$ROOT_DIR/packaging/bridge.user.service" \
-  "$PKG_ROOT/usr/lib/systemd/user/bridge.service"
+install -m 0644 "$ROOT_DIR/packaging/bridgectl.user.service" \
+  "$PKG_ROOT/usr/lib/systemd/user/bridgectl.service"
+# Existing hosts may have bridge.service enabled. Keep it as an alias to the
+# same unit so upgrades do not leave a dangling default.target.wants link.
+ln -s bridgectl.service "$PKG_ROOT/usr/lib/systemd/user/bridge.service"
 
 # Provider runtime install helper
 install -m 0755 "$ROOT_DIR/packaging/install-provider-runtime" \
@@ -84,7 +87,7 @@ Depends: ca-certificates
 Description: AI Agent Bridge
  gRPC server and SDK bridge for supervising AI agent subprocesses inside a
  login session. Installs bridgectl, a default config, and a systemd user unit.
- Enable with: systemctl --user enable --now bridge
+ Enable with: systemctl --user enable --now bridgectl
 EOF
 
 dpkg-deb --build --root-owner-group "$PKG_ROOT" "$OUTPUT_DIR/${PACKAGE_NAME}_${VERSION}_${ARCH}.deb"

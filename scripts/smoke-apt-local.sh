@@ -76,6 +76,9 @@ run_suite() {
       echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/bridgectl.gpg] file:/opt/aptrepo '"$suite"' main" > /etc/apt/sources.list.d/bridgectl.list
       apt-get update
       apt-get install -y bridgectl
+      test -f /usr/lib/systemd/user/bridgectl.service
+      test "$(readlink /usr/lib/systemd/user/bridge.service)" = bridgectl.service
+      grep -Fxq "EnvironmentFile=-%h/.config/bridgectl/agents.env" /usr/lib/systemd/user/bridgectl.service
       /usr/bin/bridgectl server start --direct --config /etc/bridgectl/bridge.yaml >/tmp/bridge.log 2>&1 &
       bridge_pid=$!
       for i in $(seq 1 15); do
