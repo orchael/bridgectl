@@ -526,6 +526,27 @@ func TestSystemdServiceEnvironmentReadsRunningProcess(t *testing.T) {
 	}
 }
 
+func TestSystemdServiceEnvironmentReadsAliasedUnit(t *testing.T) {
+	const fragment = "/usr/lib/systemd/user/bridgectl.service"
+	unit := "LoadState=loaded\nActiveState=active\nMainPID=42\nFragmentPath=" + fragment + "\n"
+	read := func(path string) ([]byte, error) {
+		if path == "/proc/42/environ" {
+			return []byte("CLAUDE_CODE_OAUTH_TOKEN=loaded\x00PATH=/svc/bin\x00"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	got := systemdServiceEnvironment(systemdFake(map[string]string{
+		"bridge.service":    unit,
+		"bridgectl.service": unit,
+	}), read, func(string) (string, error) { return "", os.ErrNotExist })
+	if !got.Found || !got.Live || !strings.Contains(got.Source, "bridgectl.service") {
+		t.Fatalf("aliased service environment unavailable: %+v", got)
+	}
+	if strings.Join(got.Env, ",") != "CLAUDE_CODE_OAUTH_TOKEN=loaded,PATH=/svc/bin" {
+		t.Fatalf("environment = %q", got.Env)
+	}
+}
+
 func TestSystemdServiceEnvironmentUnavailable(t *testing.T) {
 	read := func(string) ([]byte, error) { return nil, os.ErrPermission }
 	for name, units := range map[string]map[string]string{
