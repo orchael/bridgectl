@@ -29,14 +29,14 @@ export interface RemoteEntry {
   host: string
 }
 
-export async function listRemotes(): Promise<RemoteEntry[]> {
+export async function listRemotes(): Promise<{ remotes: RemoteEntry[]; localOnly: boolean }> {
   const res = await fetch('/api/remotes')
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
     throw new Error(body.error ?? `HTTP ${res.status}`)
   }
   const data = await res.json()
-  return data.remotes ?? []
+  return { remotes: data.remotes ?? [], localOnly: data.localOnly === true }
 }
 
 function remoteQuery(remote: string | undefined): string {
@@ -56,7 +56,7 @@ export async function listSessions(remote?: string): Promise<Session[]> {
 export async function startSession(params: StartParams): Promise<string> {
   const res = await fetch('/api/sessions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Bridgectl-Web': '1' },
     body: JSON.stringify({
       remote: params.remote,
       project: params.project,
@@ -75,6 +75,7 @@ export async function startSession(params: StartParams): Promise<string> {
 export async function stopSession(id: string, remote?: string): Promise<void> {
   const res = await fetch(`/api/sessions/${encodeURIComponent(id)}${remoteQuery(remote)}`, {
     method: 'DELETE',
+    headers: { 'X-Bridgectl-Web': '1' },
   })
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
@@ -125,7 +126,7 @@ export async function writeInput(
   const b64 = btoa(String.fromCharCode(...data))
   const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/input`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Bridgectl-Web': '1' },
     body: JSON.stringify({ data: b64, clientId, remote }),
   })
   if (!res.ok) {
@@ -143,7 +144,7 @@ export async function resizeSession(
 ): Promise<void> {
   const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/resize`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Bridgectl-Web': '1' },
     body: JSON.stringify({ cols, rows, clientId, remote }),
   })
   if (!res.ok) {

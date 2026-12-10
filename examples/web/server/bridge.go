@@ -15,38 +15,6 @@ import (
 	"github.com/orchael/bridgectl/pkg/bridgeclient"
 )
 
-// localClient builds a bridgeclient for the local server via DiscoverTarget.
-func localClient(stateDir string, timeout time.Duration) (*bridgeclient.Client, error) {
-	target, mode := localserver.DiscoverTarget(stateDir)
-	if target == "" {
-		return nil, fmt.Errorf("no local bridge server found in %s", stateDir)
-	}
-
-	opts := []bridgeclient.Option{
-		bridgeclient.WithTarget(target),
-		bridgeclient.WithTimeout(timeout),
-	}
-
-	if mode == localserver.ModeSecure {
-		mat := localserver.LoadPKIMaterial(stateDir)
-		opts = append(opts,
-			bridgeclient.WithMTLS(bridgeclient.MTLSConfig{
-				CABundlePath: mat.CABundlePath,
-				CertPath:     mat.LocalClientCert,
-				KeyPath:      mat.LocalClientKey,
-				ServerName:   "server",
-			}),
-			bridgeclient.WithJWT(bridgeclient.JWTConfig{
-				PrivateKeyPath: mat.JWTSigningKey,
-				Issuer:         "local",
-				Audience:       "bridge",
-			}),
-		)
-	}
-
-	return bridgeclient.New(opts...)
-}
-
 // remoteClient builds a bridgeclient for a remote Step CA server.
 // host is hostname or host:port (default port 9445).
 // Credentials are auto-discovered from ~/.config/bridgectl/certs/.
@@ -177,7 +145,7 @@ func clientForRequest(r *http.Request, timeout time.Duration) (*bridgeclient.Cli
 	if client, err := envBridgeClient(timeout); client != nil || err != nil {
 		return client, err
 	}
-	return localClient(localserver.StateDir(), timeout)
+	return localserver.Connect("", timeout)
 }
 
 // findClientCert scans certsDir for the first non-CA *.crt file and returns

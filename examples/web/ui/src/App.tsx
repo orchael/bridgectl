@@ -108,6 +108,7 @@ const styles: Record<string, React.CSSProperties> = {
 }
 
 export default function App() {
+  const [localOnly, setLocalOnly] = useState(true)
   const [mode, setMode] = useState<ConnectionMode>('local')
   const [remoteHost, setRemoteHost] = useState('')
   const [customRemote, setCustomRemote] = useState(false)
@@ -120,8 +121,9 @@ export default function App() {
   const refreshRemotes = useCallback(async () => {
     setRemotesLoading(true)
     try {
-      const remotes = await listRemotes()
-      setKnownRemotes(remotes)
+      const connection = await listRemotes()
+      setKnownRemotes(connection.remotes)
+      setLocalOnly(connection.localOnly)
     } catch {
       // ignore
     } finally {
@@ -157,7 +159,7 @@ export default function App() {
     <div style={styles.app}>
       <header style={styles.header}>
         <h1 style={styles.title}>AI Agent Bridge</h1>
-        <div style={styles.connectionBar}>
+        {!localOnly && <div style={styles.connectionBar}>
           <span style={styles.label}>Connect to:</span>
           <div style={styles.radioGroup}>
             <label style={styles.radioLabel}>
@@ -256,7 +258,7 @@ export default function App() {
               )}
             </>
           )}
-        </div>
+        </div>}
       </header>
 
       <main style={styles.main}>
