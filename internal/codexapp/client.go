@@ -35,6 +35,7 @@ type ResponseClient struct {
 	lastActivityState   bridge.InteractionStateValue
 	activity            bridge.ActivityBuffer
 	turnID              string
+	turnGeneration      uint64
 	lastCompletedTurnID string
 	// promptInFlight fences another turn/start until Codex has reported a
 	// turn boundary. Ambiguous delivery must never be retried blindly.
@@ -59,10 +60,11 @@ type ResponseClient struct {
 }
 
 type rpcResult struct {
-	method   string
-	owner    *websocket.Conn
-	threadID string
-	ch       chan error
+	method     string
+	owner      *websocket.Conn
+	threadID   string
+	generation uint64
+	ch         chan error
 }
 
 // AgentControlCapabilities describes the subset this TUI relay can support

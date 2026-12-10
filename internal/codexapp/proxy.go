@@ -161,7 +161,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 							if json.Unmarshal(env.Result, &result) != nil || result.Turn.ID == "" {
 								resultErr = bridge.ErrProviderDeliveryUnknown
 							} else {
-								if client.lastCompletedTurnID != result.Turn.ID {
+								if pending.generation == client.turnGeneration && client.lastCompletedTurnID != result.Turn.ID {
 									client.turnID = result.Turn.ID
 								}
 							}
@@ -192,6 +192,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 							client.abandonRPCsLocked()
 							client.state = observerState{threadID: result.Thread.ID}
 							client.turnID = ""
+							client.turnGeneration = 0
 							client.lastCompletedTurnID = ""
 							client.promptInFlight = false
 							client.interruptInFlight = false
@@ -213,7 +214,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 					}
 					continue
 				}
-				client.observeActivityLocked(env)
+				turnChanged := client.observeActivityLocked(env)
 				if env.Method == methodThreadStatusChanged || env.Method == methodItemToolRequestUserInput {
 					var meta struct {
 						ThreadID string              `json:"threadId"`
@@ -244,6 +245,13 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 				var emit bool
 				if client.state.threadID != "" {
 					interaction, emit = handleMessage(&client.state, env, slog.Default())
+				}
+				if !emit && turnChanged && client.state.status.Type != "" {
+					// The provider may report active/idle before turn/started or
+					// turn/completed. Re-publish its last authoritative status so
+					// Bridge receives the changed exact turn ID in this update.
+					interaction = statusToInteraction(&client.state, client.state.status)
+					emit = true
 				}
 				if env.Method == methodItemToolRequestUserInput {
 					var p toolRequestUserInputParams

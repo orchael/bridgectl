@@ -21,7 +21,7 @@ type codexResultItem struct {
 // observeActivityLocked emits allowlisted lifecycle labels and a bounded,
 // redacted final answer only after the provider reports a completed turn.
 // It never forwards reasoning, command arguments, or tool output.
-func (c *ResponseClient) observeActivityLocked(env envelope) {
+func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 	var p struct {
 		ThreadID string `json:"threadId"`
 		Turn     struct {
@@ -36,8 +36,9 @@ func (c *ResponseClient) observeActivityLocked(env envelope) {
 		} `json:"item"`
 	}
 	if json.Unmarshal(env.Params, &p) != nil || c.state.threadID == "" || p.ThreadID != c.state.threadID {
-		return
+		return false
 	}
+	previousTurn := c.turnID
 	label, kind := "", "status"
 	switch env.Method {
 	case "turn/started":
@@ -45,6 +46,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) {
 		c.promptInFlight = false
 		label = "Agent started work"
 	case "turn/completed":
+		c.turnGeneration++
 		c.lastCompletedTurnID = p.Turn.ID
 		c.turnID = ""
 		c.promptInFlight = false
@@ -71,7 +73,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) {
 		labels := map[string]string{"agentMessage": "Assistant message", "commandExecution": "Command execution", "fileChange": "File change", "mcpToolCall": "Tool call", "dynamicToolCall": "Tool call", "webSearch": "Web search"}
 		label = labels[p.Item.Type]
 		if label == "" {
-			return
+			return false
 		}
 		kind = "tool"
 		if p.Item.Type == "agentMessage" {
@@ -89,6 +91,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) {
 	if label != "" {
 		c.activity.Append(kind, label, time.Now())
 	}
+	return previousTurn != c.turnID
 }
 
 // Only final-answer agent messages from a provider-confirmed completed turn
@@ -151,7 +154,7 @@ func (c *ResponseClient) Instruct(ctx context.Context, text string) error {
 		c.mu.Unlock()
 		return bridge.ErrProviderDeliveryUnknown
 	}
-	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, ch: ch}
+	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, ch: ch}
 	c.promptInFlight = true
 	conn := c.conn
 	c.mu.Unlock()
@@ -188,7 +191,7 @@ func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) e
 		c.mu.Unlock()
 		return bridge.ErrProviderDeliveryUnknown
 	}
-	c.instructionResults[string(id)] = rpcResult{method: "turn/interrupt", owner: c.conn, threadID: c.state.threadID, ch: ch}
+	c.instructionResults[string(id)] = rpcResult{method: "turn/interrupt", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, ch: ch}
 	c.interruptInFlight = true
 	conn := c.conn
 	params := mustJSON(map[string]string{"threadId": c.state.threadID, "turnId": c.turnID})

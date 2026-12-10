@@ -43,8 +43,9 @@ bridgectl session start --provider codex /path/to/repository
 
 `codex-app-server` is a compatible provider alias. The session is a TUI
 attached to an app-server relay; the new structured prompt and interrupt
-operations are exposed to authenticated gRPC and Bridge control clients, not
-as new terminal commands. Read `GetAgentCapabilities` for the actual session
+operations are exposed to authenticated clients, not as new terminal commands.
+gRPC exposes capability discovery and exact-turn interruption; prompt submission
+currently uses the Bridge control `instruct` command. Read `GetAgentCapabilities` for the actual session
 before attempting them. A competing local terminal writer prevents remote
 control of that turn.
 
