@@ -96,14 +96,14 @@ func (s *BoltSessionStore) UpdateAgentDecision(decision AgentApprovalDecision) e
 			return ErrDecisionConflict
 		}
 		var old AgentApprovalDecision
-		if json.Unmarshal(raw, &old) != nil || old.Digest != decision.Digest || old.Decision != decision.Decision || old.IdempotencyKey != decision.IdempotencyKey {
-			return ErrDecisionConflict
-		}
-		if old.Status != "accepted" && old.Status != "delivery_unknown" && old.Status != "delivered" {
+		if json.Unmarshal(raw, &old) != nil || old.Digest != decision.Digest || old.Revision != decision.Revision || old.Decision != decision.Decision || old.IdempotencyKey != decision.IdempotencyKey {
 			return ErrDecisionConflict
 		}
 		if decision.Status != "delivery_unknown" && decision.Status != "delivered" && decision.Status != "provider_acknowledged" && decision.Status != "rejected" {
 			return ErrInvalidArgument
+		}
+		if agentResponseRank(old.Status) >= agentResponseRank(decision.Status) {
+			return nil // An acknowledgement already advanced this exact decision.
 		}
 		encoded, _ := json.Marshal(decision)
 		return bucket.Put(key, encoded)
@@ -189,5 +189,6 @@ func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentAppro
 	if persistErr := store.UpdateAgentDecision(decision); persistErr != nil {
 		return decision, persistErr
 	}
-	return decision, nil
+	current, _, err := store.GetAgentDecision(request.SessionID, request.RequestID)
+	return current, err
 }

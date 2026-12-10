@@ -93,3 +93,47 @@ test('request body preserves Unicode split across HTTP chunks', async () => {
   const chunks = [source.subarray(0, emoji + 1), source.subarray(emoji + 1, emoji + 3), source.subarray(emoji + 3)];
   assert.deepEqual(await readBody(Readable.from(chunks)), { content: 'a😀b' });
 });
+
+test('valid Go-escaped prompt body crosses 32 KiB without rejection', async () => {
+  const adapter = createAdapter({ query: fakeQuery, cwd: '/tmp', token: 'test' });
+  await new Promise(resolve => adapter.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const body = `{"content":"${'\\u003c'.repeat(6000)}","promptId":"large","taskId":"task"}`;
+    const response = await fetch(`http://127.0.0.1:${adapter.server.address().port}/prompt`, { method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' }, body });
+    assert.equal(response.status, 200);
+  } finally { adapter.close(); }
+});
+
+test('ended SDK stream settles active turn and disables control', async () => {
+  function endingQuery({ prompt }) {
+    const stream = (async function* () {
+      yield { type: 'system', subtype: 'init', session_id: 'sdk' };
+      for await (const user of prompt) {
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: user.message.content }] } };
+        return; // No provider result frame.
+      }
+    })();
+    stream.interrupt = async () => {};
+    stream.close = () => {};
+    return stream;
+  }
+  const adapter = createAdapter({ query: endingQuery, cwd: '/tmp', token: 'test' });
+  await new Promise(resolve => adapter.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${adapter.server.address().port}`;
+  const get = async path => (await (await fetch(base + path, { headers: { authorization: 'Bearer test' } })).json());
+  try {
+    const response = await fetch(base + '/prompt', { method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' }, body: JSON.stringify({ content: 'hello', promptId: 'p', taskId: 't' }) });
+    assert.equal(response.status, 200);
+    let health;
+    for (let i = 0; i < 100; i++) {
+      health = await get('/health');
+      if (health.failed) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(health.failed, true);
+    assert.equal(health.activeTurnId, '');
+    const page = await get('/events?after=0');
+    assert.ok(page.events.some(e => e.type === 'turn.failed' && e.source === 'observation' && e.payload.code === 'sdk_stream_ended'));
+    assert.ok(page.events.some(e => e.type === 'agent.error'));
+  } finally { adapter.close(); }
+});

@@ -90,6 +90,15 @@ func TestClaudeSDKControlTransport(t *testing.T) {
 	if _, err := provider.StartAgentTurn(ctx, bridge.AgentPrompt{SessionID: "s"}); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
 		t.Fatalf("busy prompt = %v", err)
 	}
+	mu.Lock()
+	status = http.StatusBadRequest
+	mu.Unlock()
+	if _, err := provider.StartAgentTurn(ctx, bridge.AgentPrompt{SessionID: "s"}); !errors.Is(err, bridge.ErrInvalidArgument) {
+		t.Fatalf("deterministic bad prompt = %v", err)
+	}
+	mu.Lock()
+	status = http.StatusConflict
+	mu.Unlock()
 	if err := provider.DecideExactApproval(ctx, "s", pending.ID, pending.Revision, pending.Digest, "reject"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
 		t.Fatalf("stale decision = %v", err)
 	}
@@ -151,6 +160,7 @@ func TestClaudeSDKLaunchRequiresBillingAndPreservesPreset(t *testing.T) {
 	if version, err := provider.Version(ctx); err != nil || version != "claude-agent-sdk@0.3.337" {
 		t.Fatalf("version = %q, %v", version, err)
 	}
+	t.Setenv("ANTHROPIC_API_KEY", "example-test-key")
 	if err := provider.Health(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +178,40 @@ func TestClaudeSDKLaunchRequiresBillingAndPreservesPreset(t *testing.T) {
 			t.Fatal("managed sidecar script was not cleaned up")
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+}
+
+func TestClaudeSDKLaunchOptionsPreserveRestrictions(t *testing.T) {
+	p := NewClaudeSDKProvider(StdioConfig{DefaultArgs: []string{"--disallowedTools", "Bash(git *) Edit", "--settings", "/tmp/restrictive.json", "--tools", "Read,Glob", "--permission-mode", "plan"}})
+	got, err := p.claudeSDKLaunchOptions(bridge.SessionConfig{Options: map[string]string{"permission_preset": "review", "arg:extra": "--setting-sources=user,project"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["permissionMode"] != "plan" || got["settings"] != "/tmp/restrictive.json" {
+		t.Fatalf("lost restrictive SDK options: %+v", got)
+	}
+	if tools, ok := got["disallowedTools"].([]string); !ok || len(tools) != 2 || tools[0] != "Bash(git *)" || tools[1] != "Edit" {
+		t.Fatalf("disallowed tools = %#v", got["disallowedTools"])
+	}
+	for _, args := range [][]string{{"--dangerously-skip-permissions"}, {"--permission-mode", "bypassPermissions"}, {"--allowedTools", "Bash"}, {"--permission-mode", "acceptEdits"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			p := NewClaudeSDKProvider(StdioConfig{DefaultArgs: args})
+			if _, err := p.claudeSDKLaunchOptions(bridge.SessionConfig{Options: map[string]string{"permission_preset": "review"}}); err == nil {
+				t.Fatal("unsafe or conflicting flag was silently accepted")
+			}
+		})
+	}
+}
+
+func TestClaudeSDKInteractionResumesAfterAnswer(t *testing.T) {
+	ctx := context.Background()
+	s := &claudeSDKSession{updates: make(chan bridge.Interaction, 3)}
+	s.publish(ctx, bridge.InteractionWaitingForInput, &bridge.PendingRequest{ID: "q"})
+	s.interactionFor(ctx, "s", claudeSDKEvent{Type: "question.answered"})
+	<-s.updates
+	resumed := <-s.updates
+	if resumed.State != bridge.InteractionWorking || resumed.Pending != nil {
+		t.Fatalf("resumed interaction = %+v", resumed)
 	}
 }
 

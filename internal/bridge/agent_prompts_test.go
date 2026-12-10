@@ -95,6 +95,14 @@ func TestAgentPromptLedgerIdempotencyAndUnknownDelivery(t *testing.T) {
 	if err != nil || got.Status != "provider_acknowledged" || got.TurnID != "turn-1" || got.Content != "" {
 		t.Fatalf("persisted = %+v %v", got, err)
 	}
+	late := prompt
+	late.Status = "delivered"
+	if err := store.UpdateAgentPrompt(late); err != nil {
+		t.Fatalf("late delivery overwrote acknowledgement: %v", err)
+	}
+	if got, err := store.GetAgentPrompt("s", "p"); err != nil || got.Status != "provider_acknowledged" {
+		t.Fatalf("late delivery changed prompt: %+v, %v", got, err)
+	}
 }
 
 func TestExpiredPromptDeadlineStillAllowsIdempotentReplay(t *testing.T) {

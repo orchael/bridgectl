@@ -95,6 +95,13 @@ structured control. The journal persists after bridgectl restart, but the
 provider callback process is not resumed. Prompt, answer and decision ledgers
 store digests and metadata, never raw prompt or answer text. Per-session
 ledgers have a 1024-entry cap and reject further mutations at the cap.
+If the Claude SDK stream ends without an authoritative result, the adapter
+emits an observational `turn.failed` and `agent.error`, clears its pending
+request, and exits after allowing the poller to persist those events. The
+prompt ledger records failure caused by process loss without claiming the
+provider completed the turn. A deterministic local HTTP 400 rejection is
+reported as an invalid prompt; transport uncertainty remains
+`delivery_unknown` and is never retried automatically.
 
 The event vocabulary is `session.started`, `session.ready`,
 `session.disconnected`, `session.reconnected`, `session.stopped`,

@@ -3,7 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
-const maxBody = 32 * 1024;
+// Up to 32 public answers of 16 KiB each can expand sixfold under Go's JSON
+// HTML escaping. Keep this bounded while accepting every valid API payload.
+const maxBody = 4 * 1024 * 1024;
 const maxEvents = 256;
 
 function json(res, code, body) {
@@ -30,7 +32,7 @@ function boundedText(value) {
 
 function digest(value) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 
-export function createAdapter({ query, cwd, token, permissionMode = 'default' }) {
+export function createAdapter({ query, cwd, token, permissionMode = 'default', sdkOptions = {} }) {
   // Streaming input is lazy: the SDK may not emit init until the first user
   // message. The sidecar is ready to accept that message once its queue exists.
   let ready = true;
@@ -108,8 +110,9 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default' })
     } finally { pending = null; }
   }
 
-  const sdk = query({ prompt: messages(), options: { cwd, permissionMode, model: process.env.BRIDGECTL_CLAUDE_SDK_MODEL || undefined, canUseTool, includePartialMessages: true,
-    settingSources: ['user', 'project', 'local'] } });
+  const sdk = query({ prompt: messages(), options: { ...sdkOptions, cwd, permissionMode: sdkOptions.permissionMode || permissionMode,
+    model: process.env.BRIDGECTL_CLAUDE_SDK_MODEL || sdkOptions.model || undefined, canUseTool, includePartialMessages: true,
+    settingSources: sdkOptions.settingSources || ['user', 'project', 'local'] } });
   emit('session.ready', 'bridgectl');
   (async () => {
     try {
@@ -144,14 +147,25 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default' })
           emit('session.ready');
         }
       }
-      ready = false;
-      emit('session.disconnected', 'bridgectl');
+      failStream('sdk_stream_ended');
     } catch {
-      failed = true;
-      ready = false;
-      emit('agent.error', 'bridgectl', { code: 'sdk_stream_failed' });
+      failStream('sdk_stream_failed');
     }
   })();
+
+  function failStream(code) {
+    if (current) emit('turn.failed', 'observation', { code }, current);
+    current = null;
+    pending = null;
+    failed = true;
+    ready = false;
+    emit('agent.error', 'observation', { code });
+    emit('session.disconnected', 'bridgectl');
+    try { sdk.close(); } catch {}
+    // Give the Go poller time to persist terminal events before the managed
+    // process exits and Supervisor records process termination.
+    setTimeout(() => { if (server.listening) server.close(); }, 5000).unref();
+  }
 
   const server = createServer(async (req, res) => {
     if (req.headers.authorization !== `Bearer ${token}`) return json(res, 401, { code: 'unauthorized' });
@@ -209,7 +223,8 @@ if (process.env.BRIDGECTL_CLAUDE_SDK_PORT) {
   }
   const require = createRequire(resolve(root, 'package.json'));
   const { query } = await import(require.resolve('@anthropic-ai/claude-agent-sdk'));
-  const adapter = createAdapter({ query, cwd, token, permissionMode: process.env.BRIDGECTL_CLAUDE_PERMISSION_MODE || 'default' });
+  const sdkOptions = JSON.parse(process.env.BRIDGECTL_CLAUDE_SDK_OPTIONS || '{}');
+  const adapter = createAdapter({ query, cwd, token, permissionMode: process.env.BRIDGECTL_CLAUDE_PERMISSION_MODE || 'default', sdkOptions });
   adapter.server.listen(port, '127.0.0.1');
   process.on('SIGTERM', () => adapter.close());
 }

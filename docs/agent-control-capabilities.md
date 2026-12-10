@@ -19,6 +19,13 @@ The Codex direct adapter receives an authoritative `turn/start` RPC result;
 structured Codex launch flags for model, sandbox and approval policy are
 translated to app-server configuration. Unsupported or unsafe TUI-only flags
 fail session startup rather than being silently dropped.
+Structured Claude translates supported CLI restrictions (`--permission-mode`,
+`--disallowedTools`, `--tools`, `--settings`, `--setting-sources`, and `--model`)
+to SDK options. Unsupported launch flags fail startup. A configured permission
+preset cannot be weakened by a conflicting mode flag. Provider health checks
+evaluate the selected execution mode; credentials are checked for a configured
+API-billed mechanism, while actual account/model access is established by a
+live provider call.
 the Claude SDK adapter only acknowledges a prompt after model output or a tool
 callback proves the SDK consumed it. An HTTP response from its local adapter
 only means delivered. Claude's callback resolution does not prove that a tool

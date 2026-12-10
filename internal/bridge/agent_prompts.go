@@ -142,18 +142,32 @@ func (s *BoltSessionStore) UpdateAgentPrompt(prompt AgentPrompt) error {
 		if json.Unmarshal(raw, &old) != nil || old.ContentDigest != prompt.ContentDigest || old.IdempotencyKey != prompt.IdempotencyKey {
 			return ErrPromptConflict
 		}
-		if old.Status != "accepted" && old.Status != "delivery_unknown" {
-			return ErrPromptConflict
-		}
-		if old.Status == "delivery_unknown" && prompt.Status == "delivery_unknown" {
-			return ErrPromptConflict
-		}
 		if prompt.Status != "provider_acknowledged" && prompt.Status != "delivered" && prompt.Status != "failed" && prompt.Status != "delivery_unknown" {
 			return ErrInvalidArgument
+		}
+		if agentPromptRank(old.Status) >= agentPromptRank(prompt.Status) {
+			return nil // A provider event already advanced this exact claim.
 		}
 		encoded, _ := json.Marshal(prompt)
 		return bucket.Put(key, encoded)
 	})
+}
+
+func agentPromptRank(status string) int {
+	switch status {
+	case "accepted":
+		return 0
+	case "delivery_unknown":
+		return 1
+	case "delivered":
+		return 2
+	case "provider_acknowledged":
+		return 3
+	case "completed", "failed", "cancelled":
+		return 4
+	default:
+		return -1
+	}
 }
 
 func (s *BoltSessionStore) GetAgentPrompt(sessionID, promptID string) (AgentPrompt, error) {
@@ -248,6 +262,8 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 		if started.ProviderAcknowledged {
 			prompt.Status = "provider_acknowledged"
 		}
+	} else if errors.Is(err, ErrInvalidArgument) {
+		prompt.Status, prompt.Code = "failed", "invalid_prompt"
 	} else if errors.Is(err, ErrPendingRequestMismatch) || errors.Is(err, ErrRemoteResponseUnsupported) {
 		prompt.Status, prompt.Code = "failed", "busy_or_unsupported"
 	} else {
@@ -265,5 +281,5 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	if prompt.Status == "provider_acknowledged" {
 		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, TurnID: prompt.TurnID, Source: "provider", Type: "prompt.acknowledged"})
 	}
-	return prompt, nil
+	return store.GetAgentPrompt(prompt.SessionID, prompt.PromptID)
 }

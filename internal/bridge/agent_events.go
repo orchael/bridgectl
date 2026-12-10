@@ -89,7 +89,10 @@ func (s *Supervisor) AppendAgentEvent(event AgentEvent) (AgentEvent, error) {
 			}
 		}
 	}
-	if event.Source == "provider" && event.PromptID != "" {
+	providerTerminal := event.Source == "provider"
+	streamFailure := event.Source == "observation" && event.Type == "turn.failed" &&
+		(event.Payload["code"] == "sdk_stream_ended" || event.Payload["code"] == "sdk_stream_failed")
+	if (providerTerminal || streamFailure) && event.PromptID != "" {
 		outcome := ""
 		switch event.Type {
 		case "prompt.acknowledged":

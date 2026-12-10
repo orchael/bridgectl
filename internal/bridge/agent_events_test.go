@@ -76,3 +76,27 @@ func TestAgentEventJournalRedactsAndBounds(t *testing.T) {
 		t.Fatalf("oversize = %v", err)
 	}
 }
+
+func TestObservedSDKStreamLossSettlesPromptWithoutProviderAcknowledgement(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	prompt, _, err := store.ClaimAgentPrompt(AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt.Status, prompt.Code = "delivery_unknown", "delivery_unknown"
+	if err := store.UpdateAgentPrompt(prompt); err != nil {
+		t.Fatal(err)
+	}
+	s := &Supervisor{store: store}
+	if _, err := s.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "claude", Source: "observation", Type: "turn.failed", PromptID: "p", TurnID: "turn", Payload: map[string]string{"code": "sdk_stream_ended"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetAgentPrompt("s", "p")
+	if err != nil || got.Status != "failed" {
+		t.Fatalf("stream-loss prompt = %+v, %v", got, err)
+	}
+}

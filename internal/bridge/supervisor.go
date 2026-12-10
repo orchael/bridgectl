@@ -184,7 +184,7 @@ type managedSession struct {
 	lastActivity time.Time
 	// Provider event sinks can run while a control operation holds ms.mu.
 	// Record activity without taking that mutex to avoid callback deadlock.
-	lastAgentEvent atomic.Int64
+	lastAgentEvent *atomic.Int64
 	forceStop      bool
 	recovered      bool
 	readerDone     chan struct{}
@@ -540,8 +540,10 @@ func (s *Supervisor) reapIdleSessions() {
 		agentBusy := ms.info.ActiveTurnID != "" || ms.info.Interaction.State == InteractionWorking ||
 			ms.info.Interaction.State == InteractionWaitingForInput || ms.info.Interaction.State == InteractionWaitingForApproval
 		lastActivity := ms.lastActivity
-		if eventTime := ms.lastAgentEvent.Load(); eventTime > lastActivity.UnixNano() {
-			lastActivity = time.Unix(0, eventTime)
+		if ms.lastAgentEvent != nil {
+			if eventTime := ms.lastAgentEvent.Load(); eventTime > lastActivity.UnixNano() {
+				lastActivity = time.Unix(0, eventTime)
+			}
 		}
 		if ms.info.State == SessionStateRunning && len(ms.observers) == 0 && !agentBusy && time.Since(lastActivity) > s.idleTimeout {
 			idle = append(idle, id)
@@ -558,7 +560,7 @@ func (s *Supervisor) reapIdleSessions() {
 // resolveProvider tries the primary provider ID, then each fallback in order,
 // returning the first one that is registered and passes its Health check. If
 // no candidate succeeds, the last error is returned.
-func (s *Supervisor) resolveProvider(ctx context.Context, primary string, fallbacks []string, env []string) (Provider, error) {
+func (s *Supervisor) resolveProvider(ctx context.Context, primary string, fallbacks []string, env []string, mode string) (Provider, error) {
 	candidates := make([]string, 0, 1+len(fallbacks))
 	candidates = append(candidates, primary)
 	candidates = append(candidates, fallbacks...)
@@ -570,7 +572,18 @@ func (s *Supervisor) resolveProvider(ctx context.Context, primary string, fallba
 			continue
 		}
 		var healthErr error
-		if hp, ok := p.(EnvHealthProvider); ok && env != nil {
+		if mode == "structured" {
+			selector, ok := p.(interface{ SupportsExecutionMode(string) bool })
+			if !ok || !selector.SupportsExecutionMode(mode) {
+				lastErr = fmt.Errorf("%w: provider %s has no structured execution mode", ErrRemoteResponseUnsupported, id)
+				continue
+			}
+		}
+		if hp, ok := p.(interface {
+			HealthForMode(context.Context, string, []string) error
+		}); ok {
+			healthErr = hp.HealthForMode(ctx, mode, env)
+		} else if hp, ok := p.(EnvHealthProvider); ok && env != nil {
 			healthErr = hp.HealthWithEnv(ctx, env)
 		} else {
 			healthErr = p.Health(ctx)
@@ -739,7 +752,7 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		// inject into the child. Do not select a fallback provider here.
 		provider, err = s.registry.Get(cfg.Options["provider"])
 	} else {
-		provider, err = s.resolveProvider(ctx, cfg.Options["provider"], cfg.Fallbacks, cfg.Env)
+		provider, err = s.resolveProvider(ctx, cfg.Options["provider"], cfg.Fallbacks, cfg.Env, cfg.Options["execution_mode"])
 	}
 	if err != nil {
 		return nil, err
@@ -772,22 +785,8 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		cancel()
 		return nil, err
 	}
-	if sinkProvider, ok := provider.(AgentEventSinkProvider); ok {
-		if _, durable := s.store.(AgentEventStore); durable {
-			sinkProvider.SetAgentEventSink(cfg.SessionID, func(event AgentEvent) error {
-				_, err := s.AppendAgentEvent(event)
-				if err == nil {
-					s.mu.RLock()
-					active := s.sessions[cfg.SessionID]
-					s.mu.RUnlock()
-					if active != nil {
-						active.lastAgentEvent.Store(time.Now().UnixNano())
-					}
-				}
-				return err
-			})
-		}
-	}
+	agentActivity := new(atomic.Int64)
+	s.bindAgentEventSink(provider, cfg.SessionID, agentActivity)
 	if len(secretWrapper) > 0 {
 		if err := validateProviderExecutable(cmd.Path); err != nil {
 			cancel()
@@ -842,16 +841,17 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 			},
 			InteractionCapabilities: interactionCaps,
 		},
-		startConfig:  storedCfg,
-		provider:     provider,
-		cmd:          cmd,
-		streamJSON:   useStreamJSON,
-		stripANSI:    stripANSI,
-		buf:          NewByteBuffer(s.bufSize),
-		cancel:       cancel,
-		stopGrace:    provider.StopGrace(),
-		lastActivity: time.Now(),
-		readerDone:   make(chan struct{}),
+		startConfig:    storedCfg,
+		provider:       provider,
+		cmd:            cmd,
+		streamJSON:     useStreamJSON,
+		stripANSI:      stripANSI,
+		buf:            NewByteBuffer(s.bufSize),
+		cancel:         cancel,
+		stopGrace:      provider.StopGrace(),
+		lastActivity:   time.Now(),
+		lastAgentEvent: agentActivity,
+		readerDone:     make(chan struct{}),
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -950,6 +950,23 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	s.persistSession(info)
 	ms.persistMu.Unlock()
 	return &info, nil
+}
+
+func (s *Supervisor) bindAgentEventSink(provider Provider, sessionID string, activity *atomic.Int64) {
+	sinkProvider, ok := provider.(AgentEventSinkProvider)
+	if !ok {
+		return
+	}
+	if _, durable := s.store.(AgentEventStore); !durable {
+		return
+	}
+	sinkProvider.SetAgentEventSink(sessionID, func(event AgentEvent) error {
+		_, err := s.AppendAgentEvent(event)
+		if err == nil {
+			activity.Store(time.Now().UnixNano())
+		}
+		return err
+	})
 }
 
 func validateProviderExecutable(path string) error {

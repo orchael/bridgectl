@@ -302,6 +302,8 @@ func TestMapBridgeErrorAndState(t *testing.T) {
 		code codes.Code
 	}{
 		{err: bridge.ErrInvalidArgument, code: codes.InvalidArgument},
+		{err: bridge.ErrInvalidResponse, code: codes.InvalidArgument},
+		{err: bridge.ErrPromptLedgerFull, code: codes.ResourceExhausted},
 		{err: bridge.ErrSessionNotFound, code: codes.NotFound},
 		{err: bridge.ErrSessionAlreadyExists, code: codes.AlreadyExists},
 		{err: bridge.ErrSessionAlreadyAttached, code: codes.ResourceExhausted},

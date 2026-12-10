@@ -55,22 +55,25 @@ func (p *ExecutionModeProvider) Health(ctx context.Context) error {
 	return p.HealthWithEnv(ctx, os.Environ())
 }
 func (p *ExecutionModeProvider) HealthWithEnv(ctx context.Context, env []string) error {
+	return p.HealthForMode(ctx, "interactive", env)
+}
+func (p *ExecutionModeProvider) HealthForMode(ctx context.Context, mode string, env []string) error {
+	selected := p.interactive
+	if mode == "structured" {
+		selected = p.structured
+	} else if mode != "" && mode != "interactive" {
+		return bridge.ErrInvalidArgument
+	}
 	check := func(provider bridge.Provider) error {
-		if withEnv, ok := provider.(bridge.EnvHealthProvider); ok {
+		if withEnv, ok := provider.(bridge.EnvHealthProvider); ok && env != nil {
 			return withEnv.HealthWithEnv(ctx, env)
 		}
 		return provider.Health(ctx)
 	}
-	if err := check(p.interactive); err == nil {
-		return nil
-	}
-	return check(p.structured)
+	return check(selected)
 }
 func (p *ExecutionModeProvider) ValidateStartup(ctx context.Context) error {
-	if err := p.interactive.ValidateStartup(ctx); err == nil {
-		return nil
-	}
-	return p.structured.ValidateStartup(ctx)
+	return p.interactive.ValidateStartup(ctx)
 }
 func (p *ExecutionModeProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConfig) (*exec.Cmd, error) {
 	selected := p.interactive

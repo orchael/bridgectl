@@ -105,6 +105,13 @@ func TestDirectStructuredTurnAndEventCorrelation(t *testing.T) {
 	if !started || !message {
 		t.Fatalf("missing correlated events: started=%v message=%v", started, message)
 	}
+	last := bridge.InteractionStateValue("")
+	for update := range client.Updates {
+		last = update.State
+	}
+	if last != bridge.InteractionUnknown || client.GetPendingRequest() != nil || !client.ControlUnavailable() {
+		t.Fatalf("disconnect retained stale control state: %s", last)
+	}
 	select {
 	case err := <-serverErr:
 		t.Fatalf("fake app-server error: %v", err)

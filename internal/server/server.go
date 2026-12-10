@@ -936,13 +936,13 @@ func (s *BridgeServer) authorizeSession(claims *auth.BridgeClaims, sessionID str
 
 func mapBridgeError(err error, op string) error {
 	switch {
-	case errors.Is(err, bridge.ErrInvalidArgument), errors.Is(err, bridge.ErrSessionNotRunning):
+	case errors.Is(err, bridge.ErrInvalidArgument), errors.Is(err, bridge.ErrInvalidResponse), errors.Is(err, bridge.ErrSessionNotRunning):
 		return status.Errorf(codes.InvalidArgument, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrSessionNotFound):
 		return status.Errorf(codes.NotFound, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrSessionAlreadyExists), errors.Is(err, bridge.ErrWriterConflict):
 		return status.Errorf(codes.AlreadyExists, "%s: %v", op, err)
-	case errors.Is(err, bridge.ErrSessionAlreadyAttached), errors.Is(err, bridge.ErrInputTooLarge):
+	case errors.Is(err, bridge.ErrSessionAlreadyAttached), errors.Is(err, bridge.ErrInputTooLarge), errors.Is(err, bridge.ErrPromptLedgerFull):
 		return status.Errorf(codes.ResourceExhausted, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrClientNotAttached), errors.Is(err, bridge.ErrClientMismatch):
 		return status.Errorf(codes.PermissionDenied, "%s: %v", op, err)

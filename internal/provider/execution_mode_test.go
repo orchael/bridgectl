@@ -18,6 +18,7 @@ type modeProbe struct {
 	answer      []string
 	decision    string
 	updates     chan bridge.Interaction
+	healthErr   error
 }
 
 func newModeProbe() *modeProbe {
@@ -27,6 +28,25 @@ func (p *modeProbe) BuildCommand(ctx context.Context, cfg bridge.SessionConfig) 
 	p.builds++
 	p.lastConfig = cfg
 	return exec.CommandContext(ctx, "true"), nil
+}
+func (p *modeProbe) Health(context.Context) error                  { return p.healthErr }
+func (p *modeProbe) HealthWithEnv(context.Context, []string) error { return p.healthErr }
+
+func TestExecutionModeHealthUsesSelectedBackend(t *testing.T) {
+	interactive, structured := newModeProbe(), newModeProbe()
+	interactive.healthErr = errors.New("interactive unavailable")
+	p := NewExecutionModeProvider(interactive, structured)
+	if err := p.HealthForMode(context.Background(), "interactive", nil); err == nil {
+		t.Fatal("structured backend masked unavailable interactive backend")
+	}
+	if err := p.HealthForMode(context.Background(), "structured", nil); err != nil {
+		t.Fatalf("structured health = %v", err)
+	}
+	structured.healthErr = errors.New("structured unavailable")
+	interactive.healthErr = nil
+	if err := p.HealthForMode(context.Background(), "structured", nil); err == nil {
+		t.Fatal("interactive backend masked unavailable structured backend")
+	}
 }
 func (p *modeProbe) AgentControlCapabilities(string) bridge.AgentControlCapabilities {
 	return bridge.AgentControlCapabilities{ControlLevel: "partial", StructuredPromptSupported: true}

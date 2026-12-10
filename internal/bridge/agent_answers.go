@@ -59,6 +59,21 @@ func validateAgentAnswers(p *AgentPendingRequest, answers []string) error {
 	return nil
 }
 
+func agentResponseRank(status string) int {
+	switch status {
+	case "accepted":
+		return 0
+	case "delivery_unknown":
+		return 1
+	case "delivered":
+		return 2
+	case "provider_acknowledged", "rejected":
+		return 3
+	default:
+		return -1
+	}
+}
+
 func (s *BoltSessionStore) GetAgentAnswer(sessionID, requestID string) (AgentQuestionAnswer, bool, error) {
 	var answer AgentQuestionAnswer
 	found := false
@@ -130,11 +145,11 @@ func (s *BoltSessionStore) UpdateAgentAnswer(answer AgentQuestionAnswer) error {
 		if json.Unmarshal(raw, &old) != nil || old.Digest != answer.Digest || old.Revision != answer.Revision || old.AnswerDigest != answer.AnswerDigest || old.IdempotencyKey != answer.IdempotencyKey {
 			return ErrAnswerConflict
 		}
-		if old.Status != "accepted" && old.Status != "delivery_unknown" && old.Status != "delivered" {
-			return ErrAnswerConflict
-		}
 		if answer.Status != "delivery_unknown" && answer.Status != "delivered" && answer.Status != "provider_acknowledged" && answer.Status != "rejected" {
 			return ErrInvalidArgument
+		}
+		if agentResponseRank(old.Status) >= agentResponseRank(answer.Status) {
+			return nil // An acknowledgement already advanced this exact answer.
 		}
 		encoded, _ := json.Marshal(answer)
 		return bucket.Put(key, encoded)
@@ -216,5 +231,6 @@ func (s *Supervisor) AnswerAgentQuestion(ctx context.Context, request AgentQuest
 	if persistErr := store.UpdateAgentAnswer(answer); persistErr != nil {
 		return answer, persistErr
 	}
-	return answer, nil
+	current, _, err := store.GetAgentAnswer(request.SessionID, request.RequestID)
+	return current, err
 }

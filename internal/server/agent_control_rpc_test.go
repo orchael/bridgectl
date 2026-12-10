@@ -126,6 +126,9 @@ func TestAgentControlRPCEndToEndContract(t *testing.T) {
 	if err != nil || question.Request.Question != "Which file?" || len(question.Request.Choices) != 2 {
 		t.Fatalf("pending question = %+v, %v", question, err)
 	}
+	if _, err := s.AnswerAgentQuestion(ctx, &bridgev1.AnswerAgentQuestionRequest{SessionId: sessionID, RequestId: "question-1", Revision: 1, Digest: digest, Answers: []string{"not-a-choice"}, IdempotencyKey: "invalid-key"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid answer code = %v", status.Code(err))
+	}
 	answer, err := s.AnswerAgentQuestion(ctx, &bridgev1.AnswerAgentQuestionRequest{SessionId: sessionID, RequestId: "question-1", Revision: 1, Digest: digest, Answers: []string{"one"}, IdempotencyKey: "answer-key"})
 	if err != nil || answer.Status != "provider_acknowledged" || !answer.ProviderAcknowledged {
 		t.Fatalf("typed answer = %+v, %v", answer, err)

@@ -80,12 +80,20 @@ func claudeSDKModuleRoot() (string, error) {
 func (p *ClaudeSDKProvider) Health(ctx context.Context) error {
 	return p.HealthWithEnv(ctx, os.Environ())
 }
-func (p *ClaudeSDKProvider) HealthWithEnv(context.Context, []string) error {
+func (p *ClaudeSDKProvider) HealthWithEnv(_ context.Context, env []string) error {
 	if _, err := exec.LookPath("node"); err != nil {
 		return fmt.Errorf("node is required for Claude SDK: %w", err)
 	}
-	_, err := claudeSDKModuleRoot()
-	return err
+	if _, err := claudeSDKModuleRoot(); err != nil {
+		return err
+	}
+	if env == nil {
+		env = os.Environ()
+	}
+	if envValue(env, "ANTHROPIC_API_KEY") == "" && envValue(env, "CLAUDE_CODE_USE_BEDROCK") == "" && envValue(env, "CLAUDE_CODE_USE_VERTEX") == "" {
+		return errors.New("claude SDK structured mode requires API-billed Anthropic, Bedrock or Vertex credentials")
+	}
+	return nil
 }
 func (p *ClaudeSDKProvider) ValidateStartup(ctx context.Context) error { return p.Health(ctx) }
 func (p *ClaudeSDKProvider) Version(context.Context) (string, error) {
@@ -93,6 +101,14 @@ func (p *ClaudeSDKProvider) Version(context.Context) (string, error) {
 }
 
 func (p *ClaudeSDKProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConfig) (*exec.Cmd, error) {
+	sdkOptions, err := p.claudeSDKLaunchOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	encodedOptions, err := json.Marshal(sdkOptions)
+	if err != nil {
+		return nil, err
+	}
 	root, err := claudeSDKModuleRoot()
 	if err != nil {
 		return nil, err
@@ -150,6 +166,7 @@ func (p *ClaudeSDKProvider) BuildCommand(ctx context.Context, cfg bridge.Session
 	}
 	filtered = append(filtered, "BRIDGECTL_CLAUDE_SDK_MODULE_ROOT="+root, "BRIDGECTL_CLAUDE_SDK_TOKEN="+token,
 		fmt.Sprintf("BRIDGECTL_CLAUDE_SDK_PORT=%d", port), "BRIDGECTL_CLAUDE_SDK_CWD="+cfg.RepoPath)
+	filtered = append(filtered, "BRIDGECTL_CLAUDE_SDK_OPTIONS="+string(encodedOptions))
 	if model := cfg.Options["model"]; model != "" && len(model) <= 256 {
 		filtered = append(filtered, "BRIDGECTL_CLAUDE_SDK_MODEL="+model)
 	}
@@ -361,7 +378,7 @@ func (s *claudeSDKSession) interactionFor(ctx context.Context, id string, event 
 	switch event.Type {
 	case "session.ready", "turn.completed", "turn.failed", "turn.interrupted":
 		s.publish(ctx, bridge.InteractionIdle, nil)
-	case "turn.started":
+	case "turn.started", "question.answered", "question.expired", "approval.approved", "approval.rejected", "approval.expired":
 		s.publish(ctx, bridge.InteractionWorking, nil)
 	case "question.requested", "approval.requested":
 		var response struct {
@@ -435,6 +452,9 @@ func (p *ClaudeSDKProvider) StartAgentTurn(ctx context.Context, prompt bridge.Ag
 	}
 	if code == 409 {
 		return bridge.AgentTurnStartResult{}, bridge.ErrPendingRequestMismatch
+	}
+	if code == 400 {
+		return bridge.AgentTurnStartResult{}, bridge.ErrInvalidArgument
 	}
 	if code != 200 || response.TurnID == "" {
 		return bridge.AgentTurnStartResult{}, bridge.ErrProviderDeliveryUnknown

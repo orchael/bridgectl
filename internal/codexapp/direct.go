@@ -66,7 +66,10 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		c.mu.Lock()
 		c.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
 		c.closed, c.conn, c.turnID = true, nil, ""
+		c.pendingDetail, c.state.pending = nil, nil
+		c.state.status = threadStatusPayload{Type: threadStatusNotLoaded}
 		c.abandonRPCsLocked()
+		c.publishInteractionLocked(updates, bridge.Interaction{State: bridge.InteractionUnknown})
 		c.mu.Unlock()
 	}()
 	for {
