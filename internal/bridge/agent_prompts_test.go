@@ -1,10 +1,54 @@
 package bridge
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
 )
+
+type failingPromptJournal struct{ *BoltSessionStore }
+
+func (*failingPromptJournal) AppendAgentEvent(AgentEvent) (AgentEvent, error) {
+	return AgentEvent{}, ErrAgentEventInvalid
+}
+
+type promptStartProbe struct {
+	testProvider
+	called bool
+}
+
+func (p *promptStartProbe) StartAgentTurn(context.Context, AgentPrompt) (AgentTurnStartResult, error) {
+	p.called = true
+	return AgentTurnStartResult{TurnID: "turn-1", ProviderAcknowledged: true}, nil
+}
+
+func TestPromptJournalFailurePreventsProviderDelivery(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	provider := &promptStartProbe{testProvider: testProvider{id: "fake"}}
+	sup := &Supervisor{store: &failingPromptJournal{store}, sessions: map[string]*managedSession{
+		"s": {info: SessionInfo{SessionID: "s", Provider: "fake", State: SessionStateRunning}, provider: provider},
+	}}
+	request := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "review the code"}
+	if _, err := sup.SendAgentPrompt(context.Background(), request); !errors.Is(err, ErrAgentEventInvalid) {
+		t.Fatalf("journal failure = %v", err)
+	}
+	if provider.called {
+		t.Fatal("provider received prompt without a durable acceptance event")
+	}
+	saved, err := store.GetAgentPrompt("s", "p")
+	if err != nil || saved.Status != "failed" || saved.Code != "ledger_unavailable" {
+		t.Fatalf("saved prompt = %+v, %v", saved, err)
+	}
+	previous, err := sup.SendAgentPrompt(context.Background(), request)
+	if err != nil || previous.Status != "failed" || provider.called {
+		t.Fatalf("duplicate prompt = %+v, %v, provider called %v", previous, err, provider.called)
+	}
+}
 
 func TestAgentPromptLedgerIdempotencyAndUnknownDelivery(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions.db")

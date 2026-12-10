@@ -218,7 +218,15 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	}
 	// A local acceptance is durable; failure to append an event does not
 	// invalidate the claim or make a retry safe.
-	_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, Source: "bridgectl", Type: "prompt.accepted"})
+	if _, err := s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, Source: "bridgectl", Type: "prompt.accepted"}); err != nil {
+		// The prompt has not reached the provider. Preserve the claim so a
+		// duplicate cannot start a second turn after journal recovery.
+		prompt.Status, prompt.Code = "failed", "ledger_unavailable"
+		if persistErr := store.UpdateAgentPrompt(prompt); persistErr != nil {
+			return prompt, persistErr
+		}
+		return prompt, err
+	}
 	// This marker is committed before any provider I/O. After a crash a
 	// duplicate returns uncertainty, never a second turn/start.
 	prompt.Status, prompt.Code = "delivery_unknown", "delivery_unknown"
