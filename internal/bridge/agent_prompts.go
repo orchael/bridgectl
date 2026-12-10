@@ -254,7 +254,8 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	}
 	if current, readErr := store.GetAgentPrompt(prompt.SessionID, prompt.PromptID); readErr != nil {
 		return prompt, readErr
-	} else if current.Status == "completed" || current.Status == "failed" || current.Status == "cancelled" || current.Status == "provider_acknowledged" {
+	} else if current.Status == "completed" || current.Status == "failed" || current.Status == "cancelled" || current.Status == "provider_acknowledged" ||
+		(current.Status == "delivery_unknown" && prompt.Status == "delivery_unknown") {
 		return current, nil
 	}
 	if persistErr := store.UpdateAgentPrompt(prompt); persistErr != nil {
