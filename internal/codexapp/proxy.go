@@ -63,6 +63,8 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 			client.lastCompletedTurnID = ""
 			client.promptInFlight = false
 			client.interruptInFlight = false
+			client.promptRequestID = ""
+			client.interruptRequestID = ""
 			client.abandonRPCsLocked()
 			client.state.pending = nil
 			client.requestID = nil
@@ -148,9 +150,15 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 							resultErr = bridge.ErrPendingRequestMismatch
 							switch pending.method {
 							case "turn/start":
-								client.promptInFlight = false
+								if client.promptRequestID == string(env.ID) {
+									client.promptInFlight = false
+									client.promptRequestID = ""
+								}
 							case "turn/interrupt":
-								client.interruptInFlight = false
+								if client.interruptRequestID == string(env.ID) {
+									client.interruptInFlight = false
+									client.interruptRequestID = ""
+								}
 							}
 						} else if pending.method == "turn/start" {
 							var result struct {
@@ -162,7 +170,11 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 								resultErr = bridge.ErrProviderDeliveryUnknown
 							} else {
 								if pending.generation == client.turnGeneration && client.lastCompletedTurnID != result.Turn.ID {
+									changed := client.turnID != result.Turn.ID
 									client.turnID = result.Turn.ID
+									if changed && client.state.status.Type != "" {
+										client.publishInteractionLocked(updates, statusToInteraction(&client.state, client.state.status))
+									}
 								}
 							}
 						} else if pending.method == "turn/interrupt" {
@@ -196,6 +208,8 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 							client.lastCompletedTurnID = ""
 							client.promptInFlight = false
 							client.interruptInFlight = false
+							client.promptRequestID = ""
+							client.interruptRequestID = ""
 							client.requestID = nil
 							client.questionID = ""
 							client.approval = false
@@ -294,27 +308,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 					}
 				}
 				if emit {
-					if interaction.State != client.lastActivityState {
-						client.lastActivityState = interaction.State
-						label := map[bridge.InteractionStateValue]string{bridge.InteractionWorking: "Working", bridge.InteractionIdle: "Idle", bridge.InteractionWaitingForInput: "Waiting for your answer", bridge.InteractionWaitingForApproval: "Waiting for approval", bridge.InteractionUnknown: "Interaction state unknown"}[interaction.State]
-						client.activity.Append("status", label, time.Now())
-					}
-					interaction.Evidence.Capability.StructuredApprovalSupported = interaction.State == bridge.InteractionWaitingForApproval && interaction.Pending != nil && client.approval && !client.submitted && len(client.requestID) > 0
-					interaction.Evidence.Capability.RemoteResponseSupported = interaction.State == bridge.InteractionWaitingForInput && interaction.Pending != nil && client.questionID != "" && len(client.requestID) > 0 && !client.submitted
-					// Never block the TUI on Bridge consumption. A saturated watcher
-					// keeps the latest authoritative state instead of terminal traffic.
-					select {
-					case updates <- interaction:
-					default:
-						select {
-						case <-updates:
-						default:
-						}
-						select {
-						case updates <- interaction:
-						default:
-						}
-					}
+					client.publishInteractionLocked(updates, interaction)
 				}
 				client.mu.Unlock()
 			}
@@ -327,6 +321,32 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 	go func() { _ = server.Serve(listener) }()
 	go func() { <-ctx.Done(); _ = server.Close() }()
 	return fmt.Sprintf("ws://%s", listener.Addr()), client, nil
+}
+
+// publishInteractionLocked forwards the latest provider-derived state while
+// holding c.mu. The supervisor refreshes the exact turn ID for each update.
+func (c *ResponseClient) publishInteractionLocked(updates chan bridge.Interaction, interaction bridge.Interaction) {
+	if interaction.State != c.lastActivityState {
+		c.lastActivityState = interaction.State
+		label := map[bridge.InteractionStateValue]string{bridge.InteractionWorking: "Working", bridge.InteractionIdle: "Idle", bridge.InteractionWaitingForInput: "Waiting for your answer", bridge.InteractionWaitingForApproval: "Waiting for approval", bridge.InteractionUnknown: "Interaction state unknown"}[interaction.State]
+		c.activity.Append("status", label, time.Now())
+	}
+	interaction.Evidence.Capability.StructuredApprovalSupported = interaction.State == bridge.InteractionWaitingForApproval && interaction.Pending != nil && c.approval && !c.submitted && len(c.requestID) > 0
+	interaction.Evidence.Capability.RemoteResponseSupported = interaction.State == bridge.InteractionWaitingForInput && interaction.Pending != nil && c.questionID != "" && len(c.requestID) > 0 && !c.submitted
+	// Never block the TUI on Bridge consumption. A saturated watcher keeps
+	// the latest authoritative state instead of terminal traffic.
+	select {
+	case updates <- interaction:
+	default:
+		select {
+		case <-updates:
+		default:
+		}
+		select {
+		case updates <- interaction:
+		default:
+		}
+	}
 }
 
 // Permission metadata is optional and may vary across Codex versions. Read it

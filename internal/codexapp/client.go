@@ -41,6 +41,8 @@ type ResponseClient struct {
 	// turn boundary. Ambiguous delivery must never be retried blindly.
 	promptInFlight     bool
 	interruptInFlight  bool
+	promptRequestID    string
+	interruptRequestID string
 	instructionResults map[string]rpcResult
 	mu                 sync.Mutex
 	conn               *websocket.Conn
@@ -102,6 +104,21 @@ func (c *ResponseClient) ActiveTurnID() string {
 // disappears. A late reply is swallowed but cannot change the new owner.
 func (c *ResponseClient) abandonRPCsLocked() {
 	for id, pending := range c.instructionResults {
+		select {
+		case pending.ch <- bridge.ErrProviderDeliveryUnknown:
+		default:
+		}
+		delete(c.instructionResults, id)
+	}
+}
+
+// retireTurnRPCsLocked bounds unresolved requests after the provider has
+// authoritatively ended their turn. Late replies remain hidden from the TUI.
+func (c *ResponseClient) retireTurnRPCsLocked(generation uint64) {
+	for id, pending := range c.instructionResults {
+		if pending.generation > generation {
+			continue
+		}
 		select {
 		case pending.ch <- bridge.ErrProviderDeliveryUnknown:
 		default:

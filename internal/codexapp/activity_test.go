@@ -345,3 +345,110 @@ func TestDelayedOldPromptReplyCannotResurrectCompletedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCompletedTurnsRetireMissingRPCReplies(t *testing.T) {
+	c := &ResponseClient{state: observerState{threadID: "owner"}, instructionResults: make(map[string]rpcResult)}
+	for i := 0; i < 40; i++ {
+		id := string(rune('a' + i))
+		ch := make(chan error, 1)
+		c.instructionResults[id] = rpcResult{method: "turn/start", generation: c.turnGeneration, ch: ch}
+		c.observeActivityLocked(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]string{"id": id, "status": "completed"}}))
+		if len(c.instructionResults) != 0 {
+			t.Fatalf("turn %d retained %d RPCs", i, len(c.instructionResults))
+		}
+		if err := <-ch; !errors.Is(err, bridge.ErrProviderDeliveryUnknown) {
+			t.Fatalf("turn %d result=%v", i, err)
+		}
+	}
+}
+
+func TestDelayedPromptReplyPublishesTurnAfterActiveStatus(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server := newFakeAppServer(t)
+	endpoint, client, err := Proxy(ctx, server.wsURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui, _, err := websocket.Dial(ctx, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tui.CloseNow() }()
+	upstream := server.acceptConn(t)
+	defer func() { _ = upstream.CloseNow() }()
+	serverSend(t, tui, envelope{ID: json.RawMessage(`7`), Method: "thread/start"})
+	serverReadEnvelope(t, upstream)
+	forward := func(env envelope) { serverSend(t, upstream, env); serverReadEnvelope(t, tui) }
+	forward(envelope{ID: json.RawMessage(`7`), Result: mustJSON(map[string]any{"thread": map[string]any{"id": "owner", "status": map[string]string{"type": "idle"}}})})
+	<-client.Updates
+	short, stop := context.WithTimeout(ctx, 30*time.Millisecond)
+	result := make(chan error, 1)
+	go func() { result <- client.Instruct(short, "start") }()
+	request := serverReadEnvelope(t, upstream)
+	if err := <-result; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("result=%v", err)
+	}
+	stop()
+	forward(notif(methodThreadStatusChanged, map[string]any{"threadId": "owner", "status": map[string]string{"type": "active"}}))
+	if update := <-client.Updates; update.State != bridge.InteractionWorking || client.ActiveTurnID() != "" {
+		t.Fatalf("early status=%+v", update)
+	}
+	serverSend(t, upstream, envelope{ID: request.ID, Result: mustJSON(map[string]any{"turn": map[string]string{"id": "turn-1"}})})
+	select {
+	case update := <-client.Updates:
+		if update.State != bridge.InteractionWorking || client.ActiveTurnID() != "turn-1" {
+			t.Fatalf("late acknowledgement update=%+v", update)
+		}
+	case <-ctx.Done():
+		t.Fatal("no turn update after late acknowledgement")
+	}
+	forward(notif("turn/started", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "turn-1"}}))
+}
+
+func TestOldInterruptErrorCannotClearNewTurnGuard(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server := newFakeAppServer(t)
+	endpoint, client, err := Proxy(ctx, server.wsURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui, _, err := websocket.Dial(ctx, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tui.CloseNow() }()
+	upstream := server.acceptConn(t)
+	defer func() { _ = upstream.CloseNow() }()
+	serverSend(t, tui, envelope{ID: json.RawMessage(`7`), Method: "thread/start"})
+	serverReadEnvelope(t, upstream)
+	forward := func(env envelope) { serverSend(t, upstream, env); serverReadEnvelope(t, tui) }
+	forward(envelope{ID: json.RawMessage(`7`), Result: mustJSON(map[string]any{"thread": map[string]any{"id": "owner", "status": map[string]string{"type": "idle"}}})})
+	<-client.Updates
+	forward(notif("turn/started", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "A"}}))
+	forward(notif(methodThreadStatusChanged, map[string]any{"threadId": "owner", "status": map[string]string{"type": "active"}}))
+	short, stop := context.WithTimeout(ctx, 30*time.Millisecond)
+	first := make(chan error, 1)
+	go func() { first <- client.Interrupt(short, "A") }()
+	a := serverReadEnvelope(t, upstream)
+	if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("A interrupt=%v", err)
+	}
+	stop()
+	forward(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "A", "status": "interrupted"}}))
+	forward(notif(methodThreadStatusChanged, map[string]any{"threadId": "owner", "status": map[string]string{"type": "idle"}}))
+	forward(notif("turn/started", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "B"}}))
+	forward(notif(methodThreadStatusChanged, map[string]any{"threadId": "owner", "status": map[string]string{"type": "active"}}))
+	second := make(chan error, 1)
+	go func() { second <- client.Interrupt(ctx, "B") }()
+	b := serverReadEnvelope(t, upstream)
+	serverSend(t, upstream, envelope{ID: a.ID, Error: &rpcError{Code: -32602, Message: "late rejection"}})
+	if err := client.Interrupt(ctx, "B"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+		t.Fatalf("B guard cleared by A error: %v", err)
+	}
+	serverSend(t, upstream, envelope{ID: b.ID, Result: mustJSON(map[string]any{})})
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+}

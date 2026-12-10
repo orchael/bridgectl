@@ -89,8 +89,10 @@ supervisor belongs in Bridge, not here.
   result. Both used temporary repositories and the existing authenticated
   account. They did not validate restart recovery or Bridge MCP delivery.
 - Claude Code 2.1.126: a real `claude -p` invocation returned a structured
-  JSON result of `BLUE`. This proves headless one-shot output only; no Claude
-  remote question, approval, follow-up, interruption, or reconnection path was
+  JSON result of `BLUE`. The existing opt-in `PermissionRequest` Bash hook
+  passed real approve-once and reject tests for a temporary `touch` command,
+  with no local dialog answer. These are separate limited modes; no Claude
+  remote prompt, question answer, turn interruption, or reconnection path was
   demonstrated.
 - The Bosun read-only Python approval scenario from #361 remains untested on
   a real provider configuration. Its precise command was not present in the

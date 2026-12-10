@@ -44,13 +44,17 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 	case "turn/started":
 		c.turnID = p.Turn.ID
 		c.promptInFlight = false
+		c.promptRequestID = ""
 		label = "Agent started work"
 	case "turn/completed":
+		c.retireTurnRPCsLocked(c.turnGeneration)
 		c.turnGeneration++
 		c.lastCompletedTurnID = p.Turn.ID
 		c.turnID = ""
 		c.promptInFlight = false
 		c.interruptInFlight = false
+		c.promptRequestID = ""
+		c.interruptRequestID = ""
 		switch p.Turn.Status {
 		case "completed":
 			label = "Agent completed the turn"
@@ -156,6 +160,7 @@ func (c *ResponseClient) Instruct(ctx context.Context, text string) error {
 	}
 	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, ch: ch}
 	c.promptInFlight = true
+	c.promptRequestID = string(id)
 	conn := c.conn
 	c.mu.Unlock()
 	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: "turn/start", Params: mustJSON(params)})); err != nil {
@@ -193,6 +198,7 @@ func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) e
 	}
 	c.instructionResults[string(id)] = rpcResult{method: "turn/interrupt", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, ch: ch}
 	c.interruptInFlight = true
+	c.interruptRequestID = string(id)
 	conn := c.conn
 	params := mustJSON(map[string]string{"threadId": c.state.threadID, "turnId": c.turnID})
 	c.mu.Unlock()
