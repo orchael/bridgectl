@@ -87,6 +87,12 @@ type threadRef struct {
 	Ephemeral bool                `json:"ephemeral"`
 	ID        string              `json:"id"`
 	Status    threadStatusPayload `json:"status"`
+	// Codex populates turns on thread/resume; only an in-progress turn may
+	// supply an interruption target after reconnect.
+	Turns []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	} `json:"turns"`
 }
 
 type threadStartedParams struct {

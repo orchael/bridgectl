@@ -78,6 +78,7 @@ func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilit
 	if c.closed || c.conn == nil || c.state.threadID == "" {
 		return bridge.AgentControlCapabilities{}
 	}
+	interruptSupported := c.state.status.Type != threadStatusActive || c.turnID != ""
 	return bridge.AgentControlCapabilities{
 		ControlLevel:                   "partial",
 		StructuredPromptSupported:      true,
@@ -86,7 +87,7 @@ func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilit
 		StructuredApprovalSupported:    true,
 		PendingSummarySupported:        true,
 		RemoteResponseSupported:        true,
-		TurnInterruptionSupported:      true,
+		TurnInterruptionSupported:      interruptSupported,
 		StructuredResultsSupported:     true,
 	}
 }
@@ -116,15 +117,26 @@ func (c *ResponseClient) abandonRPCsLocked() {
 // authoritatively ended their turn. Late replies remain hidden from the TUI.
 func (c *ResponseClient) retireTurnRPCsLocked(generation uint64) {
 	for id, pending := range c.instructionResults {
-		if pending.generation > generation {
+		if pending.generation > generation || pending.ch != nil {
 			continue
-		}
-		select {
-		case pending.ch <- bridge.ErrProviderDeliveryUnknown:
-		default:
 		}
 		delete(c.instructionResults, id)
 	}
+}
+
+// markRPCUnobservedLocked retains in-flight state until a provider response
+// or turn boundary, while allowing completed generations to be reclaimed.
+func (c *ResponseClient) markRPCUnobservedLocked(id string) {
+	pending, ok := c.instructionResults[id]
+	if !ok {
+		return
+	}
+	if pending.generation < c.turnGeneration {
+		delete(c.instructionResults, id)
+		return
+	}
+	pending.ch = nil
+	c.instructionResults[id] = pending
 }
 
 func (c *ResponseClient) Respond(ctx context.Context, pendingID, text string) error {

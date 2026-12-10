@@ -350,15 +350,65 @@ func TestCompletedTurnsRetireMissingRPCReplies(t *testing.T) {
 	c := &ResponseClient{state: observerState{threadID: "owner"}, instructionResults: make(map[string]rpcResult)}
 	for i := 0; i < 40; i++ {
 		id := string(rune('a' + i))
-		ch := make(chan error, 1)
-		c.instructionResults[id] = rpcResult{method: "turn/start", generation: c.turnGeneration, ch: ch}
+		c.instructionResults[id] = rpcResult{method: "turn/start", generation: c.turnGeneration}
 		c.observeActivityLocked(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]string{"id": id, "status": "completed"}}))
 		if len(c.instructionResults) != 0 {
 			t.Fatalf("turn %d retained %d RPCs", i, len(c.instructionResults))
 		}
-		if err := <-ch; !errors.Is(err, bridge.ErrProviderDeliveryUnknown) {
-			t.Fatalf("turn %d result=%v", i, err)
-		}
+	}
+}
+
+func TestTurnCompletionBeforeRPCReplyPreservesLiveWaiter(t *testing.T) {
+	for _, method := range []string{"turn/start", "turn/interrupt"} {
+		t.Run(method, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			server := newFakeAppServer(t)
+			endpoint, client, err := Proxy(ctx, server.wsURL())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tui, _, err := websocket.Dial(ctx, endpoint, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tui.CloseNow() }()
+			upstream := server.acceptConn(t)
+			defer func() { _ = upstream.CloseNow() }()
+			serverSend(t, tui, envelope{ID: json.RawMessage(`7`), Method: "thread/start"})
+			serverReadEnvelope(t, upstream)
+			forward := func(env envelope) { serverSend(t, upstream, env); serverReadEnvelope(t, tui) }
+			forward(envelope{ID: json.RawMessage(`7`), Result: mustJSON(map[string]any{"thread": map[string]any{"id": "owner", "status": map[string]string{"type": "idle"}}})})
+			<-client.Updates
+			if method == "turn/interrupt" {
+				forward(notif("turn/started", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "turn-1"}}))
+				forward(notif(methodThreadStatusChanged, map[string]any{"threadId": "owner", "status": map[string]string{"type": "active"}}))
+			}
+			result := make(chan error, 1)
+			if method == "turn/start" {
+				go func() { result <- client.Instruct(ctx, "prompt") }()
+			} else {
+				go func() { result <- client.Interrupt(ctx, "turn-1") }()
+			}
+			request := serverReadEnvelope(t, upstream)
+			if request.Method != method {
+				t.Fatalf("request=%+v", request)
+			}
+			forward(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "turn-1", "status": "completed"}}))
+			select {
+			case err := <-result:
+				t.Fatalf("waiter ended before provider RPC reply: %v", err)
+			default:
+			}
+			providerResult := map[string]any{}
+			if method == "turn/start" {
+				providerResult["turn"] = map[string]string{"id": "turn-1"}
+			}
+			serverSend(t, upstream, envelope{ID: request.ID, Result: mustJSON(providerResult)})
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

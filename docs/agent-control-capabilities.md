@@ -47,7 +47,10 @@ operations are exposed to authenticated clients, not as new terminal commands.
 gRPC exposes capability discovery and exact-turn interruption; prompt submission
 currently uses the Bridge control `instruct` command. Read `GetAgentCapabilities` for the actual session
 before attempting them. A competing local terminal writer prevents remote
-control of that turn.
+control of that turn. On a TUI reconnect during an active turn, the relay uses
+the authoritative `thread/resume` turns list to recover the active turn ID.
+If Codex does not supply one unambiguous in-progress turn, interruption is
+advertised as unsupported until a new turn ID is observed.
 
 The existing Claude Code mode starts with:
 

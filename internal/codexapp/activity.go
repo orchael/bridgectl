@@ -164,12 +164,18 @@ func (c *ResponseClient) Instruct(ctx context.Context, text string) error {
 	conn := c.conn
 	c.mu.Unlock()
 	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: "turn/start", Params: mustJSON(params)})); err != nil {
+		c.mu.Lock()
+		c.markRPCUnobservedLocked(string(id))
+		c.mu.Unlock()
 		return err
 	}
 	select {
 	case err := <-ch:
 		return err
 	case <-ctx.Done():
+		c.mu.Lock()
+		c.markRPCUnobservedLocked(string(id))
+		c.mu.Unlock()
 		return ctx.Err()
 	}
 }
@@ -203,12 +209,18 @@ func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) e
 	params := mustJSON(map[string]string{"threadId": c.state.threadID, "turnId": c.turnID})
 	c.mu.Unlock()
 	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: "turn/interrupt", Params: params})); err != nil {
+		c.mu.Lock()
+		c.markRPCUnobservedLocked(string(id))
+		c.mu.Unlock()
 		return err
 	}
 	select {
 	case err := <-ch:
 		return err
 	case <-ctx.Done():
+		c.mu.Lock()
+		c.markRPCUnobservedLocked(string(id))
+		c.mu.Unlock()
 		return ctx.Err()
 	}
 }

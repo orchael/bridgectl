@@ -215,6 +215,21 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 							client.approval = false
 							client.submitted = false
 						}
+						if result.Thread.Status.Type == threadStatusActive {
+							activeTurn := ""
+							for _, turn := range result.Thread.Turns {
+								if turn.Status == "inProgress" && turn.ID != "" {
+									if activeTurn != "" {
+										activeTurn = "" // ambiguous; fail closed
+										break
+									}
+									activeTurn = turn.ID
+								}
+							}
+							client.turnID = activeTurn
+						} else if result.Thread.Status.Type == threadStatusIdle {
+							client.turnID = ""
+						}
 						client.conn = conn
 						client.closed = false
 						env.Method = methodThreadStarted
