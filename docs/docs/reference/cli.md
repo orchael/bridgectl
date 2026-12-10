@@ -17,6 +17,20 @@ See [agent launch configuration](configuration.md#agent-launch-configuration)
 for user defaults, directory settings, optional repository overrides, Bridge
 login, prelaunch scripts, and secret injection.
 
+## Browser access
+
+```bash
+bridgectl web start
+bridgectl web status
+bridgectl web stop
+```
+
+The browser app listens on `127.0.0.1:41837` and uses the local daemon.
+Use `--port` on all three commands to select another port. Use `--app-dir`
+on `web start` to point to a built companion outside the current checkout.
+The [browser access guide](../guides/web-ui.md) covers building the companion
+and serving it over Tailscale HTTPS.
+
 ## Verify launch configuration
 
 ```bash
