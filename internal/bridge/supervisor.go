@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/creack/pty"
@@ -167,20 +168,23 @@ func (s *Supervisor) acquireReuse(ctx context.Context, key string) (func(), erro
 }
 
 type managedSession struct {
-	mu             sync.Mutex
-	persistMu      sync.Mutex // orders initial and terminal store writes without blocking session state
-	telemetryMu    sync.Mutex
-	info           SessionInfo
-	startConfig    SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
-	provider       Provider
-	cmd            *exec.Cmd
-	ptmx           *os.File       // non-nil for PTY-backed sessions
-	stdin          io.WriteCloser // non-nil for stream-JSON sessions
-	streamJSON     bool           // true when provider uses stream-JSON mode
-	buf            *ByteBuffer
-	cancel         context.CancelFunc
-	stopGrace      time.Duration
-	lastActivity   time.Time
+	mu           sync.Mutex
+	persistMu    sync.Mutex // orders initial and terminal store writes without blocking session state
+	telemetryMu  sync.Mutex
+	info         SessionInfo
+	startConfig  SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
+	provider     Provider
+	cmd          *exec.Cmd
+	ptmx         *os.File       // non-nil for PTY-backed sessions
+	stdin        io.WriteCloser // non-nil for stream-JSON sessions
+	streamJSON   bool           // true when provider uses stream-JSON mode
+	buf          *ByteBuffer
+	cancel       context.CancelFunc
+	stopGrace    time.Duration
+	lastActivity time.Time
+	// Provider event sinks can run while a control operation holds ms.mu.
+	// Record activity without taking that mutex to avoid callback deadlock.
+	lastAgentEvent atomic.Int64
 	forceStop      bool
 	recovered      bool
 	readerDone     chan struct{}
@@ -533,7 +537,13 @@ func (s *Supervisor) reapIdleSessions() {
 	s.mu.RLock()
 	for id, ms := range s.sessions {
 		ms.mu.Lock()
-		if ms.info.State == SessionStateRunning && len(ms.observers) == 0 && time.Since(ms.lastActivity) > s.idleTimeout {
+		agentBusy := ms.info.ActiveTurnID != "" || ms.info.Interaction.State == InteractionWorking ||
+			ms.info.Interaction.State == InteractionWaitingForInput || ms.info.Interaction.State == InteractionWaitingForApproval
+		lastActivity := ms.lastActivity
+		if eventTime := ms.lastAgentEvent.Load(); eventTime > lastActivity.UnixNano() {
+			lastActivity = time.Unix(0, eventTime)
+		}
+		if ms.info.State == SessionStateRunning && len(ms.observers) == 0 && !agentBusy && time.Since(lastActivity) > s.idleTimeout {
 			idle = append(idle, id)
 		}
 		ms.mu.Unlock()
@@ -766,6 +776,14 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		if _, durable := s.store.(AgentEventStore); durable {
 			sinkProvider.SetAgentEventSink(cfg.SessionID, func(event AgentEvent) error {
 				_, err := s.AppendAgentEvent(event)
+				if err == nil {
+					s.mu.RLock()
+					active := s.sessions[cfg.SessionID]
+					s.mu.RUnlock()
+					if active != nil {
+						active.lastAgentEvent.Store(time.Now().UnixNano())
+					}
+				}
 				return err
 			})
 		}

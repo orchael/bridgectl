@@ -47,6 +47,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 	case "turn/started":
 		c.turnID = p.Turn.ID
 		c.activeTaskID, c.activePromptID = c.pendingTaskID, c.pendingPromptID
+		c.pendingTaskID, c.pendingPromptID = "", ""
 		c.promptInFlight = false
 		c.promptRequestID = ""
 		c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "turn.started", TaskID: c.activeTaskID, PromptID: c.activePromptID, TurnID: p.Turn.ID})
@@ -74,6 +75,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		c.promptRequestID = ""
 		c.interruptRequestID = ""
 		c.activeTaskID, c.activePromptID = "", ""
+		c.pendingTaskID, c.pendingPromptID = "", ""
 		switch p.Turn.Status {
 		case "completed":
 			label = "Agent completed the turn"
@@ -184,7 +186,7 @@ func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID s
 		return "", err
 	}
 	c.mu.Lock()
-	if c.closed || c.conn == nil || c.state.threadID == "" {
+	if c.closed || c.conn == nil || c.journalFailed || c.state.threadID == "" {
 		c.mu.Unlock()
 		return "", bridge.ErrRemoteResponseUnsupported
 	}
@@ -232,7 +234,7 @@ func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID s
 // status interrupted is the authoritative outcome.
 func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) error {
 	c.mu.Lock()
-	if c.closed || c.conn == nil || c.state.threadID == "" {
+	if c.closed || c.conn == nil || c.journalFailed || c.state.threadID == "" {
 		c.mu.Unlock()
 		return bridge.ErrRemoteResponseUnsupported
 	}

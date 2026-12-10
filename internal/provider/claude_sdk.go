@@ -69,7 +69,7 @@ func claudeSDKModuleRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, candidate := range []string{filepath.Dir(executable), filepath.Dir(filepath.Dir(executable))} {
+	for _, candidate := range []string{filepath.Dir(executable), filepath.Dir(filepath.Dir(executable)), "/app"} {
 		if _, err := os.Stat(filepath.Join(candidate, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json")); err == nil {
 			return candidate, nil
 		}
@@ -245,6 +245,7 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 	defer close(s.updates)
+	sdkErrorObserved := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -257,7 +258,7 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 			ActiveTurnID string `json:"activeTurnId"`
 		}
 		code, err := s.request(ctx, http.MethodGet, "/health", nil, &health)
-		if err != nil || code != 200 || health.Failed {
+		if err != nil || code != 200 {
 			s.mu.Lock()
 			wasConnected := s.connected
 			s.connected = false
@@ -269,7 +270,7 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 			continue
 		}
 		s.mu.Lock()
-		s.connected = true
+		s.connected = !health.Failed
 		s.activeTurnID = health.ActiveTurnID
 		after := s.cursor
 		s.mu.Unlock()
@@ -280,6 +281,10 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 		}
 		code, err = s.request(ctx, http.MethodGet, fmt.Sprintf("/events?after=%d", after), nil, &page)
 		if err != nil || code != 200 {
+			if health.Failed {
+				s.publish(ctx, bridge.InteractionUnknown, nil)
+				return
+			}
 			continue
 		}
 		if page.Gap {
@@ -292,6 +297,9 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 				_ = sink(bridge.AgentEvent{SessionID: id, Provider: "claude", Source: "observation", Type: "agent.error", Payload: map[string]string{"code": "upstream_event_gap"}})
 			}
 			s.publish(ctx, bridge.InteractionUnknown, nil)
+			if health.Failed {
+				return
+			}
 			continue
 		}
 		for _, event := range page.Events {
@@ -309,13 +317,34 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 					s.mu.Lock()
 					s.journalFailed = true
 					s.mu.Unlock()
-					continue
+					s.publish(ctx, bridge.InteractionUnknown, nil)
+					return
 				}
 			}
 			s.mu.Lock()
 			s.cursor = event.Sequence
 			s.mu.Unlock()
+			if event.Type == "agent.error" {
+				sdkErrorObserved = true
+			}
 			s.interactionFor(ctx, id, event)
+		}
+		if health.Failed {
+			s.mu.Lock()
+			fullyDrained := s.cursor >= page.Last
+			s.mu.Unlock()
+			if fullyDrained {
+				if !sdkErrorObserved {
+					s.mu.Lock()
+					sink := s.sink
+					s.mu.Unlock()
+					if sink != nil {
+						_ = sink(bridge.AgentEvent{SessionID: id, Provider: "claude", Source: "observation", Type: "agent.error", Payload: map[string]string{"code": "sdk_stream_failed"}})
+					}
+				}
+				s.publish(ctx, bridge.InteractionUnknown, nil)
+				return
+			}
 		}
 	}
 }

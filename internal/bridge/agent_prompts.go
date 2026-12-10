@@ -62,6 +62,7 @@ func (s *BoltSessionStore) CompleteAgentPrompt(sessionID, promptID, outcome, tur
 			return ErrPromptConflict
 		}
 		prompt.Status = outcome
+		prompt.Code = ""
 		if turnID != "" {
 			prompt.TurnID = turnID
 		}
@@ -79,9 +80,6 @@ func (s *BoltSessionStore) ClaimAgentPrompt(prompt AgentPrompt) (AgentPrompt, bo
 	if prompt.SessionID == "" || prompt.PromptID == "" || prompt.TaskID == "" || prompt.IdempotencyKey == "" ||
 		len(prompt.SessionID) > 256 || len(prompt.PromptID) > 256 || len(prompt.TaskID) > 256 || len(prompt.IdempotencyKey) > 256 ||
 		ValidateResponse(prompt.Content) != nil {
-		return AgentPrompt{}, false, ErrInvalidArgument
-	}
-	if !prompt.ExecutionDeadline.IsZero() && !prompt.ExecutionDeadline.After(time.Now()) {
 		return AgentPrompt{}, false, ErrInvalidArgument
 	}
 	sum := sha256.Sum256([]byte(prompt.Content))
@@ -106,6 +104,9 @@ func (s *BoltSessionStore) ClaimAgentPrompt(prompt AgentPrompt) (AgentPrompt, bo
 			}
 			prompt = old
 			return nil
+		}
+		if !prompt.ExecutionDeadline.IsZero() && !prompt.ExecutionDeadline.After(time.Now()) {
+			return ErrInvalidArgument
 		}
 		count := 0
 		cursor := bucket.Cursor()
@@ -242,7 +243,7 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	started, err := provider.StartAgentTurn(callCtx, request)
 	if err == nil && started.TurnID != "" {
 		prompt.TurnID = started.TurnID
-		prompt.Status = "delivered"
+		prompt.Status, prompt.Code = "delivered", ""
 		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, TurnID: started.TurnID, Source: "bridgectl", Type: "prompt.delivered"})
 		if started.ProviderAcknowledged {
 			prompt.Status = "provider_acknowledged"

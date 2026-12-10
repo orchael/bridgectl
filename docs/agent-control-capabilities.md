@@ -9,13 +9,16 @@ request's `available_decisions` before presenting an operation.
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code interactive PTY | Terminal only | No | Optional, limited Bash hook | No | No | No |
 | Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | `Bash` callback only, exact input digest, allow once or deny | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
-| Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question | Supported command approvals only | Exact active turn | No structured journal | No |
+| Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question | Supported command approvals only | Exact active turn | Conditional 1024-event journal when durable storage and event sink are active; relay process owns live responses | No |
 | Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |
 | OpenCode | Existing observation | No adapter | No adapter | No remote control adapter | No | No |
 
 Both structured adapters support a first-class prompt ledger, typed pending
 request API, request-bound answer and approval, and separate stop-session API.
 The Codex direct adapter receives an authoritative `turn/start` RPC result;
+structured Codex launch flags for model, sandbox and approval policy are
+translated to app-server configuration. Unsupported or unsafe TUI-only flags
+fail session startup rather than being silently dropped.
 the Claude SDK adapter only acknowledges a prompt after model output or a tool
 callback proves the SDK consumed it. An HTTP response from its local adapter
 only means delivered. Claude's callback resolution does not prove that a tool
@@ -41,7 +44,7 @@ bridgectl session start --provider claude --mode structured /path/to/repo
 same mode. The interactive commands retain their existing behavior. Claude
 structured mode requires Node.js 24+, the pinned
 `@anthropic-ai/claude-agent-sdk@0.3.337` installed beside bridgectl or at
-`BRIDGECTL_CLAUDE_SDK_MODULE_ROOT`, and API-billed Anthropic, Bedrock or
+`BRIDGECTL_CLAUDE_SDK_MODULE_ROOT` (the Docker image uses `/app`), and API-billed Anthropic, Bedrock or
 Vertex authentication. Claude Code subscription OAuth is not accepted by this
 adapter. Use `pnpm install --frozen-lockfile` in this repository to install
 the pinned SDK. The adapter starts a managed loopback process and uses a random

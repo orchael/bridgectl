@@ -143,9 +143,11 @@ func (c *ResponseClient) directRPCResultLocked(env envelope) {
 	}
 	if outcome.err != nil {
 		if pending.method == "turn/start" {
-			c.promptInFlight = false
-			c.promptRequestID = ""
-			c.pendingTaskID, c.pendingPromptID = "", ""
+			if outcome.err != bridge.ErrProviderDeliveryUnknown {
+				c.promptInFlight = false
+				c.promptRequestID = ""
+				c.pendingTaskID, c.pendingPromptID = "", ""
+			}
 		}
 		if pending.method == "turn/interrupt" {
 			c.interruptInFlight = false

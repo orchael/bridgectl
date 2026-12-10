@@ -29,6 +29,10 @@ func TestCodexProviderEventsExcludeReasoningAndCorrelateTurn(t *testing.T) {
 	if events[2].Type != "turn.completed" {
 		t.Fatalf("completion = %+v", events[2])
 	}
+	client.observeActivityLocked(envelope{Method: "turn/started", Params: mustJSON(map[string]any{"threadId": "thread", "turn": map[string]string{"id": "local-turn"}})})
+	if events[3].TaskID != "" || events[3].PromptID != "" {
+		t.Fatalf("local turn inherited remote prompt correlation: %+v", events[3])
+	}
 }
 
 func TestCodexJournalFailureFailsClosed(t *testing.T) {

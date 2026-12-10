@@ -260,3 +260,34 @@ func TestClaudeSDKEventPollerReplaysAndFailsClosedOnGap(t *testing.T) {
 	}
 	eventsMu.Unlock()
 }
+
+func TestClaudeSDKPollerDrainsProviderErrorBeforeFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ready":false,"failed":true}`))
+		case "/events":
+			_, _ = w.Write([]byte(`{"events":[{"sequence":1,"type":"agent.error","source":"provider","payload":{"code":"sdk_error"}}],"last":1}`))
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	seen := make(chan bridge.AgentEvent, 2)
+	s := &claudeSDKSession{endpoint: server.URL, client: server.Client(), connected: true, updates: make(chan bridge.Interaction, 4), sink: func(event bridge.AgentEvent) error {
+		seen <- event
+		return nil
+	}}
+	s.watch(ctx, "s")
+	select {
+	case event := <-seen:
+		if event.Type != "agent.error" || event.Payload["code"] != "sdk_error" {
+			t.Fatalf("provider failure event = %+v", event)
+		}
+	default:
+		t.Fatal("provider failure event lost when health reported failed")
+	}
+	if s.cursor != 1 || !s.controlUnavailable() {
+		t.Fatalf("failure cursor=%d controlUnavailable=%v", s.cursor, s.controlUnavailable())
+	}
+}

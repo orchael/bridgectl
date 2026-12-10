@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 type failingPromptJournal struct{ *BoltSessionStore }
@@ -93,5 +94,25 @@ func TestAgentPromptLedgerIdempotencyAndUnknownDelivery(t *testing.T) {
 	got, err := store.GetAgentPrompt("s", "p")
 	if err != nil || got.Status != "provider_acknowledged" || got.TurnID != "turn-1" || got.Content != "" {
 		t.Fatalf("persisted = %+v %v", got, err)
+	}
+}
+
+func TestExpiredPromptDeadlineStillAllowsIdempotentReplay(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	req := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "review", ExecutionDeadline: time.Now().Add(time.Minute)}
+	if _, claimed, err := store.ClaimAgentPrompt(req); err != nil || !claimed {
+		t.Fatalf("first claim = %v, %v", claimed, err)
+	}
+	req.ExecutionDeadline = time.Now().Add(-time.Minute)
+	if _, claimed, err := store.ClaimAgentPrompt(req); err != nil || claimed {
+		t.Fatalf("idempotent replay after deadline = %v, %v", claimed, err)
+	}
+	req.PromptID, req.IdempotencyKey = "p2", "key2"
+	if _, _, err := store.ClaimAgentPrompt(req); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("new expired prompt = %v", err)
 	}
 }

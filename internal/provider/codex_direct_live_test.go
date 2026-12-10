@@ -34,7 +34,7 @@ func TestIssue361RealCodexDirectApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CODEX_HOME", home)
-	p := NewCodexDirectProvider(StdioConfig{ProviderID: "codex", Binary: "codex", StartupProbe: "none", DefaultArgs: []string{"-c", `sandbox_mode="read-only"`, "-c", `approval_policy="on-request"`, "-c", "check_for_update_on_startup=false"}})
+	p := NewCodexDirectProvider(StdioConfig{ProviderID: "codex", Binary: "codex", StartupProbe: "none", DefaultArgs: []string{"--sandbox", "read-only", "--ask-for-approval", "on-request", "-c", "check_for_update_on_startup=false"}})
 	cfg := bridge.SessionConfig{SessionID: "issue361-direct-live", RepoPath: t.TempDir(), Options: map[string]string{"provider": "codex", "execution_mode": "structured"}}
 	cmd, err := p.BuildCommand(ctx, cfg)
 	if err != nil {

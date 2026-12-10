@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 
+	"strconv"
+
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -33,5 +35,20 @@ func TestAgentControlV1ContractFixture(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+	var events struct {
+		Events []struct {
+			Sequence string `json:"sequence"`
+		} `json:"events"`
+		NextSequence string `json:"nextSequence"`
+	}
+	if err := json.Unmarshal(fixture["events"], &events); err != nil {
+		t.Fatal(err)
+	}
+	if len(events.Events) == 0 || events.NextSequence != events.Events[len(events.Events)-1].Sequence {
+		t.Fatalf("replay cursor %s must equal last returned event sequence", events.NextSequence)
+	}
+	if _, err := strconv.ParseUint(events.NextSequence, 10, 64); err != nil {
+		t.Fatal(err)
 	}
 }

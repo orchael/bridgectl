@@ -48,7 +48,7 @@
     }],
     "oldestSequence": "1",
     "lastSequence": "42",
-    "nextSequence": "43",
+    "nextSequence": "42",
     "gap": false
   }
 }

@@ -108,6 +108,11 @@ The event vocabulary is `session.started`, `session.ready`,
 `capabilities.updated`. Adapters emit only events for which they have
 provider evidence; not every adapter emits every vocabulary member. Hidden
 reasoning and unlimited raw transcripts are excluded.
+The Claude SDK adapter emits complete bounded assistant messages after the
+SDK assembles them. It does not persist text deltas: a credential split across
+delta frames cannot be redacted reliably one frame at a time. Text exceeding
+2048 UTF-8 bytes is replaced with an omission marker before it enters the
+journal. Bridge must treat `assistant.message.delta` as optional.
 
 ## State and recovery
 

@@ -96,9 +96,11 @@ func (c *ResponseClient) AnswerExact(ctx context.Context, requestID string, revi
 	detail := c.pendingDetail
 	valid := detail != nil && detail.Type == bridge.PendingRequestInput && detail.ID == requestID && detail.Revision == revision && detail.Digest == digest &&
 		len(answers) == 1 && (!detail.MultipleChoice)
-	c.mu.Unlock()
 	if !valid {
+		c.mu.Unlock()
 		return bridge.ErrStaleAgentRequest
 	}
-	return c.Respond(ctx, requestID, answers[0])
+	err := c.respondLocked(ctx, requestID, answers[0])
+	c.mu.Unlock()
+	return err
 }

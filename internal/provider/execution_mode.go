@@ -42,6 +42,10 @@ func (p *ExecutionModeProvider) SupportsExecutionMode(mode string) bool {
 func (p *ExecutionModeProvider) ID() string                    { return p.interactive.ID() }
 func (p *ExecutionModeProvider) Binary() string                { return p.interactive.Binary() }
 func (p *ExecutionModeProvider) PromptPattern() *regexp.Regexp { return p.interactive.PromptPattern() }
+func (p *ExecutionModeProvider) IsStripANSI() bool {
+	stripper, ok := p.interactive.(bridge.StripANSIProvider)
+	return ok && stripper.IsStripANSI()
+}
 func (p *ExecutionModeProvider) StartupTimeout() time.Duration { return p.interactive.StartupTimeout() }
 func (p *ExecutionModeProvider) StopGrace() time.Duration      { return p.interactive.StopGrace() }
 func (p *ExecutionModeProvider) Version(ctx context.Context) (string, error) {

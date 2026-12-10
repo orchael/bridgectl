@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAdapter } from './claude_sdk_adapter.mjs';
+import { Readable } from 'node:stream';
+import { createAdapter, readBody } from './claude_sdk_adapter.mjs';
 
 function fakeQuery({ prompt, options }) {
   let interrupted = false;
@@ -15,10 +16,16 @@ function fakeQuery({ prompt, options }) {
         yield { type: 'assistant', message: { content: [{ type: 'text', text: answer.updatedInput.answers['Which color?'] }] } };
       } else if (user.message.content === 'interrupt') {
         await new Promise(resolve => setTimeout(resolve, 30));
+      } else if (user.message.content === 'stream-secret') {
+        yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'sk-test-' } } };
+        yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'abcdefghijklmnopqrstuvwxyz123456' } } };
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'sk-test-abcdefghijklmnopqrstuvwxyz123456' }] } };
+      } else if (user.message.content === 'unicode') {
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: '漢'.repeat(1000) }] } };
       } else {
         yield { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'reply' }] } };
       }
-      yield { type: 'result', subtype: 'success', result: interrupted ? 'interrupted' : 'done', user_message_uuids: [user.uuid] };
+      yield { type: 'result', subtype: interrupted ? 'interrupted' : 'success', result: interrupted ? 'interrupted' : user.message.content === 'unicode' ? '漢'.repeat(1000) : 'done', user_message_uuids: [user.uuid] };
       interrupted = false;
     }
   })();
@@ -62,6 +69,10 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     assert.equal(fourth.status, 200);
     assert.equal((await call('/interrupt', { turnId: fourth.body.turnId })).status, 200);
     await until(async () => (await call('/health')).body.ready);
+    assert.equal((await call('/prompt', { content: 'stream-secret', promptId: 'prompt-6', taskId: 'task' })).status, 200);
+    await until(async () => (await call('/health')).body.ready);
+    assert.equal((await call('/prompt', { content: 'unicode', promptId: 'prompt-7', taskId: 'task' })).status, 200);
+    await until(async () => (await call('/health')).body.ready);
     const page = (await call('/events?after=0')).body;
     assert.equal(page.gap, false);
     assert.ok(page.events.some(e => e.type === 'approval.approved'));
@@ -69,6 +80,16 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     assert.ok(page.events.some(e => e.type === 'approval.rejected'));
     assert.ok(page.events.some(e => e.type === 'turn.interrupted'));
     assert.ok(page.events.some(e => e.type === 'prompt.acknowledged' && e.promptId === 'prompt-3'));
+    assert.ok(!page.events.some(e => e.type === 'assistant.message.delta'));
+    assert.ok(page.events.some(e => e.type === 'assistant.message' && e.promptId === 'prompt-7' && e.payload.text.includes('omitted')));
+    assert.ok(page.events.every(e => Object.values(e.payload).every(x => Buffer.byteLength(x, 'utf8') <= 2048)));
     assert.ok(!JSON.stringify(page).includes('hidden'));
   } finally { adapter.close(); }
+});
+
+test('request body preserves Unicode split across HTTP chunks', async () => {
+  const source = Buffer.from(JSON.stringify({ content: 'a😀b' }));
+  const emoji = source.indexOf(Buffer.from('😀'));
+  const chunks = [source.subarray(0, emoji + 1), source.subarray(emoji + 1, emoji + 3), source.subarray(emoji + 3)];
+  assert.deepEqual(await readBody(Readable.from(chunks)), { content: 'a😀b' });
 });

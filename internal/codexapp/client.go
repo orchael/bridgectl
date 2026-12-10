@@ -193,7 +193,11 @@ func (c *ResponseClient) markRPCUnobservedLocked(id string) {
 func (c *ResponseClient) Respond(ctx context.Context, pendingID, text string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.state.pending == nil || c.state.pending.ID != pendingID || c.questionID == "" || len(c.requestID) == 0 || c.submitted {
+	return c.respondLocked(ctx, pendingID, text)
+}
+
+func (c *ResponseClient) respondLocked(ctx context.Context, pendingID, text string) error {
+	if c.closed || c.journalFailed || c.state.pending == nil || c.state.pending.ID != pendingID || c.questionID == "" || len(c.requestID) == 0 || c.submitted {
 		return bridge.ErrPendingRequestMismatch
 	}
 	// Burn the request before I/O: an ambiguous network failure is not safe
@@ -237,7 +241,7 @@ func (c *ResponseClient) Decide(ctx context.Context, pendingID, decision string)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || !c.approval || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
+	if c.closed || c.journalFailed || !c.approval || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
 		return bridge.ErrPendingRequestMismatch
 	}
 	if !c.markRemoteAnswered() {

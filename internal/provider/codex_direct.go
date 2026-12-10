@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/orchael/bridgectl/internal/bridge"
@@ -35,8 +37,11 @@ func (p *CodexDirectProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 		return nil, err
 	}
 	endpoint := fmt.Sprintf("ws://127.0.0.1:%d", port)
-	app, _, err := p.launcher.launchCommands(ctx, cfg, endpoint)
+	app, tui, err := p.launcher.launchCommands(ctx, cfg, endpoint)
 	if err != nil {
+		return nil, err
+	}
+	if err := applyStructuredCodexOptions(app, tui); err != nil {
 		return nil, err
 	}
 	// This app-server is the PTY child, not a companion. The companion's
@@ -47,6 +52,55 @@ func (p *CodexDirectProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 	p.mu.Unlock()
 	go func() { <-ctx.Done(); p.mu.Lock(); delete(p.sessions, cfg.SessionID); p.mu.Unlock() }()
 	return app, nil
+}
+
+// The direct app-server has no TUI to receive launch flags. Translate only
+// settings supported by app-server's -c configuration and reject everything
+// else so a configured sandbox or approval policy cannot silently disappear.
+func applyStructuredCodexOptions(app, tui *exec.Cmd) error {
+	args := tui.Args[codexLauncherPrefix(tui):]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "-c" || arg == "--config" || arg == "--enable" || arg == "--disable" {
+			if i+1 >= len(args) {
+				return fmt.Errorf("codex %s requires a value", arg)
+			}
+			i++ // launchCommands already forwarded these.
+			continue
+		}
+		if arg == "--strict-config" || strings.HasPrefix(arg, "--config=") || strings.HasPrefix(arg, "--enable=") || strings.HasPrefix(arg, "--disable=") {
+			continue
+		}
+		key, value, found := "", "", false
+		for _, option := range []struct{ flag, config string }{{"-m", "model"}, {"--model", "model"}, {"-s", "sandbox_mode"}, {"--sandbox", "sandbox_mode"}, {"-a", "approval_policy"}, {"--ask-for-approval", "approval_policy"}} {
+			if arg == option.flag {
+				if i+1 >= len(args) {
+					return fmt.Errorf("codex %s requires a value", arg)
+				}
+				i++
+				key, value, found = option.config, args[i], true
+				break
+			}
+			if strings.HasPrefix(arg, option.flag+"=") && len(option.flag) > 2 {
+				key, value, found = option.config, strings.TrimPrefix(arg, option.flag+"="), true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("codex structured mode cannot preserve launch argument %q", arg)
+		}
+		if value == "" || strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("codex structured mode rejects invalid %s", key)
+		}
+		if key == "sandbox_mode" && value != "read-only" && value != "workspace-write" {
+			return fmt.Errorf("codex structured mode rejects sandbox mode %q", value)
+		}
+		if key == "approval_policy" && value != "on-request" && value != "untrusted" {
+			return fmt.Errorf("codex structured mode rejects approval policy %q", value)
+		}
+		app.Args = append(app.Args, "-c", key+"="+strconv.Quote(value))
+	}
+	return nil
 }
 
 func (p *CodexDirectProvider) session(id string) (*codexDirectSession, error) {

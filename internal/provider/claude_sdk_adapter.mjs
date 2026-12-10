@@ -12,13 +12,20 @@ function json(res, code, body) {
   res.end(data);
 }
 
-async function body(req) {
-  let data = '';
+export async function readBody(req) {
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    data += chunk;
-    if (data.length > maxBody) throw new Error('request_too_large');
+    size += chunk.length;
+    if (size > maxBody) throw new Error('request_too_large');
+    chunks.push(chunk);
   }
-  return JSON.parse(data || '{}');
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+}
+
+function boundedText(value) {
+  if (typeof value !== 'string') return '';
+  return Buffer.byteLength(value, 'utf8') <= 2048 ? value : '[text omitted: exceeds 2048 UTF-8 bytes]';
 }
 
 function digest(value) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
@@ -112,8 +119,9 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default' })
           if (!current) { ready = true; emit('session.ready'); }
         } else if (message.type === 'assistant' && current) {
           ensureTurnStarted();
+          const text = (message.message?.content || []).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
+          if (text) emit('assistant.message', 'provider', { text: boundedText(text) });
           for (const block of message.message?.content || []) {
-            if (block.type === 'text' && typeof block.text === 'string' && block.text.length <= 2048) emit('assistant.message', 'provider', { text: block.text });
             if (block.type === 'tool_use') emit('tool.started', 'provider', { kind: String(block.name || ''), itemId: String(block.id || '') });
           }
         } else if (message.type === 'user' && current) {
@@ -121,15 +129,15 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default' })
             if (block.type === 'tool_result') emit('tool.completed', 'provider', { itemId: String(block.tool_use_id || '') });
           }
         } else if (message.type === 'stream_event' && current) {
+          // Text deltas can split credentials across frames. Persist only the
+          // complete assistant message after the durable redactor sees it whole.
           ensureTurnStarted();
-          const delta = message.event?.delta;
-          if (message.event?.type === 'content_block_delta' && delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text.length <= 2048) emit('assistant.message.delta', 'provider', { text: delta.text });
         } else if (message.type === 'result' && current) {
           ensureTurnStarted();
           const turn = current;
           if (Array.isArray(message.user_message_uuids) && message.user_message_uuids.includes(turn.promptId)) emit('prompt.acknowledged', 'provider', {}, turn);
-          const outcome = turn.interruptRequested ? 'turn.interrupted' : message.subtype === 'success' && !message.is_error ? 'turn.completed' : 'turn.failed';
-          const result = typeof message.result === 'string' ? message.result.slice(0, 2048) : '';
+          const outcome = message.subtype === 'interrupted' ? 'turn.interrupted' : message.subtype === 'success' && !message.is_error ? 'turn.completed' : 'turn.failed';
+          const result = boundedText(message.result);
           emit(outcome, 'provider', { subtype: String(message.subtype || ''), result }, turn);
           current = null;
           ready = true;
@@ -138,10 +146,10 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default' })
       }
       ready = false;
       emit('session.disconnected', 'bridgectl');
-    } catch (error) {
+    } catch {
       failed = true;
       ready = false;
-      emit('agent.error', 'bridgectl', { code: 'sdk_stream_failed', message: String(error?.message || error).slice(0, 512) });
+      emit('agent.error', 'bridgectl', { code: 'sdk_stream_failed' });
     }
   })();
 
@@ -157,11 +165,11 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default' })
       }
       if (req.method === 'GET' && url.pathname === '/pending') return json(res, 200, { request: pending ? Object.fromEntries(Object.entries(pending).filter(([k]) => k !== 'resolve')) : null });
       if (req.method !== 'POST') return json(res, 404, { code: 'not_found' });
-      const input = await body(req);
+      const input = await readBody(req);
       if (url.pathname === '/prompt') {
         if (!ready || current || pending) return json(res, 409, { code: 'busy' });
         if (typeof input.content !== 'string' || !input.content.trim() || input.content.length > 16384 || typeof input.promptId !== 'string' || typeof input.taskId !== 'string') return json(res, 400, { code: 'invalid_prompt' });
-        current = { turnId: randomUUID(), promptId: input.promptId, taskId: input.taskId, interruptRequested: false, started: false };
+        current = { turnId: randomUUID(), promptId: input.promptId, taskId: input.taskId, started: false };
         ready = false;
         push(input);
         emit('prompt.delivered', 'bridgectl');
@@ -180,9 +188,9 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default' })
       }
       if (url.pathname === '/interrupt') {
         if (!current || current.turnId !== input.turnId) return json(res, 409, { code: 'stale_turn' });
+        const turn = current;
         await sdk.interrupt();
-        current.interruptRequested = true;
-        return json(res, 200, { providerAccepted: true });
+        return json(res, 200, { providerAccepted: true, turnId: turn.turnId });
       }
       return json(res, 404, { code: 'not_found' });
     } catch (error) { return json(res, 400, { code: 'bad_request', message: String(error?.message || error).slice(0, 256) }); }

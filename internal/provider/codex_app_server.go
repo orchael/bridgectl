@@ -237,6 +237,16 @@ func (p *CodexAppServerProvider) DecideExactApproval(ctx context.Context, sessio
 	return sess.observer.DecideExact(ctx, requestID, revision, digest, decision)
 }
 
+func (p *CodexAppServerProvider) AnswerExactQuestion(ctx context.Context, sessionID, requestID string, revision uint64, digest string, answers []string) error {
+	p.mu.Lock()
+	sess := p.sessions[sessionID]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.ErrSessionNotFound
+	}
+	return sess.observer.AnswerExact(ctx, requestID, revision, digest, answers)
+}
+
 // CompanionEndpoint returns the ws:// URL of sessionID's companion
 // app-server, for diagnostics (e.g. `bridgectl doctor`) or a caller that
 // needs to connect its own additional client to the same instance. Returns
