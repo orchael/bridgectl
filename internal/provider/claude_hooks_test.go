@@ -106,6 +106,10 @@ func TestClaudeRemoteApprovalOptIn(t *testing.T) {
 			cancel()
 			t.Fatalf("enabled=%v but long PermissionRequest timeout=%v", enabled, long)
 		}
+		caps := p.AgentControlCapabilities("s")
+		if caps.StructuredApprovalSupported != enabled || caps.StructuredPromptSupported || caps.TurnInterruptionSupported {
+			t.Fatalf("enabled=%v capabilities=%+v", enabled, caps)
+		}
 		if err := p.DecideApproval(ctx, "s", "nothing-waiting", "accept"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
 			cancel()
 			t.Fatalf("decision without a waiting request: %v", err)
@@ -115,6 +119,15 @@ func TestClaudeRemoteApprovalOptIn(t *testing.T) {
 			t.Fatalf("decision for unknown session: %v", err)
 		}
 		cancel()
+		p.mu.Lock()
+		o := p.sessions["s"]
+		p.mu.Unlock()
+		if o != nil {
+			<-o.Done
+		}
+		if caps := p.AgentControlCapabilities("s"); caps.StructuredApprovalSupported {
+			t.Fatalf("stopped observer advertised approval: %+v", caps)
+		}
 	}
 }
 

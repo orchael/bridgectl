@@ -59,6 +59,11 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 			}
 			client.conn = nil
 			client.closed = true
+			client.turnID = ""
+			client.lastCompletedTurnID = ""
+			client.promptInFlight = false
+			client.interruptInFlight = false
+			client.abandonRPCsLocked()
 			client.state.pending = nil
 			client.requestID = nil
 			client.questionID = ""
@@ -135,9 +140,18 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 				// Internal instruction responses never leak into the TUI's RPC namespace.
 				if env.Method == "" && strings.HasPrefix(string(env.ID), `"bridgectl-`) {
 					if pending, ok := client.instructionResults[string(env.ID)]; ok {
+						delete(client.instructionResults, string(env.ID))
 						var resultErr error
-						if env.Error != nil {
+						if pending.owner != conn || client.conn != conn || pending.threadID != client.state.threadID {
+							resultErr = bridge.ErrProviderDeliveryUnknown
+						} else if env.Error != nil {
 							resultErr = bridge.ErrPendingRequestMismatch
+							switch pending.method {
+							case "turn/start":
+								client.promptInFlight = false
+							case "turn/interrupt":
+								client.interruptInFlight = false
+							}
 						} else if pending.method == "turn/start" {
 							var result struct {
 								Turn struct {
@@ -145,7 +159,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 								} `json:"turn"`
 							}
 							if json.Unmarshal(env.Result, &result) != nil || result.Turn.ID == "" {
-								resultErr = bridge.ErrPendingRequestMismatch
+								resultErr = bridge.ErrProviderDeliveryUnknown
 							} else {
 								if client.lastCompletedTurnID != result.Turn.ID {
 									client.turnID = result.Turn.ID
@@ -154,7 +168,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 						} else if pending.method == "turn/interrupt" {
 							var result map[string]json.RawMessage
 							if json.Unmarshal(env.Result, &result) != nil || result == nil {
-								resultErr = bridge.ErrPendingRequestMismatch
+								resultErr = bridge.ErrProviderDeliveryUnknown
 							}
 						}
 						select {
@@ -175,6 +189,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 						slog.Debug("codexapp owner binding", "rpc_id", string(env.ID), "thread_id", result.Thread.ID, "status", result.Thread.Status.Type)
 						logThreadPermissions(result.Thread.ID, env.Result)
 						if client.conn != conn || client.state.threadID != result.Thread.ID {
+							client.abandonRPCsLocked()
 							client.state = observerState{threadID: result.Thread.ID}
 							client.turnID = ""
 							client.lastCompletedTurnID = ""

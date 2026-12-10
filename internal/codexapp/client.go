@@ -59,8 +59,10 @@ type ResponseClient struct {
 }
 
 type rpcResult struct {
-	method string
-	ch     chan error
+	method   string
+	owner    *websocket.Conn
+	threadID string
+	ch       chan error
 }
 
 // AgentControlCapabilities describes the subset this TUI relay can support
@@ -88,7 +90,22 @@ func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilit
 func (c *ResponseClient) ActiveTurnID() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed || c.conn == nil {
+		return ""
+	}
 	return c.turnID
+}
+
+// abandonRPCsLocked invalidates requests when the owning channel or turn
+// disappears. A late reply is swallowed but cannot change the new owner.
+func (c *ResponseClient) abandonRPCsLocked() {
+	for id, pending := range c.instructionResults {
+		select {
+		case pending.ch <- bridge.ErrProviderDeliveryUnknown:
+		default:
+		}
+		delete(c.instructionResults, id)
+	}
 }
 
 func (c *ResponseClient) Respond(ctx context.Context, pendingID, text string) error {

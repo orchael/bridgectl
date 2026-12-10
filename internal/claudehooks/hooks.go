@@ -78,6 +78,8 @@ type Observer struct {
 	ConfigPath   string
 	Updates      <-chan bridge.Interaction
 	Done         <-chan struct{}
+	// RemoteApprovalEnabled is fixed for this observer's lifetime.
+	RemoteApprovalEnabled bool
 
 	mu      *sync.Mutex
 	state   *state
@@ -384,7 +386,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 		close(done)
 	}()
 	ok = true
-	return &Observer{SettingsPath: settingsPath, ConfigPath: configPath, Updates: updates, Done: done, mu: &mu, state: s, publish: publish}, nil
+	return &Observer{SettingsPath: settingsPath, ConfigPath: configPath, Updates: updates, Done: done, RemoteApprovalEnabled: opts.RemoteApproval, mu: &mu, state: s, publish: publish}, nil
 }
 
 // Report forwards only whitelisted hook metadata to the local session observer.

@@ -17,6 +17,38 @@ type controlSpy struct {
 	closeSeen chan struct{}
 }
 
+type turnControlProvider struct {
+	testProvider
+	turn string
+}
+
+func (p *turnControlProvider) ActiveTurnID(string) string { return p.turn }
+
+func TestControlObserverCarriesActiveTurnAcrossUpdates(t *testing.T) {
+	spy := newControlSpy()
+	sup := NewSupervisor(NewRegistry(), DefaultPolicy(), 1024, time.Minute, WithControlObserver(spy))
+	p := &turnControlProvider{turn: "turn-1"}
+	ms := &managedSession{provider: p, info: SessionInfo{SessionID: "s", State: SessionStateRunning}, buf: NewByteBuffer(1024), observers: make(map[string]*observerEntry)}
+	sup.mu.Lock()
+	sup.sessions["s"] = ms
+	sup.mu.Unlock()
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionWorking, Evidence: InteractionEvidence{Source: "provider"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sup.Attach("s", "writer", 0, AttachRoleWriter); err != nil {
+		t.Fatal(err)
+	}
+	p.turn = ""
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "provider"}}); err != nil {
+		t.Fatal(err)
+	}
+	spy.mu.Lock()
+	defer spy.mu.Unlock()
+	if len(spy.changes) != 3 || spy.changes[0].ActiveTurnID != "turn-1" || spy.changes[1].ActiveTurnID != "turn-1" || spy.changes[2].ActiveTurnID != "" {
+		t.Fatalf("active turn updates: %+v", spy.changes)
+	}
+}
+
 func newControlSpy() *controlSpy {
 	return &controlSpy{closeSeen: make(chan struct{})}
 }

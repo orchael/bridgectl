@@ -1577,6 +1577,7 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 		}
 	}
 	ms.info.Interaction = next
+	ms.refreshActiveTurnLocked()
 	info := ms.info
 	ms.mu.Unlock()
 	s.notifyControl(info)
@@ -1699,6 +1700,7 @@ func (s *Supervisor) Attach(sessionID, clientID string, afterSeq uint64, role At
 		ms.info.Attached = true
 		ms.info.AttachedClientID = clientID
 		ms.info.State = SessionStateAttached
+		ms.refreshActiveTurnLocked()
 		s.notifyControl(ms.info)
 	}
 	ms.info.ObserverCount = s.countObservers(ms)
@@ -1771,6 +1773,7 @@ func (s *Supervisor) Detach(sessionID, clientID string) (wasWriter bool, err err
 	ms.info.ObserverCount = s.countObservers(ms)
 	if len(ms.observers) == 0 && ms.info.State == SessionStateAttached {
 		ms.info.State = SessionStateRunning
+		ms.refreshActiveTurnLocked()
 		s.notifyControl(ms.info)
 	}
 	return wasWriter, nil
@@ -1980,6 +1983,9 @@ func (s *Supervisor) notifyControl(info SessionInfo) {
 	if s.control == nil {
 		return
 	}
+	if info.State != SessionStateRunning && info.State != SessionStateAttached {
+		info.ActiveTurnID = ""
+	}
 	s.control.SessionChanged(info)
 }
 
@@ -2124,13 +2130,21 @@ func (s *Supervisor) ReleaseWriter(sessionID, clientID string) error {
 func (ms *managedSession) snapshotInfo() SessionInfo {
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	ms.refreshActiveTurnLocked()
 	info := ms.info
-	if !ms.recovered && (info.State == SessionStateRunning || info.State == SessionStateAttached) {
-		if p, ok := ms.provider.(interface{ ActiveTurnID(string) string }); ok {
-			info.ActiveTurnID = p.ActiveTurnID(info.SessionID)
-		}
-	}
 	info.OldestSeq = ms.buf.OldestSeq()
 	info.LastSeq = ms.buf.LastSeq()
 	return info
+}
+
+// refreshActiveTurnLocked mirrors the provider's current authoritative turn
+// into both snapshots and outbound control notifications.
+func (ms *managedSession) refreshActiveTurnLocked() {
+	ms.info.ActiveTurnID = ""
+	if ms.recovered || ms.info.State != SessionStateRunning && ms.info.State != SessionStateAttached {
+		return
+	}
+	if p, ok := ms.provider.(interface{ ActiveTurnID(string) string }); ok {
+		ms.info.ActiveTurnID = p.ActiveTurnID(ms.info.SessionID)
+	}
 }

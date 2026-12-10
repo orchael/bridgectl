@@ -147,21 +147,19 @@ func (c *ResponseClient) Instruct(ctx context.Context, text string) error {
 	if c.instructionResults == nil {
 		c.instructionResults = make(map[string]rpcResult)
 	}
-	c.instructionResults[string(id)] = rpcResult{method: "turn/start", ch: ch}
+	if len(c.instructionResults) >= 32 {
+		c.mu.Unlock()
+		return bridge.ErrProviderDeliveryUnknown
+	}
+	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, ch: ch}
 	c.promptInFlight = true
 	conn := c.conn
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.instructionResults, string(id)); c.mu.Unlock() }()
 	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: "turn/start", Params: mustJSON(params)})); err != nil {
 		return err
 	}
 	select {
 	case err := <-ch:
-		if err != nil {
-			c.mu.Lock()
-			c.promptInFlight = false
-			c.mu.Unlock()
-		}
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -186,22 +184,20 @@ func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) e
 	if c.instructionResults == nil {
 		c.instructionResults = make(map[string]rpcResult)
 	}
-	c.instructionResults[string(id)] = rpcResult{method: "turn/interrupt", ch: ch}
+	if len(c.instructionResults) >= 32 {
+		c.mu.Unlock()
+		return bridge.ErrProviderDeliveryUnknown
+	}
+	c.instructionResults[string(id)] = rpcResult{method: "turn/interrupt", owner: c.conn, threadID: c.state.threadID, ch: ch}
 	c.interruptInFlight = true
 	conn := c.conn
 	params := mustJSON(map[string]string{"threadId": c.state.threadID, "turnId": c.turnID})
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.instructionResults, string(id)); c.mu.Unlock() }()
 	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: "turn/interrupt", Params: params})); err != nil {
 		return err
 	}
 	select {
 	case err := <-ch:
-		if err != nil {
-			c.mu.Lock()
-			c.interruptInFlight = false
-			c.mu.Unlock()
-		}
 		return err
 	case <-ctx.Done():
 		return ctx.Err()

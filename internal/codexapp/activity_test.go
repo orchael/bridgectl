@@ -168,3 +168,92 @@ func TestInterruptUsesExactActiveTurn(t *testing.T) {
 		t.Fatalf("missing authoritative interrupted turn: %+v", got)
 	}
 }
+
+func TestDelayedPromptRejectionAfterCallerDeadlineReleasesFence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server := newFakeAppServer(t)
+	endpoint, client, err := Proxy(ctx, server.wsURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui, _, err := websocket.Dial(ctx, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tui.CloseNow() }()
+	upstream := server.acceptConn(t)
+	defer func() { _ = upstream.CloseNow() }()
+	serverSend(t, tui, envelope{ID: json.RawMessage(`7`), Method: "thread/start"})
+	serverReadEnvelope(t, upstream)
+	serverSend(t, upstream, envelope{ID: json.RawMessage(`7`), Result: mustJSON(map[string]any{"thread": map[string]any{"id": "owner", "status": map[string]string{"type": "idle"}}})})
+	serverReadEnvelope(t, tui)
+	<-client.Updates
+	short, stop := context.WithTimeout(ctx, 30*time.Millisecond)
+	result := make(chan error, 1)
+	go func() { result <- client.Instruct(short, "first") }()
+	request := serverReadEnvelope(t, upstream)
+	if err := <-result; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first result = %v", err)
+	}
+	stop()
+	if err := client.Instruct(ctx, "duplicate"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+		t.Fatalf("unsettled prompt = %v", err)
+	}
+	serverSend(t, upstream, envelope{ID: request.ID, Error: &rpcError{Code: -32602, Message: "rejected"}})
+	deadline := time.After(time.Second)
+	for {
+		client.mu.Lock()
+		pending := client.promptInFlight
+		client.mu.Unlock()
+		if !pending {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("late rejection did not release prompt fence")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	go func() { result <- client.Instruct(ctx, "second") }()
+	second := serverReadEnvelope(t, upstream)
+	if second.Method != "turn/start" {
+		t.Fatalf("second request = %+v", second)
+	}
+	serverSend(t, upstream, envelope{ID: second.ID, Result: mustJSON(map[string]any{"turn": map[string]string{"id": "turn-2"}})})
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMalformedProviderSuccessKeepsPromptFenced(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server := newFakeAppServer(t)
+	endpoint, client, err := Proxy(ctx, server.wsURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui, _, err := websocket.Dial(ctx, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tui.CloseNow() }()
+	upstream := server.acceptConn(t)
+	defer func() { _ = upstream.CloseNow() }()
+	serverSend(t, tui, envelope{ID: json.RawMessage(`7`), Method: "thread/start"})
+	serverReadEnvelope(t, upstream)
+	serverSend(t, upstream, envelope{ID: json.RawMessage(`7`), Result: mustJSON(map[string]any{"thread": map[string]any{"id": "owner", "status": map[string]string{"type": "idle"}}})})
+	serverReadEnvelope(t, tui)
+	<-client.Updates
+	result := make(chan error, 1)
+	go func() { result <- client.Instruct(ctx, "first") }()
+	request := serverReadEnvelope(t, upstream)
+	serverSend(t, upstream, envelope{ID: request.ID, Result: mustJSON(map[string]any{"unexpected": true})})
+	if err := <-result; !errors.Is(err, bridge.ErrProviderDeliveryUnknown) {
+		t.Fatalf("malformed result = %v", err)
+	}
+	if err := client.Instruct(ctx, "duplicate"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+		t.Fatalf("uncertain prompt = %v", err)
+	}
+}
