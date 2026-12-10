@@ -68,8 +68,10 @@ be unavailable to the account. The session's `model` option overrides it.
   its exact command/cwd, and separately verified approve-once and rejection.
   The provider acknowledged both decisions; the approved command and turn
   completed. This reproduces the approval class in #361; the issue body did
-  not include the exact original command. A real direct-session question,
-  disconnect and restart remain unverified.
+  not include the exact original command. A separate real direct-session
+  question probe received provider prompt acknowledgement but no typed
+  question within 150 seconds, so live question handling remains unverified.
+  Real direct-session disconnect and restart remain unverified.
 - The Claude SDK adapter has deterministic mocked streaming tests. A real
   Bedrock session completed two prompts with structured output and results.
   A separate real run reached an `AskUserQuestion` callback, delivered a

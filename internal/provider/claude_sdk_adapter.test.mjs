@@ -22,10 +22,13 @@ function fakeQuery({ prompt, options }) {
         yield { type: 'assistant', message: { content: [{ type: 'text', text: 'sk-test-abcdefghijklmnopqrstuvwxyz123456' }] } };
       } else if (user.message.content === 'unicode') {
         yield { type: 'assistant', message: { content: [{ type: 'text', text: '漢'.repeat(1000) }] } };
+      } else if (user.message.content === 'tool-fail') {
+        yield { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool-1', name: 'Bash' }] } };
+        yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', is_error: true }] } };
       } else {
         yield { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'reply' }] } };
       }
-      yield { type: 'result', subtype: interrupted ? 'interrupted' : 'success', result: interrupted ? 'interrupted' : user.message.content === 'unicode' ? '漢'.repeat(1000) : 'done', user_message_uuids: [user.uuid] };
+      yield { type: 'result', subtype: interrupted ? 'aborted_streaming' : 'success', result: interrupted ? 'interrupted' : user.message.content === 'unicode' ? '漢'.repeat(1000) : 'done', user_message_uuids: [user.uuid] };
       interrupted = false;
     }
   })();
@@ -73,12 +76,15 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     await until(async () => (await call('/health')).body.ready);
     assert.equal((await call('/prompt', { content: 'unicode', promptId: 'prompt-7', taskId: 'task' })).status, 200);
     await until(async () => (await call('/health')).body.ready);
+    assert.equal((await call('/prompt', { content: 'tool-fail', promptId: 'prompt-8', taskId: 'task' })).status, 200);
+    await until(async () => (await call('/health')).body.ready);
     const page = (await call('/events?after=0')).body;
     assert.equal(page.gap, false);
     assert.ok(page.events.some(e => e.type === 'approval.approved'));
     assert.ok(page.events.some(e => e.type === 'question.answered'));
     assert.ok(page.events.some(e => e.type === 'approval.rejected'));
     assert.ok(page.events.some(e => e.type === 'turn.interrupted'));
+    assert.ok(page.events.some(e => e.type === 'tool.failed' && e.payload.itemId === 'tool-1'));
     assert.ok(page.events.some(e => e.type === 'prompt.acknowledged' && e.promptId === 'prompt-3'));
     assert.ok(!page.events.some(e => e.type === 'assistant.message.delta'));
     assert.ok(page.events.some(e => e.type === 'assistant.message' && e.promptId === 'prompt-7' && e.payload.text.includes('omitted')));

@@ -69,7 +69,7 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		c.pendingDetail, c.state.pending = nil, nil
 		c.state.status = threadStatusPayload{Type: threadStatusNotLoaded}
 		c.abandonRPCsLocked()
-		c.publishInteractionLocked(updates, bridge.Interaction{State: bridge.InteractionUnknown})
+		c.publishInteractionLocked(updates, bridge.Interaction{State: bridge.InteractionUnknown, Evidence: bridge.InteractionEvidence{Source: evidenceSource, Capability: Capabilities}})
 		c.mu.Unlock()
 	}()
 	for {
@@ -83,7 +83,7 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		}
 		c.mu.Lock()
 		if env.Method == "" && strings.HasPrefix(string(env.ID), `"bridgectl-`) {
-			c.directRPCResultLocked(env)
+			c.directRPCResultLocked(env, updates)
 			c.mu.Unlock()
 			continue
 		}
@@ -112,7 +112,7 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 	}
 }
 
-func (c *ResponseClient) directRPCResultLocked(env envelope) {
+func (c *ResponseClient) directRPCResultLocked(env envelope, updates chan bridge.Interaction) {
 	pending, ok := c.instructionResults[string(env.ID)]
 	if !ok {
 		return
@@ -132,7 +132,11 @@ func (c *ResponseClient) directRPCResultLocked(env envelope) {
 		} else {
 			outcome.turnID = response.Turn.ID
 			if pending.generation == c.turnGeneration && c.lastCompletedTurnID != outcome.turnID {
+				changed := c.turnID != outcome.turnID
 				c.turnID = outcome.turnID
+				if changed && c.state.status.Type != "" {
+					c.publishInteractionLocked(updates, statusToInteraction(&c.state, c.state.status))
+				}
 			}
 			if c.activePromptID == "" {
 				c.activeTaskID, c.activePromptID = c.pendingTaskID, c.pendingPromptID

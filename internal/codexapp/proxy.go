@@ -214,6 +214,10 @@ func Proxy(ctx context.Context, upstream string, sessionIDs ...string) (string, 
 						slog.Debug("codexapp owner binding", "rpc_id", string(env.ID), "thread_id", result.Thread.ID, "status", result.Thread.Status.Type)
 						logThreadPermissions(result.Thread.ID, env.Result)
 						if client.conn != conn || client.state.threadID != result.Thread.ID {
+							if client.state.threadID != result.Thread.ID {
+								client.activeTaskID, client.activePromptID = "", ""
+								client.pendingTaskID, client.pendingPromptID = "", ""
+							}
 							client.abandonRPCsLocked()
 							client.state = observerState{threadID: result.Thread.ID}
 							client.turnID = ""

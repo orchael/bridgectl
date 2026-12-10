@@ -129,7 +129,7 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
           }
         } else if (message.type === 'user' && current) {
           for (const block of message.message?.content || []) {
-            if (block.type === 'tool_result') emit('tool.completed', 'provider', { itemId: String(block.tool_use_id || '') });
+            if (block.type === 'tool_result') emit(block.is_error ? 'tool.failed' : 'tool.completed', 'provider', { itemId: String(block.tool_use_id || '') });
           }
         } else if (message.type === 'stream_event' && current) {
           // Text deltas can split credentials across frames. Persist only the
@@ -139,7 +139,8 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
           ensureTurnStarted();
           const turn = current;
           if (Array.isArray(message.user_message_uuids) && message.user_message_uuids.includes(turn.promptId)) emit('prompt.acknowledged', 'provider', {}, turn);
-          const outcome = message.subtype === 'interrupted' ? 'turn.interrupted' : message.subtype === 'success' && !message.is_error ? 'turn.completed' : 'turn.failed';
+          const outcome = ['interrupted', 'aborted_streaming', 'aborted_tools'].includes(message.subtype)
+            ? 'turn.interrupted' : message.subtype === 'success' && !message.is_error ? 'turn.completed' : 'turn.failed';
           const result = boundedText(message.result);
           emit(outcome, 'provider', { subtype: String(message.subtype || ''), result }, turn);
           current = null;

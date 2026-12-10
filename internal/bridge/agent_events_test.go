@@ -75,6 +75,10 @@ func TestAgentEventJournalRedactsAndBounds(t *testing.T) {
 	if _, err := store.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "codex", Source: "provider", Type: "assistant.message", Payload: map[string]string{"text": strings.Repeat("a", 2049)}}); !errors.Is(err, ErrAgentEventInvalid) {
 		t.Fatalf("oversize = %v", err)
 	}
+	escaped, err := store.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "codex", Source: "provider", Type: "assistant.message", Payload: map[string]string{"text": strings.Repeat("<", 1000)}})
+	if err != nil || escaped.Payload["text"] != "[omitted: event size limit]" {
+		t.Fatalf("escaped assistant message = %+v, %v", escaped, err)
+	}
 }
 
 func TestObservedSDKStreamLossSettlesPromptWithoutProviderAcknowledgement(t *testing.T) {

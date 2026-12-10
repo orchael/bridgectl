@@ -16,6 +16,29 @@ import (
 	"github.com/orchael/bridgectl/internal/bridge"
 )
 
+func TestClaudeSDKHealthReconciliationRestoresPendingState(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/pending" {
+			_, _ = w.Write([]byte(`{"request":{"id":"question-1","type":"input","question":"Which color?"}}`))
+		}
+	}))
+	defer server.Close()
+	s := &claudeSDKSession{endpoint: server.URL, token: "test", client: server.Client(), updates: make(chan bridge.Interaction, 2)}
+	s.reconcileHealth(context.Background(), "turn-1")
+	select {
+	case update := <-s.updates:
+		if update.State != bridge.InteractionWaitingForInput || update.Pending == nil || update.Pending.ID != "question-1" {
+			t.Fatalf("recovered state = %+v", update)
+		}
+	default:
+		t.Fatal("health recovery did not publish pending state")
+	}
+	s.reconcileHealth(context.Background(), "")
+	if update := <-s.updates; update.State != bridge.InteractionIdle || update.Pending != nil {
+		t.Fatalf("idle recovery = %+v", update)
+	}
+}
+
 func TestClaudeSDKControlTransport(t *testing.T) {
 	var mu sync.Mutex
 	status := 200
@@ -281,7 +304,7 @@ func TestClaudeSDKEventPollerReplaysAndFailsClosedOnGap(t *testing.T) {
 	session.mu.Lock()
 	cursor, activeTurnID := session.cursor, session.activeTurnID
 	session.mu.Unlock()
-	if cursor != 4 || activeTurnID != "turn-1" {
+	if cursor != 4 || activeTurnID != "" {
 		t.Fatalf("replay cursor/turn = %d, %s", cursor, activeTurnID)
 	}
 	mu.Lock()

@@ -172,9 +172,26 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 	identity := event
 	identity.Timestamp = time.Time{}
 	canonical, err := json.Marshal(identity)
+	// Provider-visible text can be within the per-field byte bound while JSON
+	// escaping expands it beyond the durable record bound. Preserve the event
+	// and its correlation by omitting the largest payload fields first.
+	for len(canonical) > agentEventMaxBytes && len(identity.Payload) > 0 {
+		longest := ""
+		for key, value := range identity.Payload {
+			if longest == "" || len(value) > len(identity.Payload[longest]) {
+				longest = key
+			}
+		}
+		if len(identity.Payload[longest]) <= len("[omitted: event size limit]") {
+			break
+		}
+		identity.Payload[longest] = "[omitted: event size limit]"
+		canonical, err = json.Marshal(identity)
+	}
 	if err != nil || len(canonical) > agentEventMaxBytes {
 		return AgentEvent{}, ErrAgentEventInvalid
 	}
+	event.Payload = identity.Payload
 	digest := sha256.Sum256(canonical)
 	idKey := []byte(event.SessionID + "/" + event.EventID)
 	err = s.db.Update(func(tx *bolt.Tx) error {

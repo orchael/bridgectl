@@ -106,15 +106,35 @@ func TestDirectStructuredTurnAndEventCorrelation(t *testing.T) {
 		t.Fatalf("missing correlated events: started=%v message=%v", started, message)
 	}
 	last := bridge.InteractionStateValue("")
+	lastSource := ""
 	for update := range client.Updates {
 		last = update.State
+		lastSource = update.Evidence.Source
 	}
-	if last != bridge.InteractionUnknown || client.GetPendingRequest() != nil || !client.ControlUnavailable() {
-		t.Fatalf("disconnect retained stale control state: %s", last)
+	if last != bridge.InteractionUnknown || lastSource != evidenceSource || client.GetPendingRequest() != nil || !client.ControlUnavailable() {
+		t.Fatalf("disconnect retained stale control state: %s, source %q", last, lastSource)
 	}
 	select {
 	case err := <-serverErr:
 		t.Fatalf("fake app-server error: %v", err)
 	default:
+	}
+}
+
+func TestDirectTurnStartRPCPublishesLateTurnID(t *testing.T) {
+	updates := make(chan bridge.Interaction, 1)
+	client := &ResponseClient{state: observerState{threadID: "thread", status: threadStatusPayload{Type: threadStatusActive}},
+		instructionResults: map[string]rpcResult{`"bridgectl-test"`: {method: "turn/start", generation: 0}}}
+	client.directRPCResultLocked(envelope{ID: json.RawMessage(`"bridgectl-test"`), Result: mustJSON(map[string]any{"turn": map[string]string{"id": "turn-1"}})}, updates)
+	if client.turnID != "turn-1" {
+		t.Fatalf("turn id = %q", client.turnID)
+	}
+	select {
+	case update := <-updates:
+		if update.State != bridge.InteractionWorking || update.Evidence.Source != evidenceSource {
+			t.Fatalf("late response update = %+v", update)
+		}
+	default:
+		t.Fatal("late turn ID did not publish an interaction")
 	}
 }

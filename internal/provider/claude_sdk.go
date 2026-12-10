@@ -287,6 +287,8 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 			continue
 		}
 		s.mu.Lock()
+		wasConnected := s.connected
+		previousTurnID := s.activeTurnID
 		s.connected = !health.Failed
 		s.activeTurnID = health.ActiveTurnID
 		after := s.cursor
@@ -346,6 +348,9 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 			}
 			s.interactionFor(ctx, id, event)
 		}
+		if !health.Failed && len(page.Events) == 0 && (!wasConnected || previousTurnID != health.ActiveTurnID) {
+			s.reconcileHealth(ctx, health.ActiveTurnID)
+		}
 		if health.Failed {
 			s.mu.Lock()
 			fullyDrained := s.cursor >= page.Last
@@ -366,6 +371,38 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 	}
 }
 
+func (s *claudeSDKSession) reconcileHealth(ctx context.Context, activeTurnID string) {
+	if activeTurnID == "" {
+		s.publish(ctx, bridge.InteractionIdle, nil)
+		return
+	}
+	var response struct {
+		Request *struct {
+			ID       string `json:"id"`
+			Type     string `json:"type"`
+			Question string `json:"question"`
+			Command  string `json:"command"`
+		} `json:"request"`
+	}
+	code, err := s.request(ctx, http.MethodGet, "/pending", nil, &response)
+	if err != nil || code != 200 {
+		s.publish(ctx, bridge.InteractionUnknown, nil)
+		return
+	}
+	if response.Request == nil {
+		s.publish(ctx, bridge.InteractionWorking, nil)
+		return
+	}
+	switch response.Request.Type {
+	case "input":
+		s.publish(ctx, bridge.InteractionWaitingForInput, &bridge.PendingRequest{ID: response.Request.ID, Type: bridge.PendingRequestInput, Summary: response.Request.Question})
+	case "approval":
+		s.publish(ctx, bridge.InteractionWaitingForApproval, &bridge.PendingRequest{ID: response.Request.ID, Type: bridge.PendingRequestApproval, Summary: response.Request.Command})
+	default:
+		s.publish(ctx, bridge.InteractionUnknown, nil)
+	}
+}
+
 func (s *claudeSDKSession) publish(ctx context.Context, state bridge.InteractionStateValue, pending *bridge.PendingRequest) {
 	interaction := bridge.Interaction{State: state, Pending: pending, Evidence: bridge.InteractionEvidence{Source: "claude-agent-sdk", Capability: bridge.InteractionCapabilities{InteractionStateSupported: true, ApprovalStateSupported: true, PendingSummarySupported: true, RemoteResponseSupported: true, StructuredApprovalSupported: true}}}
 	select {
@@ -377,6 +414,13 @@ func (s *claudeSDKSession) publish(ctx context.Context, state bridge.Interaction
 func (s *claudeSDKSession) interactionFor(ctx context.Context, id string, event claudeSDKEvent) {
 	switch event.Type {
 	case "session.ready", "turn.completed", "turn.failed", "turn.interrupted":
+		if event.Type != "session.ready" {
+			s.mu.Lock()
+			if s.activeTurnID == event.TurnID {
+				s.activeTurnID = ""
+			}
+			s.mu.Unlock()
+		}
 		s.publish(ctx, bridge.InteractionIdle, nil)
 	case "turn.started", "question.answered", "question.expired", "approval.approved", "approval.rejected", "approval.expired":
 		s.publish(ctx, bridge.InteractionWorking, nil)

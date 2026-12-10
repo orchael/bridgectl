@@ -58,14 +58,20 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: p.Turn.ID, Payload: map[string]string{"text": final, "phase": "final_answer"}})
 			}
 		}
-		turnType := "turn.completed"
-		if p.Turn.Status == "failed" {
+		turnType := ""
+		switch p.Turn.Status {
+		case "completed":
+			turnType = "turn.completed"
+		case "failed":
 			turnType = "turn.failed"
-		}
-		if p.Turn.Status == "interrupted" {
+		case "interrupted":
 			turnType = "turn.interrupted"
 		}
-		c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: turnType, TurnID: p.Turn.ID, Payload: map[string]string{"status": p.Turn.Status}})
+		if turnType != "" {
+			c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: turnType, TurnID: p.Turn.ID, Payload: map[string]string{"status": p.Turn.Status}})
+		} else {
+			c.emitEventLocked(bridge.AgentEvent{Source: "observation", Type: "agent.error", TurnID: p.Turn.ID, Payload: map[string]string{"code": "unknown_turn_status"}})
+		}
 		c.retireTurnRPCsLocked(c.turnGeneration)
 		c.turnGeneration++
 		c.lastCompletedTurnID = p.Turn.ID

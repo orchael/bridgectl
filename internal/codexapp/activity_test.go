@@ -52,6 +52,23 @@ func TestStructuredTurnOutcomeIsBoundedAndStatusAware(t *testing.T) {
 		t.Fatalf("unbounded result: %+v", got)
 	}
 }
+
+func TestUnknownCodexTurnStatusDoesNotCompletePrompt(t *testing.T) {
+	client := &ResponseClient{state: observerState{threadID: "owner"}, activePromptID: "prompt"}
+	var events []bridge.AgentEvent
+	client.SetEventSink(func(event bridge.AgentEvent) error { events = append(events, event); return nil })
+	client.observeActivityLocked(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "turn", "status": "future_status"}}))
+	foundUnknown := false
+	for _, event := range events {
+		if event.Type == "turn.completed" {
+			t.Fatal("unknown terminal status reported success")
+		}
+		foundUnknown = foundUnknown || event.Type == "agent.error" && event.Payload["code"] == "unknown_turn_status"
+	}
+	if !foundUnknown {
+		t.Fatalf("missing unknown-status observation: %+v", events)
+	}
+}
 func TestMAR95InstructionOwnerRPC(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(map[bool]string{false: "start", true: "busy"}[active], func(t *testing.T) {
