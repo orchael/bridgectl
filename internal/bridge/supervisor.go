@@ -2125,6 +2125,11 @@ func (ms *managedSession) snapshotInfo() SessionInfo {
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	info := ms.info
+	if !ms.recovered && (info.State == SessionStateRunning || info.State == SessionStateAttached) {
+		if p, ok := ms.provider.(interface{ ActiveTurnID(string) string }); ok {
+			info.ActiveTurnID = p.ActiveTurnID(info.SessionID)
+		}
+	}
 	info.OldestSeq = ms.buf.OldestSeq()
 	info.LastSeq = ms.buf.LastSeq()
 	return info

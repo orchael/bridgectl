@@ -1,0 +1,17 @@
+{
+  "capabilities": {
+    "protocolVersion": "1.0",
+    "controlLevel": "partial",
+    "structuredMessagesSupported": false,
+    "structuredPromptSupported": true,
+    "promptAcknowledgementSupported": true,
+    "structuredQuestionsSupported": true,
+    "structuredApprovalSupported": true,
+    "pendingSummarySupported": true,
+    "remoteResponseSupported": true,
+    "turnInterruptionSupported": true,
+    "eventReplaySupported": false,
+    "sessionResumeSupported": false,
+    "structuredResultsSupported": true
+  }
+}

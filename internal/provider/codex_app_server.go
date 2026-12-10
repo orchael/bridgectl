@@ -300,3 +300,35 @@ func (p *CodexAppServerProvider) SendInstruction(ctx context.Context, id, text s
 	}
 	return sess.observer.Instruct(ctx, text)
 }
+
+// InterruptTurn cancels the current app-server turn without stopping the
+// session or simulating a terminal keypress.
+func (p *CodexAppServerProvider) InterruptTurn(ctx context.Context, id, turnID string) error {
+	p.mu.Lock()
+	sess := p.sessions[id]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.ErrSessionNotFound
+	}
+	return sess.observer.Interrupt(ctx, turnID)
+}
+
+func (p *CodexAppServerProvider) AgentControlCapabilities(id string) bridge.AgentControlCapabilities {
+	p.mu.Lock()
+	sess := p.sessions[id]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.AgentControlCapabilities{}
+	}
+	return sess.observer.AgentControlCapabilities()
+}
+
+func (p *CodexAppServerProvider) ActiveTurnID(id string) string {
+	p.mu.Lock()
+	sess := p.sessions[id]
+	p.mu.Unlock()
+	if sess == nil {
+		return ""
+	}
+	return sess.observer.ActiveTurnID()
+}

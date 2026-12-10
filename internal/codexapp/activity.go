@@ -42,9 +42,13 @@ func (c *ResponseClient) observeActivityLocked(env envelope) {
 	switch env.Method {
 	case "turn/started":
 		c.turnID = p.Turn.ID
+		c.promptInFlight = false
 		label = "Agent started work"
 	case "turn/completed":
+		c.lastCompletedTurnID = p.Turn.ID
 		c.turnID = ""
+		c.promptInFlight = false
+		c.interruptInFlight = false
 		switch p.Turn.Status {
 		case "completed":
 			label = "Agent completed the turn"
@@ -131,29 +135,73 @@ func (c *ResponseClient) Instruct(ctx context.Context, text string) error {
 		c.mu.Unlock()
 		return bridge.ErrRemoteResponseUnsupported
 	}
-	method := "turn/start"
 	params := map[string]any{"threadId": c.state.threadID, "input": []any{map[string]any{"type": "text", "text": text, "text_elements": []any{}}}}
-	if c.state.status.Type == threadStatusActive && len(c.state.status.ActiveFlags) == 0 && c.turnID != "" {
-		method = "turn/steer"
-		params["expectedTurnId"] = c.turnID
-	} else if c.state.status.Type != threadStatusIdle {
+	// A new prompt is a new turn. Steering an active turn is a separate
+	// operation with different semantics and must never happen implicitly.
+	if c.state.status.Type != threadStatusIdle || c.turnID != "" || c.promptInFlight {
 		c.mu.Unlock()
 		return bridge.ErrPendingRequestMismatch
 	}
 	id := mustJSON("bridgectl-" + uuid.NewString())
 	ch := make(chan error, 1)
 	if c.instructionResults == nil {
-		c.instructionResults = make(map[string]chan error)
+		c.instructionResults = make(map[string]rpcResult)
 	}
-	c.instructionResults[string(id)] = ch
+	c.instructionResults[string(id)] = rpcResult{method: "turn/start", ch: ch}
+	c.promptInFlight = true
 	conn := c.conn
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.instructionResults, string(id)); c.mu.Unlock() }()
-	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: method, Params: mustJSON(params)})); err != nil {
+	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: "turn/start", Params: mustJSON(params)})); err != nil {
 		return err
 	}
 	select {
 	case err := <-ch:
+		if err != nil {
+			c.mu.Lock()
+			c.promptInFlight = false
+			c.mu.Unlock()
+		}
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Interrupt requests cancellation of exactly the active provider turn. A
+// successful RPC only means Codex accepted the request; turn/completed with
+// status interrupted is the authoritative outcome.
+func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) error {
+	c.mu.Lock()
+	if c.closed || c.conn == nil || c.state.threadID == "" {
+		c.mu.Unlock()
+		return bridge.ErrRemoteResponseUnsupported
+	}
+	if c.state.status.Type != threadStatusActive || c.turnID == "" || c.turnID != expectedTurnID || c.interruptInFlight {
+		c.mu.Unlock()
+		return bridge.ErrPendingRequestMismatch
+	}
+	id := mustJSON("bridgectl-" + uuid.NewString())
+	ch := make(chan error, 1)
+	if c.instructionResults == nil {
+		c.instructionResults = make(map[string]rpcResult)
+	}
+	c.instructionResults[string(id)] = rpcResult{method: "turn/interrupt", ch: ch}
+	c.interruptInFlight = true
+	conn := c.conn
+	params := mustJSON(map[string]string{"threadId": c.state.threadID, "turnId": c.turnID})
+	c.mu.Unlock()
+	defer func() { c.mu.Lock(); delete(c.instructionResults, string(id)); c.mu.Unlock() }()
+	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: "turn/interrupt", Params: params})); err != nil {
+		return err
+	}
+	select {
+	case err := <-ch:
+		if err != nil {
+			c.mu.Lock()
+			c.interruptInFlight = false
+			c.mu.Unlock()
+		}
 		return err
 	case <-ctx.Done():
 		return ctx.Err()

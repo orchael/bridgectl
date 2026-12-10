@@ -3,11 +3,13 @@ package codexapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/orchael/bridgectl/internal/bridge"
 )
 
 func TestMAR95ActivityPrivacyAndThreadBinding(t *testing.T) {
@@ -52,7 +54,7 @@ func TestStructuredTurnOutcomeIsBoundedAndStatusAware(t *testing.T) {
 }
 func TestMAR95InstructionOwnerRPC(t *testing.T) {
 	for _, active := range []bool{false, true} {
-		t.Run(map[bool]string{false: "start", true: "steer"}[active], func(t *testing.T) {
+		t.Run(map[bool]string{false: "start", true: "busy"}[active], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			server := newFakeAppServer(t)
@@ -79,18 +81,20 @@ func TestMAR95InstructionOwnerRPC(t *testing.T) {
 			}
 			result := make(chan error, 1)
 			go func() { result <- client.Instruct(ctx, "Run tests") }()
-			request := serverReadEnvelope(t, upstream)
-			want := "turn/start"
 			if active {
-				want = "turn/steer"
+				if err := <-result; !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+					t.Fatalf("active turn accepted a new prompt: %v", err)
+				}
+				return
 			}
-			if request.Method != want || !strings.Contains(string(request.Params), `"threadId":"owner"`) || strings.Contains(string(request.Params), "approvalPolicy") {
+			request := serverReadEnvelope(t, upstream)
+			if err := client.Instruct(ctx, "duplicate"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+				t.Fatalf("second prompt while first RPC pending = %v", err)
+			}
+			if request.Method != "turn/start" || !strings.Contains(string(request.Params), `"threadId":"owner"`) || strings.Contains(string(request.Params), "approvalPolicy") {
 				t.Fatal(request)
 			}
-			if active && !strings.Contains(string(request.Params), `"expectedTurnId":"turn"`) {
-				t.Fatal(request)
-			}
-			serverSend(t, upstream, envelope{ID: request.ID, Result: mustJSON(map[string]any{})})
+			serverSend(t, upstream, envelope{ID: request.ID, Result: mustJSON(map[string]any{"turn": map[string]string{"id": "turn"}})})
 			if err := <-result; err != nil {
 				t.Fatal(err)
 			}
@@ -98,5 +102,69 @@ func TestMAR95InstructionOwnerRPC(t *testing.T) {
 			// next frame the TUI receives. Its own response IDs remain untouched.
 			forward(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "turn"}}))
 		})
+	}
+}
+
+func TestInterruptUsesExactActiveTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server := newFakeAppServer(t)
+	endpoint, client, err := Proxy(ctx, server.wsURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps := client.AgentControlCapabilities(); caps.StructuredPromptSupported || caps.TurnInterruptionSupported {
+		t.Fatalf("unowned connection advertised control: %+v", caps)
+	}
+	tui, _, err := websocket.Dial(ctx, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tui.CloseNow() }()
+	upstream := server.acceptConn(t)
+	defer func() { _ = upstream.CloseNow() }()
+	serverSend(t, tui, envelope{ID: json.RawMessage(`7`), Method: "thread/start", Params: mustJSON(map[string]any{})})
+	serverReadEnvelope(t, upstream)
+	forward := func(env envelope) { serverSend(t, upstream, env); serverReadEnvelope(t, tui) }
+	forward(envelope{ID: json.RawMessage(`7`), Result: mustJSON(map[string]any{"thread": map[string]any{"id": "owner", "status": map[string]string{"type": "idle"}}})})
+	<-client.Updates
+	if caps := client.AgentControlCapabilities(); !caps.StructuredPromptSupported || !caps.TurnInterruptionSupported || caps.EventReplaySupported || caps.SessionResumeSupported {
+		t.Fatalf("incorrect relay capabilities: %+v", caps)
+	}
+	if err := client.Interrupt(ctx, "turn-1"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+		t.Fatalf("idle interrupt = %v", err)
+	}
+	forward(notif("turn/started", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "turn-1"}}))
+	forward(notif(methodThreadStatusChanged, map[string]any{"threadId": "owner", "status": map[string]any{"type": "active", "activeFlags": []string{}}}))
+	<-client.Updates
+	result := make(chan error, 1)
+	if err := client.Interrupt(ctx, "stale-turn"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+		t.Fatalf("stale turn interrupt = %v", err)
+	}
+	go func() { result <- client.Interrupt(ctx, "turn-1") }()
+	request := serverReadEnvelope(t, upstream)
+	if err := client.Interrupt(ctx, "turn-1"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+		t.Fatalf("duplicate in-flight interrupt = %v", err)
+	}
+	if request.Method != "turn/interrupt" || !strings.Contains(string(request.Params), `"threadId":"owner"`) || !strings.Contains(string(request.Params), `"turnId":"turn-1"`) {
+		t.Fatal(request)
+	}
+	serverSend(t, upstream, envelope{ID: request.ID, Result: mustJSON(map[string]any{})})
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Interrupt(ctx, "turn-1"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+		t.Fatalf("duplicate acknowledged interrupt = %v", err)
+	}
+	forward(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]string{"id": "turn-1", "status": "interrupted"}}))
+	forward(notif(methodThreadStatusChanged, map[string]any{"threadId": "owner", "status": map[string]string{"type": "idle"}}))
+	<-client.Updates
+	got := client.Observe(0, 20, 10000)
+	found := false
+	for _, event := range got.Events {
+		found = found || event.Kind == "outcome" && event.Summary == "interrupted"
+	}
+	if !found {
+		t.Fatalf("missing authoritative interrupted turn: %+v", got)
 	}
 }

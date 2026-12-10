@@ -10,6 +10,10 @@ service BridgeService {
   rpc StartSession(StartSessionRequest) returns (StartSessionResponse);
   rpc StopSession(StopSessionRequest) returns (StopSessionResponse);
   rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  // Structured control is separate from PTY input. Capabilities are scoped to
+  // the running provider instance and fail closed after disconnection.
+  rpc GetAgentCapabilities(GetAgentCapabilitiesRequest) returns (GetAgentCapabilitiesResponse);
+  rpc InterruptTurn(InterruptTurnRequest) returns (InterruptTurnResponse);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   // DiagnoseSession returns the bounded, versioned diagnostic snapshot of a
   // session (see docs/agent-diagnostics.md). The daemon builds it from its own
@@ -160,6 +164,9 @@ message GetSessionResponse {
   string repo_path = 18;
   // Structured provider state, independent of process lifecycle and attachment.
   SessionInteraction interaction = 19;
+  // Provider turn ID for a live structured session. Empty between turns or
+  // when recovery/observation cannot identify a current provider turn.
+  string active_turn_id = 20;
 }
 
 message SessionInteraction {
@@ -378,4 +385,41 @@ message TelemetryAck {
   string id = 1;
   // stored is true for a new segment and false for an idempotent replay.
   bool stored = 2;
+}
+
+// Agent control messages are appended to preserve generated message indexes
+// for the established terminal and telemetry contracts.
+message GetAgentCapabilitiesRequest {
+  string session_id = 1;
+}
+
+message AgentControlCapabilities {
+  string protocol_version = 1;
+  string control_level = 2;
+  bool structured_messages_supported = 3;
+  bool structured_prompt_supported = 4;
+  bool prompt_acknowledgement_supported = 5;
+  bool structured_questions_supported = 6;
+  bool structured_approval_supported = 7;
+  bool pending_summary_supported = 8;
+  bool remote_response_supported = 9;
+  bool turn_interruption_supported = 10;
+  bool event_replay_supported = 11;
+  bool session_resume_supported = 12;
+  bool structured_results_supported = 13;
+}
+
+message GetAgentCapabilitiesResponse {
+  AgentControlCapabilities capabilities = 1;
+}
+
+message InterruptTurnRequest {
+  string session_id = 1;
+  string turn_id = 2;
+}
+
+message InterruptTurnResponse {
+  // True means the provider accepted an interrupt request. The subsequent
+  // turn result is authoritative for whether it actually interrupted.
+  bool provider_accepted = 1;
 }

@@ -583,7 +583,10 @@ type GetSessionResponse struct {
 	// repo_path is the working directory the agent session is running in.
 	RepoPath string `protobuf:"bytes,18,opt,name=repo_path,json=repoPath,proto3" json:"repo_path,omitempty"`
 	// Structured provider state, independent of process lifecycle and attachment.
-	Interaction   *SessionInteraction `protobuf:"bytes,19,opt,name=interaction,proto3" json:"interaction,omitempty"`
+	Interaction *SessionInteraction `protobuf:"bytes,19,opt,name=interaction,proto3" json:"interaction,omitempty"`
+	// Provider turn ID for a live structured session. Empty between turns or
+	// when recovery/observation cannot identify a current provider turn.
+	ActiveTurnId  string `protobuf:"bytes,20,opt,name=active_turn_id,json=activeTurnId,proto3" json:"active_turn_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -749,6 +752,13 @@ func (x *GetSessionResponse) GetInteraction() *SessionInteraction {
 		return x.Interaction
 	}
 	return nil
+}
+
+func (x *GetSessionResponse) GetActiveTurnId() string {
+	if x != nil {
+		return x.ActiveTurnId
+	}
+	return ""
 }
 
 type SessionInteraction struct {
@@ -2536,6 +2546,334 @@ func (x *TelemetryAck) GetStored() bool {
 	return false
 }
 
+// Agent control messages are appended to preserve generated message indexes
+// for the established terminal and telemetry contracts.
+type GetAgentCapabilitiesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentCapabilitiesRequest) Reset() {
+	*x = GetAgentCapabilitiesRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentCapabilitiesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentCapabilitiesRequest) ProtoMessage() {}
+
+func (x *GetAgentCapabilitiesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentCapabilitiesRequest.ProtoReflect.Descriptor instead.
+func (*GetAgentCapabilitiesRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *GetAgentCapabilitiesRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type AgentControlCapabilities struct {
+	state                          protoimpl.MessageState `protogen:"open.v1"`
+	ProtocolVersion                string                 `protobuf:"bytes,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	ControlLevel                   string                 `protobuf:"bytes,2,opt,name=control_level,json=controlLevel,proto3" json:"control_level,omitempty"`
+	StructuredMessagesSupported    bool                   `protobuf:"varint,3,opt,name=structured_messages_supported,json=structuredMessagesSupported,proto3" json:"structured_messages_supported,omitempty"`
+	StructuredPromptSupported      bool                   `protobuf:"varint,4,opt,name=structured_prompt_supported,json=structuredPromptSupported,proto3" json:"structured_prompt_supported,omitempty"`
+	PromptAcknowledgementSupported bool                   `protobuf:"varint,5,opt,name=prompt_acknowledgement_supported,json=promptAcknowledgementSupported,proto3" json:"prompt_acknowledgement_supported,omitempty"`
+	StructuredQuestionsSupported   bool                   `protobuf:"varint,6,opt,name=structured_questions_supported,json=structuredQuestionsSupported,proto3" json:"structured_questions_supported,omitempty"`
+	StructuredApprovalSupported    bool                   `protobuf:"varint,7,opt,name=structured_approval_supported,json=structuredApprovalSupported,proto3" json:"structured_approval_supported,omitempty"`
+	PendingSummarySupported        bool                   `protobuf:"varint,8,opt,name=pending_summary_supported,json=pendingSummarySupported,proto3" json:"pending_summary_supported,omitempty"`
+	RemoteResponseSupported        bool                   `protobuf:"varint,9,opt,name=remote_response_supported,json=remoteResponseSupported,proto3" json:"remote_response_supported,omitempty"`
+	TurnInterruptionSupported      bool                   `protobuf:"varint,10,opt,name=turn_interruption_supported,json=turnInterruptionSupported,proto3" json:"turn_interruption_supported,omitempty"`
+	EventReplaySupported           bool                   `protobuf:"varint,11,opt,name=event_replay_supported,json=eventReplaySupported,proto3" json:"event_replay_supported,omitempty"`
+	SessionResumeSupported         bool                   `protobuf:"varint,12,opt,name=session_resume_supported,json=sessionResumeSupported,proto3" json:"session_resume_supported,omitempty"`
+	StructuredResultsSupported     bool                   `protobuf:"varint,13,opt,name=structured_results_supported,json=structuredResultsSupported,proto3" json:"structured_results_supported,omitempty"`
+	unknownFields                  protoimpl.UnknownFields
+	sizeCache                      protoimpl.SizeCache
+}
+
+func (x *AgentControlCapabilities) Reset() {
+	*x = AgentControlCapabilities{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentControlCapabilities) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentControlCapabilities) ProtoMessage() {}
+
+func (x *AgentControlCapabilities) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentControlCapabilities.ProtoReflect.Descriptor instead.
+func (*AgentControlCapabilities) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *AgentControlCapabilities) GetProtocolVersion() string {
+	if x != nil {
+		return x.ProtocolVersion
+	}
+	return ""
+}
+
+func (x *AgentControlCapabilities) GetControlLevel() string {
+	if x != nil {
+		return x.ControlLevel
+	}
+	return ""
+}
+
+func (x *AgentControlCapabilities) GetStructuredMessagesSupported() bool {
+	if x != nil {
+		return x.StructuredMessagesSupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetStructuredPromptSupported() bool {
+	if x != nil {
+		return x.StructuredPromptSupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetPromptAcknowledgementSupported() bool {
+	if x != nil {
+		return x.PromptAcknowledgementSupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetStructuredQuestionsSupported() bool {
+	if x != nil {
+		return x.StructuredQuestionsSupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetStructuredApprovalSupported() bool {
+	if x != nil {
+		return x.StructuredApprovalSupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetPendingSummarySupported() bool {
+	if x != nil {
+		return x.PendingSummarySupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetRemoteResponseSupported() bool {
+	if x != nil {
+		return x.RemoteResponseSupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetTurnInterruptionSupported() bool {
+	if x != nil {
+		return x.TurnInterruptionSupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetEventReplaySupported() bool {
+	if x != nil {
+		return x.EventReplaySupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetSessionResumeSupported() bool {
+	if x != nil {
+		return x.SessionResumeSupported
+	}
+	return false
+}
+
+func (x *AgentControlCapabilities) GetStructuredResultsSupported() bool {
+	if x != nil {
+		return x.StructuredResultsSupported
+	}
+	return false
+}
+
+type GetAgentCapabilitiesResponse struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Capabilities  *AgentControlCapabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentCapabilitiesResponse) Reset() {
+	*x = GetAgentCapabilitiesResponse{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentCapabilitiesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentCapabilitiesResponse) ProtoMessage() {}
+
+func (x *GetAgentCapabilitiesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentCapabilitiesResponse.ProtoReflect.Descriptor instead.
+func (*GetAgentCapabilitiesResponse) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *GetAgentCapabilitiesResponse) GetCapabilities() *AgentControlCapabilities {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+type InterruptTurnRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	TurnId        string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InterruptTurnRequest) Reset() {
+	*x = InterruptTurnRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InterruptTurnRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InterruptTurnRequest) ProtoMessage() {}
+
+func (x *InterruptTurnRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InterruptTurnRequest.ProtoReflect.Descriptor instead.
+func (*InterruptTurnRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *InterruptTurnRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *InterruptTurnRequest) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+type InterruptTurnResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// True means the provider accepted an interrupt request. The subsequent
+	// turn result is authoritative for whether it actually interrupted.
+	ProviderAccepted bool `protobuf:"varint,1,opt,name=provider_accepted,json=providerAccepted,proto3" json:"provider_accepted,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *InterruptTurnResponse) Reset() {
+	*x = InterruptTurnResponse{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InterruptTurnResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InterruptTurnResponse) ProtoMessage() {}
+
+func (x *InterruptTurnResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InterruptTurnResponse.ProtoReflect.Descriptor instead.
+func (*InterruptTurnResponse) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *InterruptTurnResponse) GetProviderAccepted() bool {
+	if x != nil {
+		return x.ProviderAccepted
+	}
+	return false
+}
+
 var File_bridge_v1_bridge_proto protoreflect.FileDescriptor
 
 const file_bridge_v1_bridge_proto_rawDesc = "" +
@@ -2576,7 +2914,7 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\x06status\x18\x01 \x01(\x0e2\x18.bridge.v1.SessionStatusR\x06status\"2\n" +
 	"\x11GetSessionRequest\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\"\xd6\x05\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"\xfc\x05\n" +
 	"\x12GetSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
@@ -2602,7 +2940,8 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\x17active_writer_client_id\x18\x10 \x01(\tR\x14activeWriterClientId\x12%\n" +
 	"\x0eobserver_count\x18\x11 \x01(\x05R\robserverCount\x12\x1b\n" +
 	"\trepo_path\x18\x12 \x01(\tR\brepoPath\x12?\n" +
-	"\vinteraction\x18\x13 \x01(\v2\x1d.bridge.v1.SessionInteractionR\vinteraction\"\xf0\x02\n" +
+	"\vinteraction\x18\x13 \x01(\v2\x1d.bridge.v1.SessionInteractionR\vinteraction\x12$\n" +
+	"\x0eactive_turn_id\x18\x14 \x01(\tR\factiveTurnId\"\xf0\x02\n" +
 	"\x12SessionInteraction\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x129\n" +
@@ -2734,7 +3073,33 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\x05jsonl\x18\x02 \x01(\fR\x05jsonl\"6\n" +
 	"\fTelemetryAck\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
-	"\x06stored\x18\x02 \x01(\bR\x06stored*\xd9\x01\n" +
+	"\x06stored\x18\x02 \x01(\bR\x06stored\"<\n" +
+	"\x1bGetAgentCapabilitiesRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"\xac\x06\n" +
+	"\x18AgentControlCapabilities\x12)\n" +
+	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x12#\n" +
+	"\rcontrol_level\x18\x02 \x01(\tR\fcontrolLevel\x12B\n" +
+	"\x1dstructured_messages_supported\x18\x03 \x01(\bR\x1bstructuredMessagesSupported\x12>\n" +
+	"\x1bstructured_prompt_supported\x18\x04 \x01(\bR\x19structuredPromptSupported\x12H\n" +
+	" prompt_acknowledgement_supported\x18\x05 \x01(\bR\x1epromptAcknowledgementSupported\x12D\n" +
+	"\x1estructured_questions_supported\x18\x06 \x01(\bR\x1cstructuredQuestionsSupported\x12B\n" +
+	"\x1dstructured_approval_supported\x18\a \x01(\bR\x1bstructuredApprovalSupported\x12:\n" +
+	"\x19pending_summary_supported\x18\b \x01(\bR\x17pendingSummarySupported\x12:\n" +
+	"\x19remote_response_supported\x18\t \x01(\bR\x17remoteResponseSupported\x12>\n" +
+	"\x1bturn_interruption_supported\x18\n" +
+	" \x01(\bR\x19turnInterruptionSupported\x124\n" +
+	"\x16event_replay_supported\x18\v \x01(\bR\x14eventReplaySupported\x128\n" +
+	"\x18session_resume_supported\x18\f \x01(\bR\x16sessionResumeSupported\x12@\n" +
+	"\x1cstructured_results_supported\x18\r \x01(\bR\x1astructuredResultsSupported\"g\n" +
+	"\x1cGetAgentCapabilitiesResponse\x12G\n" +
+	"\fcapabilities\x18\x01 \x01(\v2#.bridge.v1.AgentControlCapabilitiesR\fcapabilities\"N\n" +
+	"\x14InterruptTurnRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
+	"\aturn_id\x18\x02 \x01(\tR\x06turnId\"D\n" +
+	"\x15InterruptTurnResponse\x12+\n" +
+	"\x11provider_accepted\x18\x01 \x01(\bR\x10providerAccepted*\xd9\x01\n" +
 	"\rSessionStatus\x12\x1e\n" +
 	"\x1aSESSION_STATUS_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17SESSION_STATUS_STARTING\x10\x01\x12\x1a\n" +
@@ -2757,12 +3122,15 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\x17ATTACH_EVENT_TYPE_ERROR\x10\x05\x12\x1e\n" +
 	"\x1aATTACH_EVENT_TYPE_THINKING\x10\x06\x12$\n" +
 	" ATTACH_EVENT_TYPE_WRITER_CLAIMED\x10\a\x12%\n" +
-	"!ATTACH_EVENT_TYPE_WRITER_RELEASED\x10\b2\xf3\b\n" +
+	"!ATTACH_EVENT_TYPE_WRITER_RELEASED\x10\b2\xb0\n" +
+	"\n" +
 	"\rBridgeService\x12O\n" +
 	"\fStartSession\x12\x1e.bridge.v1.StartSessionRequest\x1a\x1f.bridge.v1.StartSessionResponse\x12L\n" +
 	"\vStopSession\x12\x1d.bridge.v1.StopSessionRequest\x1a\x1e.bridge.v1.StopSessionResponse\x12I\n" +
 	"\n" +
-	"GetSession\x12\x1c.bridge.v1.GetSessionRequest\x1a\x1d.bridge.v1.GetSessionResponse\x12O\n" +
+	"GetSession\x12\x1c.bridge.v1.GetSessionRequest\x1a\x1d.bridge.v1.GetSessionResponse\x12g\n" +
+	"\x14GetAgentCapabilities\x12&.bridge.v1.GetAgentCapabilitiesRequest\x1a'.bridge.v1.GetAgentCapabilitiesResponse\x12R\n" +
+	"\rInterruptTurn\x12\x1f.bridge.v1.InterruptTurnRequest\x1a .bridge.v1.InterruptTurnResponse\x12O\n" +
 	"\fListSessions\x12\x1e.bridge.v1.ListSessionsRequest\x1a\x1f.bridge.v1.ListSessionsResponse\x12X\n" +
 	"\x0fDiagnoseSession\x12!.bridge.v1.DiagnoseSessionRequest\x1a\".bridge.v1.DiagnoseSessionResponse\x12Q\n" +
 	"\rAttachSession\x12\x1f.bridge.v1.AttachSessionRequest\x1a\x1d.bridge.v1.AttachSessionEvent0\x01\x12I\n" +
@@ -2791,104 +3159,114 @@ func file_bridge_v1_bridge_proto_rawDescGZIP() []byte {
 }
 
 var file_bridge_v1_bridge_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_bridge_v1_bridge_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_bridge_v1_bridge_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
 var file_bridge_v1_bridge_proto_goTypes = []any{
-	(SessionStatus)(0),                // 0: bridge.v1.SessionStatus
-	(AttachRole)(0),                   // 1: bridge.v1.AttachRole
-	(AttachEventType)(0),              // 2: bridge.v1.AttachEventType
-	(*StartSessionRequest)(nil),       // 3: bridge.v1.StartSessionRequest
-	(*StartSessionResponse)(nil),      // 4: bridge.v1.StartSessionResponse
-	(*StopSessionRequest)(nil),        // 5: bridge.v1.StopSessionRequest
-	(*StopSessionResponse)(nil),       // 6: bridge.v1.StopSessionResponse
-	(*GetSessionRequest)(nil),         // 7: bridge.v1.GetSessionRequest
-	(*GetSessionResponse)(nil),        // 8: bridge.v1.GetSessionResponse
-	(*SessionInteraction)(nil),        // 9: bridge.v1.SessionInteraction
-	(*PendingInteractionRequest)(nil), // 10: bridge.v1.PendingInteractionRequest
-	(*DiagnoseSessionRequest)(nil),    // 11: bridge.v1.DiagnoseSessionRequest
-	(*DiagnoseSessionResponse)(nil),   // 12: bridge.v1.DiagnoseSessionResponse
-	(*InteractionCapability)(nil),     // 13: bridge.v1.InteractionCapability
-	(*ListSessionsRequest)(nil),       // 14: bridge.v1.ListSessionsRequest
-	(*ListSessionsResponse)(nil),      // 15: bridge.v1.ListSessionsResponse
-	(*AttachSessionRequest)(nil),      // 16: bridge.v1.AttachSessionRequest
-	(*AttachSessionEvent)(nil),        // 17: bridge.v1.AttachSessionEvent
-	(*WriteInputRequest)(nil),         // 18: bridge.v1.WriteInputRequest
-	(*WriteInputResponse)(nil),        // 19: bridge.v1.WriteInputResponse
-	(*ResizeSessionRequest)(nil),      // 20: bridge.v1.ResizeSessionRequest
-	(*ResizeSessionResponse)(nil),     // 21: bridge.v1.ResizeSessionResponse
-	(*ClaimWriterRequest)(nil),        // 22: bridge.v1.ClaimWriterRequest
-	(*ClaimWriterResponse)(nil),       // 23: bridge.v1.ClaimWriterResponse
-	(*ReleaseWriterRequest)(nil),      // 24: bridge.v1.ReleaseWriterRequest
-	(*ReleaseWriterResponse)(nil),     // 25: bridge.v1.ReleaseWriterResponse
-	(*HealthRequest)(nil),             // 26: bridge.v1.HealthRequest
-	(*HealthResponse)(nil),            // 27: bridge.v1.HealthResponse
-	(*ProviderHealth)(nil),            // 28: bridge.v1.ProviderHealth
-	(*ListProvidersRequest)(nil),      // 29: bridge.v1.ListProvidersRequest
-	(*ListProvidersResponse)(nil),     // 30: bridge.v1.ListProvidersResponse
-	(*ProviderInfo)(nil),              // 31: bridge.v1.ProviderInfo
-	(*RegisterJWTKeyRequest)(nil),     // 32: bridge.v1.RegisterJWTKeyRequest
-	(*RegisterJWTKeyResponse)(nil),    // 33: bridge.v1.RegisterJWTKeyResponse
-	(*EnrollClientRequest)(nil),       // 34: bridge.v1.EnrollClientRequest
-	(*EnrollClientResponse)(nil),      // 35: bridge.v1.EnrollClientResponse
-	(*TelemetrySegment)(nil),          // 36: bridge.v1.TelemetrySegment
-	(*TelemetryAck)(nil),              // 37: bridge.v1.TelemetryAck
-	nil,                               // 38: bridge.v1.StartSessionRequest.AgentOptsEntry
-	(*timestamppb.Timestamp)(nil),     // 39: google.protobuf.Timestamp
+	(SessionStatus)(0),                   // 0: bridge.v1.SessionStatus
+	(AttachRole)(0),                      // 1: bridge.v1.AttachRole
+	(AttachEventType)(0),                 // 2: bridge.v1.AttachEventType
+	(*StartSessionRequest)(nil),          // 3: bridge.v1.StartSessionRequest
+	(*StartSessionResponse)(nil),         // 4: bridge.v1.StartSessionResponse
+	(*StopSessionRequest)(nil),           // 5: bridge.v1.StopSessionRequest
+	(*StopSessionResponse)(nil),          // 6: bridge.v1.StopSessionResponse
+	(*GetSessionRequest)(nil),            // 7: bridge.v1.GetSessionRequest
+	(*GetSessionResponse)(nil),           // 8: bridge.v1.GetSessionResponse
+	(*SessionInteraction)(nil),           // 9: bridge.v1.SessionInteraction
+	(*PendingInteractionRequest)(nil),    // 10: bridge.v1.PendingInteractionRequest
+	(*DiagnoseSessionRequest)(nil),       // 11: bridge.v1.DiagnoseSessionRequest
+	(*DiagnoseSessionResponse)(nil),      // 12: bridge.v1.DiagnoseSessionResponse
+	(*InteractionCapability)(nil),        // 13: bridge.v1.InteractionCapability
+	(*ListSessionsRequest)(nil),          // 14: bridge.v1.ListSessionsRequest
+	(*ListSessionsResponse)(nil),         // 15: bridge.v1.ListSessionsResponse
+	(*AttachSessionRequest)(nil),         // 16: bridge.v1.AttachSessionRequest
+	(*AttachSessionEvent)(nil),           // 17: bridge.v1.AttachSessionEvent
+	(*WriteInputRequest)(nil),            // 18: bridge.v1.WriteInputRequest
+	(*WriteInputResponse)(nil),           // 19: bridge.v1.WriteInputResponse
+	(*ResizeSessionRequest)(nil),         // 20: bridge.v1.ResizeSessionRequest
+	(*ResizeSessionResponse)(nil),        // 21: bridge.v1.ResizeSessionResponse
+	(*ClaimWriterRequest)(nil),           // 22: bridge.v1.ClaimWriterRequest
+	(*ClaimWriterResponse)(nil),          // 23: bridge.v1.ClaimWriterResponse
+	(*ReleaseWriterRequest)(nil),         // 24: bridge.v1.ReleaseWriterRequest
+	(*ReleaseWriterResponse)(nil),        // 25: bridge.v1.ReleaseWriterResponse
+	(*HealthRequest)(nil),                // 26: bridge.v1.HealthRequest
+	(*HealthResponse)(nil),               // 27: bridge.v1.HealthResponse
+	(*ProviderHealth)(nil),               // 28: bridge.v1.ProviderHealth
+	(*ListProvidersRequest)(nil),         // 29: bridge.v1.ListProvidersRequest
+	(*ListProvidersResponse)(nil),        // 30: bridge.v1.ListProvidersResponse
+	(*ProviderInfo)(nil),                 // 31: bridge.v1.ProviderInfo
+	(*RegisterJWTKeyRequest)(nil),        // 32: bridge.v1.RegisterJWTKeyRequest
+	(*RegisterJWTKeyResponse)(nil),       // 33: bridge.v1.RegisterJWTKeyResponse
+	(*EnrollClientRequest)(nil),          // 34: bridge.v1.EnrollClientRequest
+	(*EnrollClientResponse)(nil),         // 35: bridge.v1.EnrollClientResponse
+	(*TelemetrySegment)(nil),             // 36: bridge.v1.TelemetrySegment
+	(*TelemetryAck)(nil),                 // 37: bridge.v1.TelemetryAck
+	(*GetAgentCapabilitiesRequest)(nil),  // 38: bridge.v1.GetAgentCapabilitiesRequest
+	(*AgentControlCapabilities)(nil),     // 39: bridge.v1.AgentControlCapabilities
+	(*GetAgentCapabilitiesResponse)(nil), // 40: bridge.v1.GetAgentCapabilitiesResponse
+	(*InterruptTurnRequest)(nil),         // 41: bridge.v1.InterruptTurnRequest
+	(*InterruptTurnResponse)(nil),        // 42: bridge.v1.InterruptTurnResponse
+	nil,                                  // 43: bridge.v1.StartSessionRequest.AgentOptsEntry
+	(*timestamppb.Timestamp)(nil),        // 44: google.protobuf.Timestamp
 }
 var file_bridge_v1_bridge_proto_depIdxs = []int32{
-	38, // 0: bridge.v1.StartSessionRequest.agent_opts:type_name -> bridge.v1.StartSessionRequest.AgentOptsEntry
+	43, // 0: bridge.v1.StartSessionRequest.agent_opts:type_name -> bridge.v1.StartSessionRequest.AgentOptsEntry
 	0,  // 1: bridge.v1.StartSessionResponse.status:type_name -> bridge.v1.SessionStatus
-	39, // 2: bridge.v1.StartSessionResponse.created_at:type_name -> google.protobuf.Timestamp
+	44, // 2: bridge.v1.StartSessionResponse.created_at:type_name -> google.protobuf.Timestamp
 	0,  // 3: bridge.v1.StopSessionResponse.status:type_name -> bridge.v1.SessionStatus
 	0,  // 4: bridge.v1.GetSessionResponse.status:type_name -> bridge.v1.SessionStatus
-	39, // 5: bridge.v1.GetSessionResponse.created_at:type_name -> google.protobuf.Timestamp
-	39, // 6: bridge.v1.GetSessionResponse.stopped_at:type_name -> google.protobuf.Timestamp
+	44, // 5: bridge.v1.GetSessionResponse.created_at:type_name -> google.protobuf.Timestamp
+	44, // 6: bridge.v1.GetSessionResponse.stopped_at:type_name -> google.protobuf.Timestamp
 	9,  // 7: bridge.v1.GetSessionResponse.interaction:type_name -> bridge.v1.SessionInteraction
-	39, // 8: bridge.v1.SessionInteraction.updated_at:type_name -> google.protobuf.Timestamp
-	39, // 9: bridge.v1.SessionInteraction.last_activity_at:type_name -> google.protobuf.Timestamp
+	44, // 8: bridge.v1.SessionInteraction.updated_at:type_name -> google.protobuf.Timestamp
+	44, // 9: bridge.v1.SessionInteraction.last_activity_at:type_name -> google.protobuf.Timestamp
 	10, // 10: bridge.v1.SessionInteraction.pending_request:type_name -> bridge.v1.PendingInteractionRequest
 	13, // 11: bridge.v1.SessionInteraction.capability:type_name -> bridge.v1.InteractionCapability
 	8,  // 12: bridge.v1.ListSessionsResponse.sessions:type_name -> bridge.v1.GetSessionResponse
 	1,  // 13: bridge.v1.AttachSessionRequest.role:type_name -> bridge.v1.AttachRole
 	2,  // 14: bridge.v1.AttachSessionEvent.type:type_name -> bridge.v1.AttachEventType
-	39, // 15: bridge.v1.AttachSessionEvent.timestamp:type_name -> google.protobuf.Timestamp
+	44, // 15: bridge.v1.AttachSessionEvent.timestamp:type_name -> google.protobuf.Timestamp
 	28, // 16: bridge.v1.HealthResponse.providers:type_name -> bridge.v1.ProviderHealth
 	31, // 17: bridge.v1.ListProvidersResponse.providers:type_name -> bridge.v1.ProviderInfo
-	39, // 18: bridge.v1.EnrollClientResponse.expires:type_name -> google.protobuf.Timestamp
-	3,  // 19: bridge.v1.BridgeService.StartSession:input_type -> bridge.v1.StartSessionRequest
-	5,  // 20: bridge.v1.BridgeService.StopSession:input_type -> bridge.v1.StopSessionRequest
-	7,  // 21: bridge.v1.BridgeService.GetSession:input_type -> bridge.v1.GetSessionRequest
-	14, // 22: bridge.v1.BridgeService.ListSessions:input_type -> bridge.v1.ListSessionsRequest
-	11, // 23: bridge.v1.BridgeService.DiagnoseSession:input_type -> bridge.v1.DiagnoseSessionRequest
-	16, // 24: bridge.v1.BridgeService.AttachSession:input_type -> bridge.v1.AttachSessionRequest
-	18, // 25: bridge.v1.BridgeService.WriteInput:input_type -> bridge.v1.WriteInputRequest
-	20, // 26: bridge.v1.BridgeService.ResizeSession:input_type -> bridge.v1.ResizeSessionRequest
-	22, // 27: bridge.v1.BridgeService.ClaimWriter:input_type -> bridge.v1.ClaimWriterRequest
-	24, // 28: bridge.v1.BridgeService.ReleaseWriter:input_type -> bridge.v1.ReleaseWriterRequest
-	26, // 29: bridge.v1.BridgeService.Health:input_type -> bridge.v1.HealthRequest
-	29, // 30: bridge.v1.BridgeService.ListProviders:input_type -> bridge.v1.ListProvidersRequest
-	32, // 31: bridge.v1.BridgeService.RegisterJWTKey:input_type -> bridge.v1.RegisterJWTKeyRequest
-	34, // 32: bridge.v1.BridgeService.EnrollClient:input_type -> bridge.v1.EnrollClientRequest
-	36, // 33: bridge.v1.TelemetryCollectorService.StreamSegments:input_type -> bridge.v1.TelemetrySegment
-	4,  // 34: bridge.v1.BridgeService.StartSession:output_type -> bridge.v1.StartSessionResponse
-	6,  // 35: bridge.v1.BridgeService.StopSession:output_type -> bridge.v1.StopSessionResponse
-	8,  // 36: bridge.v1.BridgeService.GetSession:output_type -> bridge.v1.GetSessionResponse
-	15, // 37: bridge.v1.BridgeService.ListSessions:output_type -> bridge.v1.ListSessionsResponse
-	12, // 38: bridge.v1.BridgeService.DiagnoseSession:output_type -> bridge.v1.DiagnoseSessionResponse
-	17, // 39: bridge.v1.BridgeService.AttachSession:output_type -> bridge.v1.AttachSessionEvent
-	19, // 40: bridge.v1.BridgeService.WriteInput:output_type -> bridge.v1.WriteInputResponse
-	21, // 41: bridge.v1.BridgeService.ResizeSession:output_type -> bridge.v1.ResizeSessionResponse
-	23, // 42: bridge.v1.BridgeService.ClaimWriter:output_type -> bridge.v1.ClaimWriterResponse
-	25, // 43: bridge.v1.BridgeService.ReleaseWriter:output_type -> bridge.v1.ReleaseWriterResponse
-	27, // 44: bridge.v1.BridgeService.Health:output_type -> bridge.v1.HealthResponse
-	30, // 45: bridge.v1.BridgeService.ListProviders:output_type -> bridge.v1.ListProvidersResponse
-	33, // 46: bridge.v1.BridgeService.RegisterJWTKey:output_type -> bridge.v1.RegisterJWTKeyResponse
-	35, // 47: bridge.v1.BridgeService.EnrollClient:output_type -> bridge.v1.EnrollClientResponse
-	37, // 48: bridge.v1.TelemetryCollectorService.StreamSegments:output_type -> bridge.v1.TelemetryAck
-	34, // [34:49] is the sub-list for method output_type
-	19, // [19:34] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	44, // 18: bridge.v1.EnrollClientResponse.expires:type_name -> google.protobuf.Timestamp
+	39, // 19: bridge.v1.GetAgentCapabilitiesResponse.capabilities:type_name -> bridge.v1.AgentControlCapabilities
+	3,  // 20: bridge.v1.BridgeService.StartSession:input_type -> bridge.v1.StartSessionRequest
+	5,  // 21: bridge.v1.BridgeService.StopSession:input_type -> bridge.v1.StopSessionRequest
+	7,  // 22: bridge.v1.BridgeService.GetSession:input_type -> bridge.v1.GetSessionRequest
+	38, // 23: bridge.v1.BridgeService.GetAgentCapabilities:input_type -> bridge.v1.GetAgentCapabilitiesRequest
+	41, // 24: bridge.v1.BridgeService.InterruptTurn:input_type -> bridge.v1.InterruptTurnRequest
+	14, // 25: bridge.v1.BridgeService.ListSessions:input_type -> bridge.v1.ListSessionsRequest
+	11, // 26: bridge.v1.BridgeService.DiagnoseSession:input_type -> bridge.v1.DiagnoseSessionRequest
+	16, // 27: bridge.v1.BridgeService.AttachSession:input_type -> bridge.v1.AttachSessionRequest
+	18, // 28: bridge.v1.BridgeService.WriteInput:input_type -> bridge.v1.WriteInputRequest
+	20, // 29: bridge.v1.BridgeService.ResizeSession:input_type -> bridge.v1.ResizeSessionRequest
+	22, // 30: bridge.v1.BridgeService.ClaimWriter:input_type -> bridge.v1.ClaimWriterRequest
+	24, // 31: bridge.v1.BridgeService.ReleaseWriter:input_type -> bridge.v1.ReleaseWriterRequest
+	26, // 32: bridge.v1.BridgeService.Health:input_type -> bridge.v1.HealthRequest
+	29, // 33: bridge.v1.BridgeService.ListProviders:input_type -> bridge.v1.ListProvidersRequest
+	32, // 34: bridge.v1.BridgeService.RegisterJWTKey:input_type -> bridge.v1.RegisterJWTKeyRequest
+	34, // 35: bridge.v1.BridgeService.EnrollClient:input_type -> bridge.v1.EnrollClientRequest
+	36, // 36: bridge.v1.TelemetryCollectorService.StreamSegments:input_type -> bridge.v1.TelemetrySegment
+	4,  // 37: bridge.v1.BridgeService.StartSession:output_type -> bridge.v1.StartSessionResponse
+	6,  // 38: bridge.v1.BridgeService.StopSession:output_type -> bridge.v1.StopSessionResponse
+	8,  // 39: bridge.v1.BridgeService.GetSession:output_type -> bridge.v1.GetSessionResponse
+	40, // 40: bridge.v1.BridgeService.GetAgentCapabilities:output_type -> bridge.v1.GetAgentCapabilitiesResponse
+	42, // 41: bridge.v1.BridgeService.InterruptTurn:output_type -> bridge.v1.InterruptTurnResponse
+	15, // 42: bridge.v1.BridgeService.ListSessions:output_type -> bridge.v1.ListSessionsResponse
+	12, // 43: bridge.v1.BridgeService.DiagnoseSession:output_type -> bridge.v1.DiagnoseSessionResponse
+	17, // 44: bridge.v1.BridgeService.AttachSession:output_type -> bridge.v1.AttachSessionEvent
+	19, // 45: bridge.v1.BridgeService.WriteInput:output_type -> bridge.v1.WriteInputResponse
+	21, // 46: bridge.v1.BridgeService.ResizeSession:output_type -> bridge.v1.ResizeSessionResponse
+	23, // 47: bridge.v1.BridgeService.ClaimWriter:output_type -> bridge.v1.ClaimWriterResponse
+	25, // 48: bridge.v1.BridgeService.ReleaseWriter:output_type -> bridge.v1.ReleaseWriterResponse
+	27, // 49: bridge.v1.BridgeService.Health:output_type -> bridge.v1.HealthResponse
+	30, // 50: bridge.v1.BridgeService.ListProviders:output_type -> bridge.v1.ListProvidersResponse
+	33, // 51: bridge.v1.BridgeService.RegisterJWTKey:output_type -> bridge.v1.RegisterJWTKeyResponse
+	35, // 52: bridge.v1.BridgeService.EnrollClient:output_type -> bridge.v1.EnrollClientResponse
+	37, // 53: bridge.v1.TelemetryCollectorService.StreamSegments:output_type -> bridge.v1.TelemetryAck
+	37, // [37:54] is the sub-list for method output_type
+	20, // [20:37] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_bridge_v1_bridge_proto_init() }
@@ -2902,7 +3280,7 @@ func file_bridge_v1_bridge_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bridge_v1_bridge_proto_rawDesc), len(file_bridge_v1_bridge_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   36,
+			NumMessages:   41,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

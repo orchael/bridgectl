@@ -37,15 +37,17 @@ type Command struct {
 	UserID           string          `json:"user_id"`
 	Action           string          `json:"action"`
 	PendingRequestID string          `json:"pending_request_id"`
+	TurnID           string          `json:"turn_id,omitempty"`
 	ExpiresAt        time.Time       `json:"expires_at"`
 	Text             string          `json:"text"`
 	Decision         string          `json:"decision,omitempty"`
 	Execution        *ExecutionInput `json:"execution,omitempty"`
 }
 type CommandResult struct {
-	ID     string `json:"command_id"`
-	Status string `json:"status"`
-	Code   string `json:"code,omitempty"`
+	ID                   string `json:"command_id"`
+	Status               string `json:"status"`
+	Code                 string `json:"code,omitempty"`
+	ProviderAcknowledged bool   `json:"provider_acknowledged"`
 }
 type commandRecord struct {
 	Fingerprint string        `json:"fingerprint"`
@@ -60,7 +62,7 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 	defer c.commandMu.Unlock()
 	result := CommandResult{ID: cmd.ID, Status: "rejected", Code: "invalid_command"}
 	id, err := uuid.Parse(cmd.ID)
-	if err != nil || id.String() != cmd.ID || cmd.UserID == "" || len(cmd.UserID) > 256 || cmd.SessionID == "" || len(cmd.SessionID) > 256 || (cmd.Action != "instruct" && cmd.PendingRequestID == "") || len(cmd.PendingRequestID) > 256 || !validCommandPayload(cmd) {
+	if err != nil || id.String() != cmd.ID || cmd.UserID == "" || len(cmd.UserID) > 256 || cmd.SessionID == "" || len(cmd.SessionID) > 256 || (cmd.Action != "instruct" && cmd.Action != "interrupt" && cmd.PendingRequestID == "") || len(cmd.PendingRequestID) > 256 || !validCommandPayload(cmd) {
 		return result
 	}
 	c.identityMu.Lock()
@@ -135,6 +137,10 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		dispatch = c.cfg.ApprovalFunc
 		value = cmd.Decision
 	}
+	if cmd.Action == "interrupt" {
+		dispatch = c.cfg.InterruptFunc
+		value = cmd.TurnID
+	}
 	if dispatch == nil && cmd.Execution == nil {
 		result.Code = "unsupported"
 		return result
@@ -193,6 +199,11 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 	case err == nil:
 		result.Status = "accepted"
 		result.Code = ""
+		// The current structured Codex instruction path waits for turn/start
+		// to return an actual turn ID. Interrupt waits for its exact-turn RPC
+		// result. Pending answers/approvals only establish delivery; their
+		// subsequent provider resolution remains separately observable.
+		result.ProviderAcknowledged = cmd.Execution == nil && (cmd.Action == "instruct" && c.cfg.InstructionAcknowledgesProvider || cmd.Action == "interrupt" && c.cfg.InterruptAcknowledgesProvider)
 	case cmd.Execution != nil:
 		// An error or loss of authority can occur after delivery; do not infer rejection.
 		result = record.Result
@@ -261,6 +272,12 @@ func writeCommandRecord(path string, record commandRecord, claim bool) error {
 }
 
 func validCommandPayload(cmd Command) bool {
+	if cmd.Action == "interrupt" {
+		return cmd.PendingRequestID == "" && cmd.Text == "" && cmd.Decision == "" && cmd.Execution == nil && cmd.TurnID != "" && len(cmd.TurnID) <= 256
+	}
+	if cmd.TurnID != "" {
+		return false
+	}
 	if cmd.Action == "instruct" {
 		return cmd.PendingRequestID == "" && cmd.Decision == "" && bridge.ValidateResponse(cmd.Text) == nil
 	}

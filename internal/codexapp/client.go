@@ -32,10 +32,15 @@ const dialTimeout = 10 * time.Second
 // Pending responses are JSON-RPC answers to an outstanding request. Instruct is
 // a separate explicit operation; no remote operation writes terminal bytes.
 type ResponseClient struct {
-	lastActivityState  bridge.InteractionStateValue
-	activity           bridge.ActivityBuffer
-	turnID             string
-	instructionResults map[string]chan error
+	lastActivityState   bridge.InteractionStateValue
+	activity            bridge.ActivityBuffer
+	turnID              string
+	lastCompletedTurnID string
+	// promptInFlight fences another turn/start until Codex has reported a
+	// turn boundary. Ambiguous delivery must never be retried blindly.
+	promptInFlight     bool
+	interruptInFlight  bool
+	instructionResults map[string]rpcResult
 	mu                 sync.Mutex
 	conn               *websocket.Conn
 	state              observerState
@@ -51,6 +56,39 @@ type ResponseClient struct {
 	answered map[*websocket.Conn]map[string]struct{}
 	closed   bool
 	Updates  <-chan bridge.Interaction
+}
+
+type rpcResult struct {
+	method string
+	ch     chan error
+}
+
+// AgentControlCapabilities describes the subset this TUI relay can support
+// while its owning structured connection is live. Durable replay and process
+// restart recovery require a direct app-server owner and remain false here.
+func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilities {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.conn == nil || c.state.threadID == "" {
+		return bridge.AgentControlCapabilities{}
+	}
+	return bridge.AgentControlCapabilities{
+		ControlLevel:                   "partial",
+		StructuredPromptSupported:      true,
+		PromptAcknowledgementSupported: true,
+		StructuredQuestionsSupported:   true,
+		StructuredApprovalSupported:    true,
+		PendingSummarySupported:        true,
+		RemoteResponseSupported:        true,
+		TurnInterruptionSupported:      true,
+		StructuredResultsSupported:     true,
+	}
+}
+
+func (c *ResponseClient) ActiveTurnID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.turnID
 }
 
 func (c *ResponseClient) Respond(ctx context.Context, pendingID, text string) error {

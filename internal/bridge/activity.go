@@ -97,6 +97,11 @@ type InstructionProvider interface {
 	SendInstruction(context.Context, string, string) error
 }
 
+// TurnInterrupter cancels the active provider turn through its structured API.
+type TurnInterrupter interface {
+	InterruptTurn(context.Context, string, string) error
+}
+
 func (s *Supervisor) ObserveActivity(sessionID string, after uint64, events, bytes int) (ActivityWindow, error) {
 	s.mu.RLock()
 	ms, ok := s.sessions[sessionID]
@@ -141,4 +146,37 @@ func (s *Supervisor) SendInstruction(ctx context.Context, sessionID, text string
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return p.SendInstruction(ctx, sessionID, text)
+}
+
+// InterruptTurn leaves the process alive. A successful return acknowledges
+// only provider acceptance of the cancellation request; callers must observe
+// the subsequent turn result before submitting another prompt.
+func (s *Supervisor) InterruptTurn(ctx context.Context, sessionID, turnID string) error {
+	if turnID == "" || len(turnID) > 256 {
+		return ErrPendingRequestMismatch
+	}
+	s.mu.RLock()
+	ms, ok := s.sessions[sessionID]
+	s.mu.RUnlock()
+	if !ok {
+		return ErrSessionNotFound
+	}
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	if ms.recovered {
+		return ErrSessionRecoveryUnavailable
+	}
+	if ms.info.State != SessionStateRunning && ms.info.State != SessionStateAttached {
+		return ErrSessionNotRunning
+	}
+	if ms.info.ActiveWriterClientID != "" {
+		return ErrWriterConflict
+	}
+	p, ok := ms.provider.(TurnInterrupter)
+	if !ok {
+		return ErrRemoteResponseUnsupported
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return p.InterruptTurn(ctx, sessionID, turnID)
 }

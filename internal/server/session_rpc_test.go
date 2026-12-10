@@ -81,6 +81,18 @@ func TestSessionIDFormatValidationRPC(t *testing.T) {
 				t.Fatalf("GetSession(%q) code=%v want InvalidArgument", badID, status.Code(err))
 			}
 		})
+		t.Run("GetAgentCapabilities/"+badID, func(t *testing.T) {
+			_, err := s.GetAgentCapabilities(ctx, &bridgev1.GetAgentCapabilitiesRequest{SessionId: badID})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("GetAgentCapabilities(%q) code=%v want InvalidArgument", badID, status.Code(err))
+			}
+		})
+		t.Run("InterruptTurn/"+badID, func(t *testing.T) {
+			_, err := s.InterruptTurn(ctx, &bridgev1.InterruptTurnRequest{SessionId: badID})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("InterruptTurn(%q) code=%v want InvalidArgument", badID, status.Code(err))
+			}
+		})
 
 		t.Run("WriteInput/"+badID, func(t *testing.T) {
 			_, err := s.WriteInput(ctx, &bridgev1.WriteInputRequest{

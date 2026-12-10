@@ -13,6 +13,27 @@ import (
 	"github.com/orchael/bridgectl/internal/bridge"
 )
 
+func TestApprovalIdentityBindsCompleteRequest(t *testing.T) {
+	base := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Command: "python -c 'print(1)'", Cwd: "/repo", AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"cancel"`)}}
+	env := envelope{ID: json.RawMessage(`42`), Method: methodItemCommandExecApproval, Params: mustJSON(base)}
+	first := approvalPending(env, base)
+	if first == nil || first.ID == "" {
+		t.Fatal(first)
+	}
+	changed := base
+	changed.Command = "python -c 'print(2)'"
+	env.Params = mustJSON(changed)
+	if second := approvalPending(env, changed); second == nil || second.ID == first.ID {
+		t.Fatalf("modified command retained approval identity: %+v", second)
+	}
+	changed = base
+	changed.Cwd = "/other"
+	env.Params = mustJSON(changed)
+	if second := approvalPending(env, changed); second == nil || second.ID == first.ID {
+		t.Fatalf("modified cwd retained approval identity: %+v", second)
+	}
+}
+
 // MAR-66: decisions are bound to a specific RPC, never PTY input or an item
 // that may have more than one approval request during its lifetime.
 func TestProxyStructuredApproval(t *testing.T) {

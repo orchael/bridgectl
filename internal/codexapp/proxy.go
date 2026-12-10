@@ -134,13 +134,31 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 				client.mu.Lock()
 				// Internal instruction responses never leak into the TUI's RPC namespace.
 				if env.Method == "" && strings.HasPrefix(string(env.ID), `"bridgectl-`) {
-					if ch := client.instructionResults[string(env.ID)]; ch != nil {
+					if pending, ok := client.instructionResults[string(env.ID)]; ok {
 						var resultErr error
 						if env.Error != nil {
 							resultErr = bridge.ErrPendingRequestMismatch
+						} else if pending.method == "turn/start" {
+							var result struct {
+								Turn struct {
+									ID string `json:"id"`
+								} `json:"turn"`
+							}
+							if json.Unmarshal(env.Result, &result) != nil || result.Turn.ID == "" {
+								resultErr = bridge.ErrPendingRequestMismatch
+							} else {
+								if client.lastCompletedTurnID != result.Turn.ID {
+									client.turnID = result.Turn.ID
+								}
+							}
+						} else if pending.method == "turn/interrupt" {
+							var result map[string]json.RawMessage
+							if json.Unmarshal(env.Result, &result) != nil || result == nil {
+								resultErr = bridge.ErrPendingRequestMismatch
+							}
 						}
 						select {
-						case ch <- resultErr:
+						case pending.ch <- resultErr:
 						default:
 						}
 					}
@@ -159,6 +177,9 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 						if client.conn != conn || client.state.threadID != result.Thread.ID {
 							client.state = observerState{threadID: result.Thread.ID}
 							client.turnID = ""
+							client.lastCompletedTurnID = ""
+							client.promptInFlight = false
+							client.interruptInFlight = false
 							client.requestID = nil
 							client.questionID = ""
 							client.approval = false

@@ -37,6 +37,26 @@ func (c *Client) GetSession(ctx context.Context, req *bridgev1.GetSessionRequest
 	return resp, err
 }
 
+func (c *Client) GetAgentCapabilities(ctx context.Context, req *bridgev1.GetAgentCapabilitiesRequest) (*bridgev1.GetAgentCapabilitiesResponse, error) {
+	var resp *bridgev1.GetAgentCapabilitiesResponse
+	err := c.invoke(ctx, func(callCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.rpc.GetAgentCapabilities(callCtx, req)
+		return callErr
+	})
+	return resp, err
+}
+
+// InterruptTurn is intentionally a single RPC attempt: on transport failure
+// the provider might already have accepted cancellation. The caller observes
+// the turn state before deciding what to do next.
+func (c *Client) InterruptTurn(ctx context.Context, req *bridgev1.InterruptTurnRequest) (*bridgev1.InterruptTurnResponse, error) {
+	callCtx, cancel := c.ctx(ctx)
+	defer cancel()
+	resp, err := c.rpc.InterruptTurn(callCtx, req)
+	return resp, mapError(err)
+}
+
 // DiagnoseSession returns the daemon-built, schema-versioned diagnostic
 // snapshot of a session as a single JSON document.
 func (c *Client) DiagnoseSession(ctx context.Context, req *bridgev1.DiagnoseSessionRequest) (*bridgev1.DiagnoseSessionResponse, error) {
