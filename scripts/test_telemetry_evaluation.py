@@ -1,0 +1,65 @@
+"""Synthetic evaluation workflow tests; no private examples are committed."""
+
+import unittest
+import json
+import sqlite3
+import zlib
+
+from telemetry_evaluation import attach_review_context, score_items, select_items
+
+
+def event(kind, eid, cls=None):
+    return {"event_type": kind, "event_id": eid, "session_id": "synthetic-session",
+        "source_id": "synthetic-source", "organization_id": "synthetic-org",
+        "occurred_at": "2026-12-01T00:00:00Z", "provider": "codex",
+        "payload": {"class": cls, "text": "Synthetic example?", "decision": "accepted"}}
+
+
+class EvaluationTests(unittest.TestCase):
+    def test_private_review_context_links_first_question_and_answer(self):
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE events (organization_id TEXT, source_id TEXT, session_id TEXT, event_id TEXT, event_type TEXT, occurred_at TEXT, event_json BLOB)")
+        for kind, eid in (("question", "q1"), ("question", "q2"), ("answer", "a1")):
+            row = event(kind, eid, "permission")
+            db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?)", (row["organization_id"],
+                row["source_id"], row["session_id"], eid, kind, row["occurred_at"],
+                zlib.compress(json.dumps(row).encode())))
+        items, _ = select_items([event("question", "q2", "permission"), event("answer", "a1")], {"q2"})
+        logical = [{"organization_id": "synthetic-org", "source_id": "synthetic-source",
+            "session_id": "synthetic-session", "event_ids": ["q1", "q2"],
+            "first_event_id": "q1", "answer_event_id": "a1",
+            "logical_question_id": "synthetic-logical", "resolution": "answered"}]
+        attach_review_context(items, logical, db)
+        question = next(i for i in items if i["event_id"] == "q2")
+        self.assertEqual({r["role"] for r in question["related_private_context"]},
+            {"first_question", "correlated_answer"})
+        answer = next(i for i in items if i["event_id"] == "a1")
+        self.assertEqual(answer["related_private_context"][0]["role"], "first_question")
+
+    def test_sample_is_deterministic_and_stratified(self):
+        events = [event("question", "q1", "permission"), event("question", "q2", "choice"),
+            event("provider_output", "o1"), event("answer", "a1"), event("user_input", "i1")]
+        first, counts = select_items(events, {"q2"})
+        second, _ = select_items(reversed(events), {"q2"})
+        self.assertEqual({x["item_id"] for x in first}, {x["item_id"] for x in second})
+        self.assertEqual(len(first), 5)
+        self.assertEqual(counts["redraw:codex"], 1)
+        self.assertFalse(next(x for x in first if x["event_id"] == "o1")["detector_question"])
+
+    def test_scoring_requires_human_review_and_uses_explicit_denominators(self):
+        items, _ = select_items([event("question", "q1", "permission"),
+            event("provider_output", "o1")], set())
+        ignored = [{"item_id": items[0]["item_id"], "review_method": "llm", "reviewer": "bot",
+            "actual_question": True}]
+        self.assertEqual(score_items(items, ignored)["reviewed_items"], 0)
+        labels = [{"item_id": item["item_id"], "review_method": "human", "reviewer": "tester",
+            "actual_question": item["detector_question"], "permission_request": item["detector_question"]}
+            for item in items]
+        result = score_items(items, labels)
+        self.assertEqual(result["question_precision"], 1.0)
+        self.assertEqual(result["question_recall_provisional"], 1.0)
+        self.assertEqual(result["denominators"]["question"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
