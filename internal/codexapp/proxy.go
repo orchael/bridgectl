@@ -196,6 +196,13 @@ func Proxy(ctx context.Context, upstream string, sessionIDs ...string) (string, 
 								resultErr = bridge.ErrProviderDeliveryUnknown
 							}
 						}
+						if pending.method == "turn/start" && pending.ch == nil && pending.promptID != "" && pending.owner == conn && client.conn == conn && pending.threadID == client.state.threadID {
+							if resultErr == nil {
+								client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "prompt.acknowledged", TaskID: pending.taskID, PromptID: pending.promptID, TurnID: acknowledgedTurnID})
+							} else if env.Error != nil {
+								client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "prompt.failed", TaskID: pending.taskID, PromptID: pending.promptID, Payload: map[string]string{"code": "provider_rejected"}})
+							}
+						}
 						select {
 						case pending.ch <- rpcOutcome{turnID: acknowledgedTurnID, err: resultErr}:
 						default:

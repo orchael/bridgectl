@@ -48,11 +48,14 @@ func (s *Supervisor) GetAgentTurnResult(sessionID, turnID string) (AgentTurnResu
 					result.Status = "running"
 				}
 			case "assistant.message":
-				if event.Payload["phase"] == "final_answer" || result.Text == "" {
+				if event.Payload["phase"] == "final_answer" {
 					result.Text = event.Payload["text"]
 				}
 			case "turn.completed":
 				result.Status = "completed"
+				if event.Payload["final_omitted"] == "true" {
+					result.Text = "[final answer omitted: exceeds size limit]"
+				}
 				if text := event.Payload["result"]; text != "" {
 					result.Text = text
 				}

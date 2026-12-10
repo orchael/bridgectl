@@ -30,3 +30,24 @@ func TestGetAgentTurnResultFromDurableEvents(t *testing.T) {
 		t.Fatalf("missing = %v", err)
 	}
 }
+
+func TestTurnResultDoesNotTreatCommentaryAsFinalAnswer(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	s := &Supervisor{store: store, history: map[string]SessionInfo{"s": {SessionID: "s"}}}
+	for _, event := range []AgentEvent{
+		{SessionID: "s", Provider: "codex", Source: "provider", Type: "assistant.message", TurnID: "turn", Payload: map[string]string{"phase": "commentary", "text": "I am working"}},
+		{SessionID: "s", Provider: "codex", Source: "provider", Type: "turn.completed", TurnID: "turn", Payload: map[string]string{"status": "completed", "final_omitted": "true"}},
+	} {
+		if _, err := store.AppendAgentEvent(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.GetAgentTurnResult("s", "turn")
+	if err != nil || got.Status != "completed" || got.Text != "[final answer omitted: exceeds size limit]" {
+		t.Fatalf("omitted result = %+v, %v", got, err)
+	}
+}

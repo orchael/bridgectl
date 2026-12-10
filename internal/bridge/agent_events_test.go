@@ -104,3 +104,27 @@ func TestObservedSDKStreamLossSettlesPromptWithoutProviderAcknowledgement(t *tes
 		t.Fatalf("stream-loss prompt = %+v, %v", got, err)
 	}
 }
+
+func TestLateProviderPromptRejectionSettlesDurableLedger(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	prompt, _, err := store.ClaimAgentPrompt(AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt.Status = "delivery_unknown"
+	if err := store.UpdateAgentPrompt(prompt); err != nil {
+		t.Fatal(err)
+	}
+	s := &Supervisor{store: store}
+	if _, err := s.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "codex", Source: "provider", Type: "prompt.failed", PromptID: "p", TaskID: "task", Payload: map[string]string{"code": "provider_rejected"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetAgentPrompt("s", "p")
+	if err != nil || got.Status != "failed" {
+		t.Fatalf("late rejection = %+v, %v", got, err)
+	}
+}

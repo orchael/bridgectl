@@ -32,6 +32,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		Item struct {
 			ID       string `json:"id"`
 			Type     string `json:"type"`
+			Phase    string `json:"phase"`
 			Text     string `json:"text"`
 			Status   string `json:"status"`
 			ExitCode *int   `json:"exitCode"`
@@ -68,7 +69,11 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 			turnType = "turn.interrupted"
 		}
 		if turnType != "" {
-			c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: turnType, TurnID: p.Turn.ID, Payload: map[string]string{"status": p.Turn.Status}})
+			payload := map[string]string{"status": p.Turn.Status}
+			if p.Turn.Status == "completed" && finalAnswerOmitted(p.Turn.Items) {
+				payload["final_omitted"] = "true"
+			}
+			c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: turnType, TurnID: p.Turn.ID, Payload: payload})
 		} else {
 			c.emitEventLocked(bridge.AgentEvent{Source: "observation", Type: "agent.error", TurnID: p.Turn.ID, Payload: map[string]string{"code": "unknown_turn_status"}})
 		}
@@ -109,8 +114,12 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		kind = "tool"
 		if p.Item.Type == "agentMessage" {
 			kind = "message"
-			if env.Method == "item/completed" && p.Item.Text != "" && len(p.Item.Text) <= 2048 {
-				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: c.turnID, Payload: map[string]string{"text": p.Item.Text}})
+			if env.Method == "item/completed" && p.Item.Text != "" && utf8.ValidString(p.Item.Text) {
+				text := p.Item.Text
+				if len(text) > 2048 {
+					text = "[omitted: message size limit]"
+				}
+				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: c.turnID, Payload: map[string]string{"text": text, "phase": p.Item.Phase}})
 			}
 		} else {
 			eventType := "tool.started"
@@ -162,6 +171,15 @@ func redactedFinalAnswer(items []codexResultItem) string {
 	}
 	return ""
 }
+
+func finalAnswerOmitted(items []codexResultItem) bool {
+	for _, item := range items {
+		if item.Type == "agentMessage" && item.Phase == "final_answer" && (!utf8.ValidString(item.Text) || len(item.Text) > 2048) {
+			return true
+		}
+	}
+	return false
+}
 func (c *ResponseClient) Observe(after uint64, events, bytes int) bridge.ActivityWindow {
 	w := c.activity.Window(after, events, bytes, time.Now())
 	c.mu.Lock()
@@ -212,7 +230,7 @@ func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID s
 		c.mu.Unlock()
 		return "", bridge.ErrProviderDeliveryUnknown
 	}
-	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, ch: ch}
+	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, taskID: taskID, promptID: promptID, generation: c.turnGeneration, ch: ch}
 	c.promptInFlight = true
 	c.promptRequestID = string(id)
 	c.pendingTaskID, c.pendingPromptID = taskID, promptID

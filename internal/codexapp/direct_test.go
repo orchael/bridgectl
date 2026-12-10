@@ -138,3 +138,22 @@ func TestDirectTurnStartRPCPublishesLateTurnID(t *testing.T) {
 		t.Fatal("late turn ID did not publish an interaction")
 	}
 }
+
+func TestDirectLateTurnStartReplyRetainsPromptIdentity(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		client := &ResponseClient{sessionID: "s", state: observerState{threadID: "thread", status: threadStatusPayload{Type: threadStatusIdle}},
+			instructionResults: map[string]rpcResult{`"bridgectl-test"`: {method: "turn/start", taskID: "task", promptID: "prompt", generation: 0}}}
+		var events []bridge.AgentEvent
+		client.SetEventSink(func(event bridge.AgentEvent) error { events = append(events, event); return nil })
+		response := envelope{ID: json.RawMessage(`"bridgectl-test"`), Result: mustJSON(map[string]any{"turn": map[string]string{"id": "turn-1"}})}
+		want := "prompt.acknowledged"
+		if rejected {
+			response.Error = &rpcError{Code: -32602, Message: "rejected"}
+			want = "prompt.failed"
+		}
+		client.directRPCResultLocked(response, make(chan bridge.Interaction, 2))
+		if len(events) != 1 || events[0].Type != want || events[0].TaskID != "task" || events[0].PromptID != "prompt" {
+			t.Fatalf("rejected=%t events=%+v", rejected, events)
+		}
+	}
+}

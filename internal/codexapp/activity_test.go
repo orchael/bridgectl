@@ -69,6 +69,17 @@ func TestUnknownCodexTurnStatusDoesNotCompletePrompt(t *testing.T) {
 		t.Fatalf("missing unknown-status observation: %+v", events)
 	}
 }
+
+func TestOversizedFinalAnswerIsMarkedOmitted(t *testing.T) {
+	client := &ResponseClient{state: observerState{threadID: "owner"}}
+	var events []bridge.AgentEvent
+	client.SetEventSink(func(event bridge.AgentEvent) error { events = append(events, event); return nil })
+	client.observeActivityLocked(notif("item/completed", map[string]any{"threadId": "owner", "item": map[string]string{"type": "agentMessage", "phase": "commentary", "text": "Still working"}}))
+	client.observeActivityLocked(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]any{"id": "turn", "status": "completed", "items": []map[string]string{{"type": "agentMessage", "phase": "final_answer", "text": strings.Repeat("x", 65537)}}}}))
+	if len(events) != 2 || events[0].Payload["phase"] != "commentary" || events[1].Type != "turn.completed" || events[1].Payload["final_omitted"] != "true" {
+		t.Fatalf("oversized final answer events = %+v", events)
+	}
+}
 func TestMAR95InstructionOwnerRPC(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(map[bool]string{false: "start", true: "busy"}[active], func(t *testing.T) {
@@ -194,6 +205,8 @@ func TestDelayedPromptRejectionAfterCallerDeadlineReleasesFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lateEvents := make(chan bridge.AgentEvent, 4)
+	client.SetEventSink(func(event bridge.AgentEvent) error { lateEvents <- event; return nil })
 	tui, _, err := websocket.Dial(ctx, endpoint, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +221,10 @@ func TestDelayedPromptRejectionAfterCallerDeadlineReleasesFence(t *testing.T) {
 	<-client.Updates
 	short, stop := context.WithTimeout(ctx, 30*time.Millisecond)
 	result := make(chan error, 1)
-	go func() { result <- client.Instruct(short, "first") }()
+	go func() {
+		_, err := client.StartCorrelatedTurn(short, bridge.AgentPrompt{TaskID: "task", PromptID: "prompt", Content: "first"})
+		result <- err
+	}()
 	request := serverReadEnvelope(t, upstream)
 	if err := <-result; !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("first result = %v", err)
@@ -218,6 +234,20 @@ func TestDelayedPromptRejectionAfterCallerDeadlineReleasesFence(t *testing.T) {
 		t.Fatalf("unsettled prompt = %v", err)
 	}
 	serverSend(t, upstream, envelope{ID: request.ID, Error: &rpcError{Code: -32602, Message: "rejected"}})
+	for {
+		select {
+		case event := <-lateEvents:
+			if event.Type == "prompt.failed" {
+				if event.PromptID != "prompt" || event.TaskID != "task" {
+					t.Fatalf("late rejection event = %+v", event)
+				}
+				goto lateRecorded
+			}
+		case <-ctx.Done():
+			t.Fatal("late rejection was not correlated")
+		}
+	}
+lateRecorded:
 	deadline := time.After(time.Second)
 	for {
 		client.mu.Lock()

@@ -95,7 +95,7 @@ func TestAgentControlRPCEndToEndContract(t *testing.T) {
 	if err != nil || len(page.Events) != 1 || page.Events[0].Type != "prompt.acknowledged" {
 		t.Fatalf("second replay page = %+v, %v", page, err)
 	}
-	if _, err := supervisor.AppendAgentEvent(bridge.AgentEvent{SessionID: sessionID, Provider: "structured-fake", Source: "provider", Type: "assistant.message", TaskID: "task-1", PromptID: promptID, TurnID: "turn-1", Payload: map[string]string{"text": "Review complete"}}); err != nil {
+	if _, err := supervisor.AppendAgentEvent(bridge.AgentEvent{SessionID: sessionID, Provider: "structured-fake", Source: "provider", Type: "assistant.message", TaskID: "task-1", PromptID: promptID, TurnID: "turn-1", Payload: map[string]string{"text": "Review complete", "phase": "final_answer"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := supervisor.AppendAgentEvent(bridge.AgentEvent{SessionID: sessionID, Provider: "structured-fake", Source: "provider", Type: "turn.completed", TaskID: "task-1", PromptID: promptID, TurnID: "turn-1"}); err != nil {

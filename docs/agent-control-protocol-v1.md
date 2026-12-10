@@ -105,7 +105,7 @@ reported as an invalid prompt; transport uncertainty remains
 
 The event vocabulary is `session.started`, `session.ready`,
 `session.disconnected`, `session.reconnected`, `session.stopped`,
-`prompt.accepted`, `prompt.delivered`, `prompt.acknowledged`, `turn.started`,
+`prompt.accepted`, `prompt.delivered`, `prompt.acknowledged`, `prompt.failed`, `turn.started`,
 `turn.completed`, `turn.failed`, `turn.interrupted`, `assistant.message`,
 `assistant.message.delta`, `tool.started`, `tool.completed`, `tool.failed`,
 `question.requested`, `question.answered`, `question.expired`,

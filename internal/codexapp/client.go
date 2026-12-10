@@ -77,6 +77,8 @@ type rpcResult struct {
 	method     string
 	owner      *websocket.Conn
 	threadID   string
+	taskID     string
+	promptID   string
 	generation uint64
 	ch         chan rpcOutcome
 }

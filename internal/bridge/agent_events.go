@@ -97,6 +97,8 @@ func (s *Supervisor) AppendAgentEvent(event AgentEvent) (AgentEvent, error) {
 		switch event.Type {
 		case "prompt.acknowledged":
 			outcome = "provider_acknowledged"
+		case "prompt.failed":
+			outcome = "failed"
 		case "turn.completed":
 			outcome = "completed"
 		case "turn.failed":

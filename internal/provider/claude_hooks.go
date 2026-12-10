@@ -88,8 +88,8 @@ func (p *ClaudeHooksProvider) DecideApproval(_ context.Context, sessionID, pendi
 	return o.Decide(pendingID, decision)
 }
 
-// AgentControlCapabilities reports the opt-in hook's narrow approval ability.
-// Interactive Claude remains unable to accept structured prompts or answers.
+// Legacy hook approvals remain available through the interactive API, but the
+// hook cannot bind a decision to a typed exact request in agent control v1.
 func (p *ClaudeHooksProvider) AgentControlCapabilities(sessionID string) bridge.AgentControlCapabilities {
 	p.mu.Lock()
 	o := p.sessions[sessionID]
@@ -105,7 +105,7 @@ func (p *ClaudeHooksProvider) AgentControlCapabilities(sessionID string) bridge.
 	if !o.RemoteApprovalEnabled {
 		return bridge.AgentControlCapabilities{}
 	}
-	return bridge.AgentControlCapabilities{ControlLevel: "partial", StructuredApprovalSupported: true, PendingSummarySupported: true, RemoteResponseSupported: true}
+	return bridge.AgentControlCapabilities{ControlLevel: "observation_only"}
 }
 
 func (p *ClaudeHooksProvider) WatchInteraction(_ context.Context, id string, _ bridge.SessionConfig) (<-chan bridge.Interaction, error) {

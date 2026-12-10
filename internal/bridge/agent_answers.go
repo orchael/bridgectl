@@ -157,27 +157,35 @@ func (s *BoltSessionStore) UpdateAgentAnswer(answer AgentQuestionAnswer) error {
 }
 
 func (s *Supervisor) AnswerAgentQuestion(ctx context.Context, request AgentQuestionAnswer) (AgentQuestionAnswer, error) {
-	s.mu.RLock()
-	ms := s.sessions[request.SessionID]
-	s.mu.RUnlock()
-	if ms == nil {
-		return AgentQuestionAnswer{}, ErrSessionNotFound
-	}
 	store, ok := s.store.(AgentAnswerStore)
 	if !ok {
 		return AgentQuestionAnswer{}, ErrRemoteResponseUnsupported
 	}
-	ms.mu.Lock()
-	defer ms.mu.Unlock()
-	if prior, found, err := store.GetAgentAnswer(request.SessionID, request.RequestID); err != nil {
-		return AgentQuestionAnswer{}, err
-	} else if found {
+	validatePrevious := func(prior AgentQuestionAnswer) (AgentQuestionAnswer, error) {
 		encoded, _ := json.Marshal(request.Answers)
 		sum := sha256.Sum256(encoded)
 		if prior.Digest != request.Digest || prior.Revision != request.Revision || prior.AnswerDigest != hex.EncodeToString(sum[:]) || prior.IdempotencyKey != request.IdempotencyKey {
 			return AgentQuestionAnswer{}, ErrAnswerConflict
 		}
 		return prior, nil
+	}
+	if prior, found, err := store.GetAgentAnswer(request.SessionID, request.RequestID); err != nil {
+		return AgentQuestionAnswer{}, err
+	} else if found {
+		return validatePrevious(prior)
+	}
+	s.mu.RLock()
+	ms := s.sessions[request.SessionID]
+	s.mu.RUnlock()
+	if ms == nil {
+		return AgentQuestionAnswer{}, ErrSessionNotFound
+	}
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	if prior, found, err := store.GetAgentAnswer(request.SessionID, request.RequestID); err != nil {
+		return AgentQuestionAnswer{}, err
+	} else if found {
+		return validatePrevious(prior)
 	}
 	if ms.recovered {
 		return AgentQuestionAnswer{}, ErrSessionRecoveryUnavailable

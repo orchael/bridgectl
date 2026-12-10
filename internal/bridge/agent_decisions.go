@@ -115,25 +115,33 @@ type ExactApprovalDecider interface {
 }
 
 func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentApprovalDecision) (AgentApprovalDecision, error) {
+	store, ok := s.store.(AgentDecisionStore)
+	if !ok {
+		return AgentApprovalDecision{}, ErrRemoteResponseUnsupported
+	}
+	validatePrevious := func(previous AgentApprovalDecision) (AgentApprovalDecision, error) {
+		if previous.Digest != request.Digest || previous.Revision != request.Revision || previous.Decision != request.Decision || previous.IdempotencyKey != request.IdempotencyKey {
+			return AgentApprovalDecision{}, ErrDecisionConflict
+		}
+		return previous, nil
+	}
+	if previous, found, err := store.GetAgentDecision(request.SessionID, request.RequestID); err != nil {
+		return AgentApprovalDecision{}, err
+	} else if found {
+		return validatePrevious(previous)
+	}
 	s.mu.RLock()
 	ms := s.sessions[request.SessionID]
 	s.mu.RUnlock()
 	if ms == nil {
 		return AgentApprovalDecision{}, ErrSessionNotFound
 	}
-	store, ok := s.store.(AgentDecisionStore)
-	if !ok {
-		return AgentApprovalDecision{}, ErrRemoteResponseUnsupported
-	}
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	if previous, found, err := store.GetAgentDecision(request.SessionID, request.RequestID); err != nil {
 		return AgentApprovalDecision{}, err
 	} else if found {
-		if previous.Digest != request.Digest || previous.Revision != request.Revision || previous.Decision != request.Decision || previous.IdempotencyKey != request.IdempotencyKey {
-			return AgentApprovalDecision{}, ErrDecisionConflict
-		}
-		return previous, nil
+		return validatePrevious(previous)
 	}
 	if ms.recovered {
 		return AgentApprovalDecision{}, ErrSessionRecoveryUnavailable

@@ -160,6 +160,9 @@ func (p *ClaudeSDKProvider) BuildCommand(ctx context.Context, cfg bridge.Session
 			filtered = append(filtered, entry)
 		}
 	}
+	if envValue(filtered, "CLAUDE_CODE_USE_BEDROCK") != "" {
+		filtered = claudeBedrockCredentials(filtered, os.Environ())
+	}
 	if !cfg.SecretWrapped && envValue(filtered, "ANTHROPIC_API_KEY") == "" && envValue(filtered, "CLAUDE_CODE_USE_BEDROCK") == "" && envValue(filtered, "CLAUDE_CODE_USE_VERTEX") == "" {
 		_ = os.Remove(script.Name())
 		return nil, errors.New("claude SDK structured mode requires API-billed Anthropic, Bedrock or Vertex credentials")
@@ -186,6 +189,29 @@ func (p *ClaudeSDKProvider) BuildCommand(ctx context.Context, cfg bridge.Session
 	p.mu.Unlock()
 	go func() { <-ctx.Done(); p.mu.Lock(); delete(p.sessions, cfg.SessionID); p.mu.Unlock() }()
 	return cmd, nil
+}
+
+// Repository setup removes ambient AWS secrets before executing setup scripts.
+// The SDK child needs the selected Bedrock identity, so restore only AWS SDK
+// credential inputs after setup has completed. Explicit child values win.
+func claudeBedrockCredentials(child, host []string) []string {
+	allowed := map[string]bool{
+		"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true, "AWS_SESSION_TOKEN": true,
+		"AWS_SECURITY_TOKEN": true, "AWS_PROFILE": true, "AWS_REGION": true,
+		"AWS_DEFAULT_REGION": true, "AWS_SHARED_CREDENTIALS_FILE": true,
+		"AWS_CONFIG_FILE": true, "AWS_WEB_IDENTITY_TOKEN_FILE": true,
+		"AWS_ROLE_ARN": true, "AWS_ROLE_SESSION_NAME": true,
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": true, "AWS_CONTAINER_CREDENTIALS_FULL_URI": true,
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN": true, "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": true,
+		"AWS_EC2_METADATA_DISABLED": true,
+	}
+	for _, entry := range host {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok && allowed[key] && value != "" && envValue(child, key) == "" {
+			child = append(child, entry)
+		}
+	}
+	return child
 }
 
 func (p *ClaudeSDKProvider) session(id string) (*claudeSDKSession, error) {

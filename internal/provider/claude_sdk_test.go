@@ -39,6 +39,15 @@ func TestClaudeSDKHealthReconciliationRestoresPendingState(t *testing.T) {
 	}
 }
 
+func TestClaudeSDKBedrockCredentialsOnlyRestoreSelectedIdentity(t *testing.T) {
+	child := []string{"CLAUDE_CODE_USE_BEDROCK=1", "AWS_REGION=us-east-1"}
+	host := []string{"AWS_REGION=us-west-2", "AWS_ACCESS_KEY_ID=test-key", "AWS_SECRET_ACCESS_KEY=test-secret", "AWS_SESSION_TOKEN=test-token", "UNRELATED_SECRET=do-not-pass"}
+	got := claudeBedrockCredentials(child, host)
+	if envValue(got, "AWS_REGION") != "us-east-1" || envValue(got, "AWS_ACCESS_KEY_ID") != "test-key" || envValue(got, "AWS_SECRET_ACCESS_KEY") != "test-secret" || envValue(got, "AWS_SESSION_TOKEN") != "test-token" || envValue(got, "UNRELATED_SECRET") != "" {
+		t.Fatalf("Bedrock environment lost selected identity or included unrelated secret: %v", got)
+	}
+}
+
 func TestClaudeSDKControlTransport(t *testing.T) {
 	var mu sync.Mutex
 	status := 200
@@ -182,6 +191,15 @@ func TestClaudeSDKLaunchRequiresBillingAndPreservesPreset(t *testing.T) {
 	}
 	if version, err := provider.Version(ctx); err != nil || version != "claude-agent-sdk@0.3.337" {
 		t.Fatalf("version = %q, %v", version, err)
+	}
+	t.Setenv("AWS_ACCESS_KEY_ID", "test-bedrock-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-bedrock-secret")
+	bedrock := base
+	bedrock.SessionID = "bedrock"
+	bedrock.Env = []string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CODE_USE_BEDROCK=1", "AWS_REGION=us-east-1"}
+	bedrockCommand, err := provider.BuildCommand(ctx, bedrock)
+	if err != nil || envValue(bedrockCommand.Env, "AWS_ACCESS_KEY_ID") != "test-bedrock-key" || envValue(bedrockCommand.Env, "AWS_SECRET_ACCESS_KEY") != "test-bedrock-secret" || envValue(bedrockCommand.Env, "AWS_REGION") != "us-east-1" {
+		t.Fatalf("Bedrock launch credentials missing: %v", err)
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "example-test-key")
 	if err := provider.Health(ctx); err != nil {

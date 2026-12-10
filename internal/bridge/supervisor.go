@@ -942,7 +942,33 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		ms.persistMu.Lock()
 		go s.waitLoop(ms)
 	}
-	s.startInteractionWatcher(sessionCtx, provider, ms, cfg)
+	if cfg.Options["execution_mode"] == "structured" {
+		watcher, ok := provider.(InteractionWatcher)
+		if !ok {
+			ms.mu.Lock()
+			ms.info.State, ms.info.Error = SessionStateFailed, "structured provider has no interaction watcher"
+			failed := ms.info
+			ms.mu.Unlock()
+			s.persistSession(failed)
+			ms.persistMu.Unlock()
+			cancel()
+			return nil, ErrRemoteResponseUnsupported
+		}
+		updates, watchErr := watcher.WatchInteraction(sessionCtx, cfg.SessionID, cfg)
+		if watchErr != nil {
+			ms.mu.Lock()
+			ms.info.State, ms.info.Error = SessionStateFailed, watchErr.Error()
+			failed := ms.info
+			ms.mu.Unlock()
+			s.persistSession(failed)
+			ms.persistMu.Unlock()
+			cancel()
+			return nil, fmt.Errorf("structured provider initialization: %w", watchErr)
+		}
+		s.consumeInteractionUpdates(sessionCtx, cfg.SessionID, updates)
+	} else {
+		s.startInteractionWatcher(sessionCtx, provider, ms, cfg)
+	}
 
 	ms.mu.Lock()
 	info := ms.info
@@ -1233,9 +1259,8 @@ func (s *Supervisor) observeStreamJSONInteraction(ms *managedSession, eventType 
 
 // startInteractionWatcher launches provider's InteractionWatcher, if it
 // implements one, and forwards every value it emits into UpdateInteraction.
-// A watcher that fails to start (e.g. its companion connection never comes
-// up) only logs — it never fails or delays session startup, matching every
-// other optional-observer path in this file (control, telemetry).
+// Interactive watchers are optional observers. Structured mode starts its
+// watcher synchronously in Start because control readiness is mandatory.
 func (s *Supervisor) startInteractionWatcher(ctx context.Context, provider Provider, ms *managedSession, cfg SessionConfig) {
 	watcher, ok := provider.(InteractionWatcher)
 	if !ok {
@@ -1248,20 +1273,28 @@ func (s *Supervisor) startInteractionWatcher(ctx context.Context, provider Provi
 			slog.Debug("interaction watcher failed to start", "session_id", sessionID, "error", err)
 			return
 		}
-		for {
-			select {
-			case interaction, ok := <-ch:
-				if !ok {
-					return
-				}
-				if updErr := s.UpdateInteraction(sessionID, interaction); updErr != nil {
-					slog.Debug("interaction watcher update failed", "session_id", sessionID, "error", updErr)
-				}
-			case <-ctx.Done():
+		s.consumeInteractionUpdatesLoop(ctx, sessionID, ch)
+	}()
+}
+
+func (s *Supervisor) consumeInteractionUpdates(ctx context.Context, sessionID string, ch <-chan Interaction) {
+	go s.consumeInteractionUpdatesLoop(ctx, sessionID, ch)
+}
+
+func (s *Supervisor) consumeInteractionUpdatesLoop(ctx context.Context, sessionID string, ch <-chan Interaction) {
+	for {
+		select {
+		case interaction, ok := <-ch:
+			if !ok {
 				return
 			}
+			if updErr := s.UpdateInteraction(sessionID, interaction); updErr != nil {
+				slog.Debug("interaction watcher update failed", "session_id", sessionID, "error", updErr)
+			}
+		case <-ctx.Done():
+			return
 		}
-	}()
+	}
 }
 
 func signalReaderDone(ms *managedSession) {
@@ -1401,11 +1434,12 @@ func (s *Supervisor) waitLoop(ms *managedSession) {
 
 	ms.mu.Lock()
 	stopping := ms.info.State == SessionStateStopping
+	startupFailed := ms.info.State == SessionStateFailed
 	ms.info.StoppedAt = nowUTC()
 	ms.info.ExitRecorded = true
 	ms.info.ExitCode = exitCode
 	ms.info.ProcessID = 0
-	if err != nil && !ms.forceStop && !stopping {
+	if startupFailed || err != nil && !ms.forceStop && !stopping {
 		ms.info.State = SessionStateFailed
 		if ms.info.Error == "" {
 			ms.info.Error = err.Error()

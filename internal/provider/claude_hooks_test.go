@@ -107,7 +107,7 @@ func TestClaudeRemoteApprovalOptIn(t *testing.T) {
 			t.Fatalf("enabled=%v but long PermissionRequest timeout=%v", enabled, long)
 		}
 		caps := p.AgentControlCapabilities("s")
-		if caps.StructuredApprovalSupported != enabled || caps.StructuredPromptSupported || caps.TurnInterruptionSupported {
+		if caps.StructuredApprovalSupported || caps.StructuredPromptSupported || caps.TurnInterruptionSupported || caps.RemoteResponseSupported || caps.PendingSummarySupported {
 			t.Fatalf("enabled=%v capabilities=%+v", enabled, caps)
 		}
 		if err := p.DecideApproval(ctx, "s", "nothing-waiting", "accept"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {

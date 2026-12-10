@@ -7,7 +7,7 @@ request's `available_decisions` before presenting an operation.
 
 | Execution mode | Prompt and messages | Questions | Exact approval | Turn interrupt | Durable replay | Restart resume |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code interactive PTY | Terminal only | No | Optional, limited Bash hook | No | No | No |
+| Claude Code interactive PTY | Terminal only | No | No v1 exact approval; optional legacy Bash hook | No | No | No |
 | Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | `Bash` callback only, exact input digest, allow once or deny | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
 | Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question | Supported command approvals only | Exact active turn | Conditional 1024-event journal when durable storage and event sink are active; relay process owns live responses | No |
 | Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |

@@ -161,6 +161,13 @@ func (c *ResponseClient) directRPCResultLocked(env envelope, updates chan bridge
 			c.interruptRequestID = ""
 		}
 	}
+	if pending.method == "turn/start" && pending.ch == nil && pending.promptID != "" {
+		if outcome.err == nil {
+			c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "prompt.acknowledged", TaskID: pending.taskID, PromptID: pending.promptID, TurnID: outcome.turnID})
+		} else if env.Error != nil {
+			c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "prompt.failed", TaskID: pending.taskID, PromptID: pending.promptID, Payload: map[string]string{"code": "provider_rejected"}})
+		}
+	}
 	select {
 	case pending.ch <- outcome:
 	default:
