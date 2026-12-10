@@ -113,7 +113,7 @@ def render(data_dir):
     permission_table = "\n".join(f"| `{fingerprint[:12] if fingerprint else 'unknown'}` | {count} |" for fingerprint, count in permission_counts.most_common(10))
     logical_summary = (f"Corrected strict-window questions: {logical_quality.get('logical_questions_strict_window', 'unknown'):,} "
         f"logical questions from {logical_quality.get('raw_question_events_strict_window', 'unknown'):,} raw question events; "
-        f"{logical_quality.get('duplicate_observations_strict_window', 'unknown'):,} duplicate render observations. "
+        f"{logical_quality.get('duplicate_observations_strict_window', 'unknown'):,} grouped duplicate observations. "
         f"Answered logical questions: {logical_quality.get('answered_strict_first_question_window', 'unknown'):,}; "
         f"unresolved in complete sessions: {logical_quality.get('unresolved_complete_strict_window', 'unknown'):,}; "
         f"unverified in open/incomplete sessions: {logical_quality.get('unverified_strict_window', 'unknown'):,}. "
@@ -200,10 +200,12 @@ Logical candidates by provider: {dict(logical_by_provider)}. For sessions with a
     findings = [
         {"id": "terminal-redraw-deduplication", "rank": 1, "evidence": {"raw_question_events_strict": strict.get("event_types", {}).get("question"),
             "logical_questions_strict": len(strict_logical), "duplicate_observations_strict": logical_quality.get("duplicate_observations_strict_window"),
+            "terminal_supported_strict": logical_quality.get("duplicate_observations_terminal_supported_strict_window"),
+            "timing_only_strict": logical_quality.get("duplicate_observations_timing_only_strict_window"),
             "analyzer_version": logical_quality.get("analyzer_version")},
          "frequency": logical_quality.get("duplicate_observations_strict_window"), "human_time_ms": None,
          "expected_benefit": "accurate question denominator; human time savings unmeasured", "potential_savings": None,
-         "confidence": "high for exact redraw observations, medium for 60-second grouping", "implementation_effort": "low", "owner": "bridgectl analysis",
+         "confidence": "high for terminal-snapshot-supported grouping, medium for timing-only grouping; semantic precision unmeasured", "implementation_effort": "low", "owner": "bridgectl analysis",
          "recommendation": "bridgectl enhancement", "security": "keep raw text in authorized local storage",
          "success_criterion": "human-reviewed duplicate accuracy is reported and exceeds an agreed threshold"},
         {"id": "question-answer-gap", "rank": 2, "evidence": {"logical_questions_strict": len(strict_logical),
@@ -268,7 +270,7 @@ Candidate after structured validation: a tenant-scoped, paginated session-summar
 
 {anchor}
 
-Current archive does not record every hook execution or command result. The observed {logical_quality.get('duplicate_observations_strict_window', 0):,} duplicate redraw observations are capture artifacts, not proof of a safe hook opportunity. Ballast already has source rules for local autonomy, testing process and Git hooks; generated Claude and Codex rules derive from those sources.
+Current archive does not record every hook execution or command result. The {logical_quality.get('duplicate_observations_strict_window', 0):,} grouped duplicate question observations include both terminal-supported and timing-only cases; they are capture artifacts, not proof of a safe hook opportunity. Ballast already has source rules for local autonomy, testing process and Git hooks; generated Claude and Codex rules derive from those sources.
 
 Candidate: a read-only repository-context preflight hook that emits stable repo/branch/config metadata once at session start, if reviewed sessions show repeated discovery. Owner: bridgectl/Ballast. Effort: medium. Potential time savings: unknown. Confidence: low until structured command repetition is captured. Security: no secret values, no permissions changed, no auto-execution of write commands. Success criterion: fewer repeated discovery calls per complete session without higher error/correction rates.
 """)
@@ -308,7 +310,7 @@ The defensible baseline is capture and interaction volume, not a causal Ballast 
 | Strict 30-day measure | Original event count | Corrected derived count |
 | --- | ---: | ---: |
 | Questions | {strict.get('event_types', {}).get('question', 0):,} | {len(strict_logical):,} logical candidates |
-| Duplicate redraw observations | not separated | {logical_quality.get('duplicate_observations_strict_window', 0):,} |
+| Grouped duplicate observations | not separated | {logical_quality.get('duplicate_observations_strict_window', 0):,} ({logical_quality.get('duplicate_observations_terminal_supported_strict_window', 0):,} terminal-supported; {logical_quality.get('duplicate_observations_timing_only_strict_window', 0):,} timing-only) |
 | Answers | {strict.get('event_types', {}).get('answer', 0):,} | {logical_quality.get('answered_strict_first_question_window', 0):,} correlated to first question inside window |
 | Permission candidates | raw event class not a request count | {len(permission_logical):,} logical classifier candidates |
 
