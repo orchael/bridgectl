@@ -25,13 +25,17 @@ const relayReadLimit = 64 << 20
 // lets the TUI receive the provider's subsequent resolution notification.
 // Picker and reconnect clients may use separate connections. Only a successful
 // non-ephemeral thread start/resume/fork selects the response owner.
-func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error) {
+func Proxy(ctx context.Context, upstream string, sessionIDs ...string) (string, *ResponseClient, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
 	}
 	updates := make(chan bridge.Interaction, 64)
-	client := &ResponseClient{Updates: updates}
+	sessionID := ""
+	if len(sessionIDs) > 0 {
+		sessionID = sessionIDs[0]
+	}
+	client := &ResponseClient{Updates: updates, sessionID: sessionID}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// RPC IDs are scoped to a connection, including picker requests.
 		threadRequests := make(map[string]bool)
@@ -58,6 +62,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 				return
 			}
 			client.conn = nil
+			client.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
 			client.closed = true
 			client.turnID = ""
 			client.lastCompletedTurnID = ""
@@ -69,7 +74,9 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 			client.state.pending = nil
 			client.requestID = nil
 			client.questionID = ""
+			client.pendingDetail = nil
 			client.approval = false
+			client.remoteSubmitted = false
 			// Losing the structured channel invalidates the last live state,
 			// even if the terminal process has not exited yet.
 			next := bridge.Interaction{State: bridge.InteractionUnknown, Evidence: bridge.InteractionEvidence{Source: evidenceSource, Capability: Capabilities}}
@@ -144,6 +151,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 					if pending, ok := client.instructionResults[string(env.ID)]; ok {
 						delete(client.instructionResults, string(env.ID))
 						var resultErr error
+						var acknowledgedTurnID string
 						if pending.owner != conn || client.conn != conn || pending.threadID != client.state.threadID {
 							resultErr = bridge.ErrProviderDeliveryUnknown
 						} else if env.Error != nil {
@@ -153,6 +161,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 								if client.promptRequestID == string(env.ID) {
 									client.promptInFlight = false
 									client.promptRequestID = ""
+									client.pendingTaskID, client.pendingPromptID = "", ""
 								}
 							case "turn/interrupt":
 								if client.interruptRequestID == string(env.ID) {
@@ -169,6 +178,10 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 							if json.Unmarshal(env.Result, &result) != nil || result.Turn.ID == "" {
 								resultErr = bridge.ErrProviderDeliveryUnknown
 							} else {
+								acknowledgedTurnID = result.Turn.ID
+								if client.activePromptID == "" {
+									client.activeTaskID, client.activePromptID = client.pendingTaskID, client.pendingPromptID
+								}
 								if pending.generation == client.turnGeneration && client.lastCompletedTurnID != result.Turn.ID {
 									changed := client.turnID != result.Turn.ID
 									client.turnID = result.Turn.ID
@@ -184,7 +197,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 							}
 						}
 						select {
-						case pending.ch <- resultErr:
+						case pending.ch <- rpcOutcome{turnID: acknowledgedTurnID, err: resultErr}:
 						default:
 						}
 					}
@@ -212,8 +225,10 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 							client.interruptRequestID = ""
 							client.requestID = nil
 							client.questionID = ""
+							client.pendingDetail = nil
 							client.approval = false
 							client.submitted = false
+							client.remoteSubmitted = false
 						}
 						if result.Thread.Status.Type == threadStatusActive {
 							activeTurn := ""
@@ -232,6 +247,12 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 						}
 						client.conn = conn
 						client.closed = false
+						if client.everConnected {
+							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.reconnected"})
+						} else {
+							client.everConnected = true
+							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.started"})
+						}
 						env.Method = methodThreadStarted
 						env.Params = env.Result
 					}
@@ -286,7 +307,11 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 					var p toolRequestUserInputParams
 					if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == client.state.threadID && string(client.requestID) != string(env.ID) {
 						client.questionID = ""
+						client.pendingDetail = nil
 						client.approval = false
+						client.remoteDecision = ""
+						client.rejectDecision = ""
+						client.remoteSubmitted = false
 						client.requestID = nil
 						client.submitted = false
 					}
@@ -296,6 +321,7 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 						}
 						client.requestID = append(json.RawMessage(nil), env.ID...)
 						client.questionID = p.Questions[0].ID
+						client.captureQuestionLocked(env, p)
 					}
 				}
 				if env.Method == methodItemCommandExecApproval || env.Method == methodItemFileChangeApproval || env.Method == methodItemPermissionsApproval {
@@ -307,6 +333,9 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 						client.requestID = append(json.RawMessage(nil), env.ID...)
 						client.questionID = ""
 						client.approval = approvalSupported(env, p)
+						client.remoteDecision = ""
+						client.remoteSubmitted = false
+						client.captureApprovalLocked(env, p)
 						slog.Debug("codexapp approval capability", "method", env.Method, "supported", client.approval, "command_bytes", len(p.Command), "cwd_bytes", len(p.Cwd), "turn_present", p.TurnID != "", "network_present", len(p.Network) > 0 && string(p.Network) != "null", "permissions_present", len(p.Permissions) > 0 && string(p.Permissions) != "null", "decision_count", len(p.AvailableDecisions))
 					}
 				}
@@ -316,13 +345,41 @@ func Proxy(ctx context.Context, upstream string) (string, *ResponseClient, error
 						RequestID json.RawMessage `json:"requestId"`
 					}
 					if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == client.state.threadID && string(p.RequestID) == string(client.requestID) {
+						if client.pendingDetail != nil && client.remoteSubmitted {
+							requestID := client.pendingDetail.ID
+							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "response.acknowledged", TurnID: client.turnID, RequestID: requestID})
+							if client.pendingDetail.Type == bridge.PendingRequestApproval && client.remoteDecision != "" {
+								typeName := "approval.approved"
+								if client.remoteDecision == "cancel" || client.remoteDecision == "decline" {
+									typeName = "approval.rejected"
+								}
+								client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: typeName, TurnID: client.turnID, RequestID: requestID})
+							} else if client.pendingDetail.Type == bridge.PendingRequestInput {
+								client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.answered", TurnID: client.turnID, RequestID: requestID})
+							}
+						}
 						client.questionID = ""
+						client.pendingDetail = nil
 						client.approval = false
+						client.remoteDecision = ""
+						client.remoteSubmitted = false
 						client.requestID = nil
 						client.submitted = true
 					}
 				}
 				if emit {
+					switch interaction.State {
+					case bridge.InteractionIdle:
+						client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.ready"})
+					case bridge.InteractionWaitingForInput:
+						if interaction.Pending != nil {
+							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.requested", TurnID: client.turnID, RequestID: interaction.Pending.ID, Payload: map[string]string{"summary": interaction.Pending.Summary}})
+						}
+					case bridge.InteractionWaitingForApproval:
+						if interaction.Pending != nil {
+							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "approval.requested", TurnID: client.turnID, RequestID: interaction.Pending.ID, Payload: map[string]string{"summary": interaction.Pending.Summary}})
+						}
+					}
 					client.publishInteractionLocked(updates, interaction)
 				}
 				client.mu.Unlock()

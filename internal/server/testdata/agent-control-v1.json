@@ -1,0 +1,54 @@
+{
+  "prompt": {
+    "sessionId": "a9c0b3e2-833f-4357-b514-7bf4fcdfda51",
+    "promptId": "c8d2f0e8-15b7-4b59-a0be-8be1f4014695",
+    "taskId": "bridge-task-17",
+    "status": "provider_acknowledged",
+    "turnId": "turn-3"
+  },
+  "turnResult": {
+    "sessionId": "a9c0b3e2-833f-4357-b514-7bf4fcdfda51",
+    "turnId": "turn-3",
+    "taskId": "bridge-task-17",
+    "promptId": "c8d2f0e8-15b7-4b59-a0be-8be1f4014695",
+    "status": "completed",
+    "text": "Tests pass.",
+    "gap": false,
+    "lastSequence": "42"
+  },
+  "pending": {
+    "request": {
+      "requestId": "approval-8",
+      "revision": "1",
+      "digest": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+      "type": "approval",
+      "sessionId": "a9c0b3e2-833f-4357-b514-7bf4fcdfda51",
+      "taskId": "bridge-task-17",
+      "promptId": "c8d2f0e8-15b7-4b59-a0be-8be1f4014695",
+      "turnId": "turn-3",
+      "command": "python3 -c 'print(\"BLUE\")'",
+      "workingDirectory": "/tmp/agent361-repo",
+      "permissionScope": "{\"sandbox_permissions\":\"require_escalated\"}",
+      "availableDecisions": ["approve_once", "reject"]
+    }
+  },
+  "events": {
+    "events": [{
+      "protocolVersion": "1.0",
+      "eventId": "018f0000-0000-7000-8000-000000000001",
+      "sequence": "42",
+      "sessionId": "a9c0b3e2-833f-4357-b514-7bf4fcdfda51",
+      "provider": "codex",
+      "taskId": "bridge-task-17",
+      "promptId": "c8d2f0e8-15b7-4b59-a0be-8be1f4014695",
+      "turnId": "turn-3",
+      "source": "provider",
+      "type": "turn.completed",
+      "payload": {"status": "completed"}
+    }],
+    "oldestSequence": "1",
+    "lastSequence": "42",
+    "nextSequence": "43",
+    "gap": false
+  }
+}

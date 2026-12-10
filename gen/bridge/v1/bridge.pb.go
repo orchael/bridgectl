@@ -2874,6 +2874,1226 @@ func (x *InterruptTurnResponse) GetProviderAccepted() bool {
 	return false
 }
 
+type GetAgentEventsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	AfterSequence uint64                 `protobuf:"varint,2,opt,name=after_sequence,json=afterSequence,proto3" json:"after_sequence,omitempty"`
+	Limit         uint32                 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentEventsRequest) Reset() {
+	*x = GetAgentEventsRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentEventsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentEventsRequest) ProtoMessage() {}
+
+func (x *GetAgentEventsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentEventsRequest.ProtoReflect.Descriptor instead.
+func (*GetAgentEventsRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *GetAgentEventsRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *GetAgentEventsRequest) GetAfterSequence() uint64 {
+	if x != nil {
+		return x.AfterSequence
+	}
+	return 0
+}
+
+func (x *GetAgentEventsRequest) GetLimit() uint32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type AgentEvent struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ProtocolVersion string                 `protobuf:"bytes,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	EventId         string                 `protobuf:"bytes,2,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	Sequence        uint64                 `protobuf:"varint,3,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	SessionId       string                 `protobuf:"bytes,4,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Provider        string                 `protobuf:"bytes,5,opt,name=provider,proto3" json:"provider,omitempty"`
+	TaskId          string                 `protobuf:"bytes,6,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	PromptId        string                 `protobuf:"bytes,7,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	TurnId          string                 `protobuf:"bytes,8,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	RequestId       string                 `protobuf:"bytes,9,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Timestamp       *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Source          string                 `protobuf:"bytes,11,opt,name=source,proto3" json:"source,omitempty"`
+	Type            string                 `protobuf:"bytes,12,opt,name=type,proto3" json:"type,omitempty"`
+	Payload         map[string]string      `protobuf:"bytes,13,rep,name=payload,proto3" json:"payload,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *AgentEvent) Reset() {
+	*x = AgentEvent{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentEvent) ProtoMessage() {}
+
+func (x *AgentEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentEvent.ProtoReflect.Descriptor instead.
+func (*AgentEvent) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *AgentEvent) GetProtocolVersion() string {
+	if x != nil {
+		return x.ProtocolVersion
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *AgentEvent) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetTimestamp() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Timestamp
+	}
+	return nil
+}
+
+func (x *AgentEvent) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetPayload() map[string]string {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+type GetAgentEventsResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Events         []*AgentEvent          `protobuf:"bytes,1,rep,name=events,proto3" json:"events,omitempty"`
+	OldestSequence uint64                 `protobuf:"varint,2,opt,name=oldest_sequence,json=oldestSequence,proto3" json:"oldest_sequence,omitempty"`
+	LastSequence   uint64                 `protobuf:"varint,3,opt,name=last_sequence,json=lastSequence,proto3" json:"last_sequence,omitempty"`
+	NextSequence   uint64                 `protobuf:"varint,4,opt,name=next_sequence,json=nextSequence,proto3" json:"next_sequence,omitempty"`
+	Gap            bool                   `protobuf:"varint,5,opt,name=gap,proto3" json:"gap,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GetAgentEventsResponse) Reset() {
+	*x = GetAgentEventsResponse{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentEventsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentEventsResponse) ProtoMessage() {}
+
+func (x *GetAgentEventsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentEventsResponse.ProtoReflect.Descriptor instead.
+func (*GetAgentEventsResponse) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *GetAgentEventsResponse) GetEvents() []*AgentEvent {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
+func (x *GetAgentEventsResponse) GetOldestSequence() uint64 {
+	if x != nil {
+		return x.OldestSequence
+	}
+	return 0
+}
+
+func (x *GetAgentEventsResponse) GetLastSequence() uint64 {
+	if x != nil {
+		return x.LastSequence
+	}
+	return 0
+}
+
+func (x *GetAgentEventsResponse) GetNextSequence() uint64 {
+	if x != nil {
+		return x.NextSequence
+	}
+	return 0
+}
+
+func (x *GetAgentEventsResponse) GetGap() bool {
+	if x != nil {
+		return x.Gap
+	}
+	return false
+}
+
+type GetAgentTurnResultRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	TurnId        string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentTurnResultRequest) Reset() {
+	*x = GetAgentTurnResultRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentTurnResultRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentTurnResultRequest) ProtoMessage() {}
+
+func (x *GetAgentTurnResultRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentTurnResultRequest.ProtoReflect.Descriptor instead.
+func (*GetAgentTurnResultRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *GetAgentTurnResultRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *GetAgentTurnResultRequest) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+type AgentTurnResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	TurnId        string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	TaskId        string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	PromptId      string                 `protobuf:"bytes,4,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	Status        string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"` // running, completed, failed, interrupted, unknown
+	Text          string                 `protobuf:"bytes,6,opt,name=text,proto3" json:"text,omitempty"`     // bounded redacted user-visible final message
+	Gap           bool                   `protobuf:"varint,7,opt,name=gap,proto3" json:"gap,omitempty"`
+	LastSequence  uint64                 `protobuf:"varint,8,opt,name=last_sequence,json=lastSequence,proto3" json:"last_sequence,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentTurnResult) Reset() {
+	*x = AgentTurnResult{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentTurnResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentTurnResult) ProtoMessage() {}
+
+func (x *AgentTurnResult) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentTurnResult.ProtoReflect.Descriptor instead.
+func (*AgentTurnResult) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *AgentTurnResult) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *AgentTurnResult) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+func (x *AgentTurnResult) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *AgentTurnResult) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+func (x *AgentTurnResult) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *AgentTurnResult) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *AgentTurnResult) GetGap() bool {
+	if x != nil {
+		return x.Gap
+	}
+	return false
+}
+
+func (x *AgentTurnResult) GetLastSequence() uint64 {
+	if x != nil {
+		return x.LastSequence
+	}
+	return 0
+}
+
+type SendAgentPromptRequest struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	SessionId         string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	PromptId          string                 `protobuf:"bytes,2,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	TaskId            string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	IdempotencyKey    string                 `protobuf:"bytes,4,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	Content           string                 `protobuf:"bytes,5,opt,name=content,proto3" json:"content,omitempty"`
+	ExecutionDeadline *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=execution_deadline,json=executionDeadline,proto3" json:"execution_deadline,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *SendAgentPromptRequest) Reset() {
+	*x = SendAgentPromptRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SendAgentPromptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SendAgentPromptRequest) ProtoMessage() {}
+
+func (x *SendAgentPromptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SendAgentPromptRequest.ProtoReflect.Descriptor instead.
+func (*SendAgentPromptRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *SendAgentPromptRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *SendAgentPromptRequest) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+func (x *SendAgentPromptRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *SendAgentPromptRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *SendAgentPromptRequest) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *SendAgentPromptRequest) GetExecutionDeadline() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExecutionDeadline
+	}
+	return nil
+}
+
+type GetAgentPromptRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	PromptId      string                 `protobuf:"bytes,2,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentPromptRequest) Reset() {
+	*x = GetAgentPromptRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentPromptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentPromptRequest) ProtoMessage() {}
+
+func (x *GetAgentPromptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentPromptRequest.ProtoReflect.Descriptor instead.
+func (*GetAgentPromptRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *GetAgentPromptRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *GetAgentPromptRequest) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+type AgentPromptState struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	PromptId      string                 `protobuf:"bytes,2,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	TaskId        string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Status        string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
+	TurnId        string                 `protobuf:"bytes,5,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	Code          string                 `protobuf:"bytes,6,opt,name=code,proto3" json:"code,omitempty"`
+	SubmittedAt   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=submitted_at,json=submittedAt,proto3" json:"submitted_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentPromptState) Reset() {
+	*x = AgentPromptState{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentPromptState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentPromptState) ProtoMessage() {}
+
+func (x *AgentPromptState) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentPromptState.ProtoReflect.Descriptor instead.
+func (*AgentPromptState) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *AgentPromptState) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *AgentPromptState) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+func (x *AgentPromptState) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *AgentPromptState) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *AgentPromptState) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+func (x *AgentPromptState) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *AgentPromptState) GetSubmittedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SubmittedAt
+	}
+	return nil
+}
+
+type GetAgentPendingRequestRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentPendingRequestRequest) Reset() {
+	*x = GetAgentPendingRequestRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentPendingRequestRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentPendingRequestRequest) ProtoMessage() {}
+
+func (x *GetAgentPendingRequestRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentPendingRequestRequest.ProtoReflect.Descriptor instead.
+func (*GetAgentPendingRequestRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *GetAgentPendingRequestRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type AgentPendingRequest struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	RequestId          string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Revision           uint64                 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Digest             string                 `protobuf:"bytes,3,opt,name=digest,proto3" json:"digest,omitempty"`
+	Type               string                 `protobuf:"bytes,4,opt,name=type,proto3" json:"type,omitempty"`
+	SessionId          string                 `protobuf:"bytes,5,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	TaskId             string                 `protobuf:"bytes,6,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	PromptId           string                 `protobuf:"bytes,7,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	TurnId             string                 `protobuf:"bytes,8,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	Question           string                 `protobuf:"bytes,9,opt,name=question,proto3" json:"question,omitempty"`
+	Choices            []string               `protobuf:"bytes,10,rep,name=choices,proto3" json:"choices,omitempty"`
+	MultipleChoice     bool                   `protobuf:"varint,11,opt,name=multiple_choice,json=multipleChoice,proto3" json:"multiple_choice,omitempty"`
+	FreeTextSupported  bool                   `protobuf:"varint,12,opt,name=free_text_supported,json=freeTextSupported,proto3" json:"free_text_supported,omitempty"`
+	Command            string                 `protobuf:"bytes,13,opt,name=command,proto3" json:"command,omitempty"`
+	WorkingDirectory   string                 `protobuf:"bytes,14,opt,name=working_directory,json=workingDirectory,proto3" json:"working_directory,omitempty"`
+	PermissionScope    string                 `protobuf:"bytes,15,opt,name=permission_scope,json=permissionScope,proto3" json:"permission_scope,omitempty"`
+	Justification      string                 `protobuf:"bytes,16,opt,name=justification,proto3" json:"justification,omitempty"`
+	AvailableDecisions []string               `protobuf:"bytes,17,rep,name=available_decisions,json=availableDecisions,proto3" json:"available_decisions,omitempty"`
+	CreatedAt          *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	ExpiresAt          *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *AgentPendingRequest) Reset() {
+	*x = AgentPendingRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentPendingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentPendingRequest) ProtoMessage() {}
+
+func (x *AgentPendingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentPendingRequest.ProtoReflect.Descriptor instead.
+func (*AgentPendingRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *AgentPendingRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *AgentPendingRequest) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetQuestion() string {
+	if x != nil {
+		return x.Question
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetChoices() []string {
+	if x != nil {
+		return x.Choices
+	}
+	return nil
+}
+
+func (x *AgentPendingRequest) GetMultipleChoice() bool {
+	if x != nil {
+		return x.MultipleChoice
+	}
+	return false
+}
+
+func (x *AgentPendingRequest) GetFreeTextSupported() bool {
+	if x != nil {
+		return x.FreeTextSupported
+	}
+	return false
+}
+
+func (x *AgentPendingRequest) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetWorkingDirectory() string {
+	if x != nil {
+		return x.WorkingDirectory
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetPermissionScope() string {
+	if x != nil {
+		return x.PermissionScope
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetJustification() string {
+	if x != nil {
+		return x.Justification
+	}
+	return ""
+}
+
+func (x *AgentPendingRequest) GetAvailableDecisions() []string {
+	if x != nil {
+		return x.AvailableDecisions
+	}
+	return nil
+}
+
+func (x *AgentPendingRequest) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *AgentPendingRequest) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type GetAgentPendingRequestResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Request       *AgentPendingRequest   `protobuf:"bytes,1,opt,name=request,proto3" json:"request,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAgentPendingRequestResponse) Reset() {
+	*x = GetAgentPendingRequestResponse{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAgentPendingRequestResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAgentPendingRequestResponse) ProtoMessage() {}
+
+func (x *GetAgentPendingRequestResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAgentPendingRequestResponse.ProtoReflect.Descriptor instead.
+func (*GetAgentPendingRequestResponse) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *GetAgentPendingRequestResponse) GetRequest() *AgentPendingRequest {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+type DecideAgentApprovalRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SessionId      string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	RequestId      string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Revision       uint64                 `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	Digest         string                 `protobuf:"bytes,4,opt,name=digest,proto3" json:"digest,omitempty"`
+	Decision       string                 `protobuf:"bytes,5,opt,name=decision,proto3" json:"decision,omitempty"` // approve_once or reject
+	IdempotencyKey string                 `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *DecideAgentApprovalRequest) Reset() {
+	*x = DecideAgentApprovalRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DecideAgentApprovalRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DecideAgentApprovalRequest) ProtoMessage() {}
+
+func (x *DecideAgentApprovalRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DecideAgentApprovalRequest.ProtoReflect.Descriptor instead.
+func (*DecideAgentApprovalRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *DecideAgentApprovalRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *DecideAgentApprovalRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *DecideAgentApprovalRequest) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *DecideAgentApprovalRequest) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
+}
+
+func (x *DecideAgentApprovalRequest) GetDecision() string {
+	if x != nil {
+		return x.Decision
+	}
+	return ""
+}
+
+func (x *DecideAgentApprovalRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type DecideAgentApprovalResponse struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Status               string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"` // accepted, delivery_unknown, rejected
+	Code                 string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	ProviderAcknowledged bool                   `protobuf:"varint,3,opt,name=provider_acknowledged,json=providerAcknowledged,proto3" json:"provider_acknowledged,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *DecideAgentApprovalResponse) Reset() {
+	*x = DecideAgentApprovalResponse{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DecideAgentApprovalResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DecideAgentApprovalResponse) ProtoMessage() {}
+
+func (x *DecideAgentApprovalResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DecideAgentApprovalResponse.ProtoReflect.Descriptor instead.
+func (*DecideAgentApprovalResponse) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *DecideAgentApprovalResponse) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *DecideAgentApprovalResponse) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *DecideAgentApprovalResponse) GetProviderAcknowledged() bool {
+	if x != nil {
+		return x.ProviderAcknowledged
+	}
+	return false
+}
+
+type AnswerAgentQuestionRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SessionId      string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	RequestId      string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Revision       uint64                 `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	Digest         string                 `protobuf:"bytes,4,opt,name=digest,proto3" json:"digest,omitempty"`
+	Answers        []string               `protobuf:"bytes,5,rep,name=answers,proto3" json:"answers,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AnswerAgentQuestionRequest) Reset() {
+	*x = AnswerAgentQuestionRequest{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnswerAgentQuestionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnswerAgentQuestionRequest) ProtoMessage() {}
+
+func (x *AnswerAgentQuestionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnswerAgentQuestionRequest.ProtoReflect.Descriptor instead.
+func (*AnswerAgentQuestionRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *AnswerAgentQuestionRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *AnswerAgentQuestionRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *AnswerAgentQuestionRequest) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *AnswerAgentQuestionRequest) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
+}
+
+func (x *AnswerAgentQuestionRequest) GetAnswers() []string {
+	if x != nil {
+		return x.Answers
+	}
+	return nil
+}
+
+func (x *AnswerAgentQuestionRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type AnswerAgentQuestionResponse struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Status               string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	Code                 string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	ProviderAcknowledged bool                   `protobuf:"varint,3,opt,name=provider_acknowledged,json=providerAcknowledged,proto3" json:"provider_acknowledged,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *AnswerAgentQuestionResponse) Reset() {
+	*x = AnswerAgentQuestionResponse{}
+	mi := &file_bridge_v1_bridge_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnswerAgentQuestionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnswerAgentQuestionResponse) ProtoMessage() {}
+
+func (x *AnswerAgentQuestionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_v1_bridge_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnswerAgentQuestionResponse.ProtoReflect.Descriptor instead.
+func (*AnswerAgentQuestionResponse) Descriptor() ([]byte, []int) {
+	return file_bridge_v1_bridge_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *AnswerAgentQuestionResponse) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *AnswerAgentQuestionResponse) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *AnswerAgentQuestionResponse) GetProviderAcknowledged() bool {
+	if x != nil {
+		return x.ProviderAcknowledged
+	}
+	return false
+}
+
 var File_bridge_v1_bridge_proto protoreflect.FileDescriptor
 
 const file_bridge_v1_bridge_proto_rawDesc = "" +
@@ -3099,7 +4319,130 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
 	"\aturn_id\x18\x02 \x01(\tR\x06turnId\"D\n" +
 	"\x15InterruptTurnResponse\x12+\n" +
-	"\x11provider_accepted\x18\x01 \x01(\bR\x10providerAccepted*\xd9\x01\n" +
+	"\x11provider_accepted\x18\x01 \x01(\bR\x10providerAccepted\"s\n" +
+	"\x15GetAgentEventsRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
+	"\x0eafter_sequence\x18\x02 \x01(\x04R\rafterSequence\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\"\xf7\x03\n" +
+	"\n" +
+	"AgentEvent\x12)\n" +
+	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x12\x19\n" +
+	"\bevent_id\x18\x02 \x01(\tR\aeventId\x12\x1a\n" +
+	"\bsequence\x18\x03 \x01(\x04R\bsequence\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x04 \x01(\tR\tsessionId\x12\x1a\n" +
+	"\bprovider\x18\x05 \x01(\tR\bprovider\x12\x17\n" +
+	"\atask_id\x18\x06 \x01(\tR\x06taskId\x12\x1b\n" +
+	"\tprompt_id\x18\a \x01(\tR\bpromptId\x12\x17\n" +
+	"\aturn_id\x18\b \x01(\tR\x06turnId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\t \x01(\tR\trequestId\x128\n" +
+	"\ttimestamp\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x16\n" +
+	"\x06source\x18\v \x01(\tR\x06source\x12\x12\n" +
+	"\x04type\x18\f \x01(\tR\x04type\x12<\n" +
+	"\apayload\x18\r \x03(\v2\".bridge.v1.AgentEvent.PayloadEntryR\apayload\x1a:\n" +
+	"\fPayloadEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcc\x01\n" +
+	"\x16GetAgentEventsResponse\x12-\n" +
+	"\x06events\x18\x01 \x03(\v2\x15.bridge.v1.AgentEventR\x06events\x12'\n" +
+	"\x0foldest_sequence\x18\x02 \x01(\x04R\x0eoldestSequence\x12#\n" +
+	"\rlast_sequence\x18\x03 \x01(\x04R\flastSequence\x12#\n" +
+	"\rnext_sequence\x18\x04 \x01(\x04R\fnextSequence\x12\x10\n" +
+	"\x03gap\x18\x05 \x01(\bR\x03gap\"S\n" +
+	"\x19GetAgentTurnResultRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
+	"\aturn_id\x18\x02 \x01(\tR\x06turnId\"\xe2\x01\n" +
+	"\x0fAgentTurnResult\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
+	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12\x17\n" +
+	"\atask_id\x18\x03 \x01(\tR\x06taskId\x12\x1b\n" +
+	"\tprompt_id\x18\x04 \x01(\tR\bpromptId\x12\x16\n" +
+	"\x06status\x18\x05 \x01(\tR\x06status\x12\x12\n" +
+	"\x04text\x18\x06 \x01(\tR\x04text\x12\x10\n" +
+	"\x03gap\x18\a \x01(\bR\x03gap\x12#\n" +
+	"\rlast_sequence\x18\b \x01(\x04R\flastSequence\"\xfb\x01\n" +
+	"\x16SendAgentPromptRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
+	"\tprompt_id\x18\x02 \x01(\tR\bpromptId\x12\x17\n" +
+	"\atask_id\x18\x03 \x01(\tR\x06taskId\x12'\n" +
+	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\x12\x18\n" +
+	"\acontent\x18\x05 \x01(\tR\acontent\x12I\n" +
+	"\x12execution_deadline\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x11executionDeadline\"S\n" +
+	"\x15GetAgentPromptRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
+	"\tprompt_id\x18\x02 \x01(\tR\bpromptId\"\xeb\x01\n" +
+	"\x10AgentPromptState\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
+	"\tprompt_id\x18\x02 \x01(\tR\bpromptId\x12\x17\n" +
+	"\atask_id\x18\x03 \x01(\tR\x06taskId\x12\x16\n" +
+	"\x06status\x18\x04 \x01(\tR\x06status\x12\x17\n" +
+	"\aturn_id\x18\x05 \x01(\tR\x06turnId\x12\x12\n" +
+	"\x04code\x18\x06 \x01(\tR\x04code\x12=\n" +
+	"\fsubmitted_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vsubmittedAt\">\n" +
+	"\x1dGetAgentPendingRequestRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"\xb8\x05\n" +
+	"\x13AgentPendingRequest\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision\x12\x16\n" +
+	"\x06digest\x18\x03 \x01(\tR\x06digest\x12\x12\n" +
+	"\x04type\x18\x04 \x01(\tR\x04type\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x05 \x01(\tR\tsessionId\x12\x17\n" +
+	"\atask_id\x18\x06 \x01(\tR\x06taskId\x12\x1b\n" +
+	"\tprompt_id\x18\a \x01(\tR\bpromptId\x12\x17\n" +
+	"\aturn_id\x18\b \x01(\tR\x06turnId\x12\x1a\n" +
+	"\bquestion\x18\t \x01(\tR\bquestion\x12\x18\n" +
+	"\achoices\x18\n" +
+	" \x03(\tR\achoices\x12'\n" +
+	"\x0fmultiple_choice\x18\v \x01(\bR\x0emultipleChoice\x12.\n" +
+	"\x13free_text_supported\x18\f \x01(\bR\x11freeTextSupported\x12\x18\n" +
+	"\acommand\x18\r \x01(\tR\acommand\x12+\n" +
+	"\x11working_directory\x18\x0e \x01(\tR\x10workingDirectory\x12)\n" +
+	"\x10permission_scope\x18\x0f \x01(\tR\x0fpermissionScope\x12$\n" +
+	"\rjustification\x18\x10 \x01(\tR\rjustification\x12/\n" +
+	"\x13available_decisions\x18\x11 \x03(\tR\x12availableDecisions\x129\n" +
+	"\n" +
+	"created_at\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"expires_at\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"Z\n" +
+	"\x1eGetAgentPendingRequestResponse\x128\n" +
+	"\arequest\x18\x01 \x01(\v2\x1e.bridge.v1.AgentPendingRequestR\arequest\"\xd3\x01\n" +
+	"\x1aDecideAgentApprovalRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tR\trequestId\x12\x1a\n" +
+	"\brevision\x18\x03 \x01(\x04R\brevision\x12\x16\n" +
+	"\x06digest\x18\x04 \x01(\tR\x06digest\x12\x1a\n" +
+	"\bdecision\x18\x05 \x01(\tR\bdecision\x12'\n" +
+	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\"~\n" +
+	"\x1bDecideAgentApprovalResponse\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\x123\n" +
+	"\x15provider_acknowledged\x18\x03 \x01(\bR\x14providerAcknowledged\"\xd1\x01\n" +
+	"\x1aAnswerAgentQuestionRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tR\trequestId\x12\x1a\n" +
+	"\brevision\x18\x03 \x01(\x04R\brevision\x12\x16\n" +
+	"\x06digest\x18\x04 \x01(\tR\x06digest\x12\x18\n" +
+	"\aanswers\x18\x05 \x03(\tR\aanswers\x12'\n" +
+	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\"~\n" +
+	"\x1bAnswerAgentQuestionResponse\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\x123\n" +
+	"\x15provider_acknowledged\x18\x03 \x01(\bR\x14providerAcknowledged*\xd9\x01\n" +
 	"\rSessionStatus\x12\x1e\n" +
 	"\x1aSESSION_STATUS_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17SESSION_STATUS_STARTING\x10\x01\x12\x1a\n" +
@@ -3122,15 +4465,21 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\x17ATTACH_EVENT_TYPE_ERROR\x10\x05\x12\x1e\n" +
 	"\x1aATTACH_EVENT_TYPE_THINKING\x10\x06\x12$\n" +
 	" ATTACH_EVENT_TYPE_WRITER_CLAIMED\x10\a\x12%\n" +
-	"!ATTACH_EVENT_TYPE_WRITER_RELEASED\x10\b2\xb0\n" +
-	"\n" +
+	"!ATTACH_EVENT_TYPE_WRITER_RELEASED\x10\b2\xbe\x0f\n" +
 	"\rBridgeService\x12O\n" +
 	"\fStartSession\x12\x1e.bridge.v1.StartSessionRequest\x1a\x1f.bridge.v1.StartSessionResponse\x12L\n" +
 	"\vStopSession\x12\x1d.bridge.v1.StopSessionRequest\x1a\x1e.bridge.v1.StopSessionResponse\x12I\n" +
 	"\n" +
 	"GetSession\x12\x1c.bridge.v1.GetSessionRequest\x1a\x1d.bridge.v1.GetSessionResponse\x12g\n" +
 	"\x14GetAgentCapabilities\x12&.bridge.v1.GetAgentCapabilitiesRequest\x1a'.bridge.v1.GetAgentCapabilitiesResponse\x12R\n" +
-	"\rInterruptTurn\x12\x1f.bridge.v1.InterruptTurnRequest\x1a .bridge.v1.InterruptTurnResponse\x12O\n" +
+	"\rInterruptTurn\x12\x1f.bridge.v1.InterruptTurnRequest\x1a .bridge.v1.InterruptTurnResponse\x12U\n" +
+	"\x0eGetAgentEvents\x12 .bridge.v1.GetAgentEventsRequest\x1a!.bridge.v1.GetAgentEventsResponse\x12V\n" +
+	"\x12GetAgentTurnResult\x12$.bridge.v1.GetAgentTurnResultRequest\x1a\x1a.bridge.v1.AgentTurnResult\x12Q\n" +
+	"\x0fSendAgentPrompt\x12!.bridge.v1.SendAgentPromptRequest\x1a\x1b.bridge.v1.AgentPromptState\x12O\n" +
+	"\x0eGetAgentPrompt\x12 .bridge.v1.GetAgentPromptRequest\x1a\x1b.bridge.v1.AgentPromptState\x12m\n" +
+	"\x16GetAgentPendingRequest\x12(.bridge.v1.GetAgentPendingRequestRequest\x1a).bridge.v1.GetAgentPendingRequestResponse\x12d\n" +
+	"\x13DecideAgentApproval\x12%.bridge.v1.DecideAgentApprovalRequest\x1a&.bridge.v1.DecideAgentApprovalResponse\x12d\n" +
+	"\x13AnswerAgentQuestion\x12%.bridge.v1.AnswerAgentQuestionRequest\x1a&.bridge.v1.AnswerAgentQuestionResponse\x12O\n" +
 	"\fListSessions\x12\x1e.bridge.v1.ListSessionsRequest\x1a\x1f.bridge.v1.ListSessionsResponse\x12X\n" +
 	"\x0fDiagnoseSession\x12!.bridge.v1.DiagnoseSessionRequest\x1a\".bridge.v1.DiagnoseSessionResponse\x12Q\n" +
 	"\rAttachSession\x12\x1f.bridge.v1.AttachSessionRequest\x1a\x1d.bridge.v1.AttachSessionEvent0\x01\x12I\n" +
@@ -3159,114 +4508,152 @@ func file_bridge_v1_bridge_proto_rawDescGZIP() []byte {
 }
 
 var file_bridge_v1_bridge_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_bridge_v1_bridge_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
+var file_bridge_v1_bridge_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
 var file_bridge_v1_bridge_proto_goTypes = []any{
-	(SessionStatus)(0),                   // 0: bridge.v1.SessionStatus
-	(AttachRole)(0),                      // 1: bridge.v1.AttachRole
-	(AttachEventType)(0),                 // 2: bridge.v1.AttachEventType
-	(*StartSessionRequest)(nil),          // 3: bridge.v1.StartSessionRequest
-	(*StartSessionResponse)(nil),         // 4: bridge.v1.StartSessionResponse
-	(*StopSessionRequest)(nil),           // 5: bridge.v1.StopSessionRequest
-	(*StopSessionResponse)(nil),          // 6: bridge.v1.StopSessionResponse
-	(*GetSessionRequest)(nil),            // 7: bridge.v1.GetSessionRequest
-	(*GetSessionResponse)(nil),           // 8: bridge.v1.GetSessionResponse
-	(*SessionInteraction)(nil),           // 9: bridge.v1.SessionInteraction
-	(*PendingInteractionRequest)(nil),    // 10: bridge.v1.PendingInteractionRequest
-	(*DiagnoseSessionRequest)(nil),       // 11: bridge.v1.DiagnoseSessionRequest
-	(*DiagnoseSessionResponse)(nil),      // 12: bridge.v1.DiagnoseSessionResponse
-	(*InteractionCapability)(nil),        // 13: bridge.v1.InteractionCapability
-	(*ListSessionsRequest)(nil),          // 14: bridge.v1.ListSessionsRequest
-	(*ListSessionsResponse)(nil),         // 15: bridge.v1.ListSessionsResponse
-	(*AttachSessionRequest)(nil),         // 16: bridge.v1.AttachSessionRequest
-	(*AttachSessionEvent)(nil),           // 17: bridge.v1.AttachSessionEvent
-	(*WriteInputRequest)(nil),            // 18: bridge.v1.WriteInputRequest
-	(*WriteInputResponse)(nil),           // 19: bridge.v1.WriteInputResponse
-	(*ResizeSessionRequest)(nil),         // 20: bridge.v1.ResizeSessionRequest
-	(*ResizeSessionResponse)(nil),        // 21: bridge.v1.ResizeSessionResponse
-	(*ClaimWriterRequest)(nil),           // 22: bridge.v1.ClaimWriterRequest
-	(*ClaimWriterResponse)(nil),          // 23: bridge.v1.ClaimWriterResponse
-	(*ReleaseWriterRequest)(nil),         // 24: bridge.v1.ReleaseWriterRequest
-	(*ReleaseWriterResponse)(nil),        // 25: bridge.v1.ReleaseWriterResponse
-	(*HealthRequest)(nil),                // 26: bridge.v1.HealthRequest
-	(*HealthResponse)(nil),               // 27: bridge.v1.HealthResponse
-	(*ProviderHealth)(nil),               // 28: bridge.v1.ProviderHealth
-	(*ListProvidersRequest)(nil),         // 29: bridge.v1.ListProvidersRequest
-	(*ListProvidersResponse)(nil),        // 30: bridge.v1.ListProvidersResponse
-	(*ProviderInfo)(nil),                 // 31: bridge.v1.ProviderInfo
-	(*RegisterJWTKeyRequest)(nil),        // 32: bridge.v1.RegisterJWTKeyRequest
-	(*RegisterJWTKeyResponse)(nil),       // 33: bridge.v1.RegisterJWTKeyResponse
-	(*EnrollClientRequest)(nil),          // 34: bridge.v1.EnrollClientRequest
-	(*EnrollClientResponse)(nil),         // 35: bridge.v1.EnrollClientResponse
-	(*TelemetrySegment)(nil),             // 36: bridge.v1.TelemetrySegment
-	(*TelemetryAck)(nil),                 // 37: bridge.v1.TelemetryAck
-	(*GetAgentCapabilitiesRequest)(nil),  // 38: bridge.v1.GetAgentCapabilitiesRequest
-	(*AgentControlCapabilities)(nil),     // 39: bridge.v1.AgentControlCapabilities
-	(*GetAgentCapabilitiesResponse)(nil), // 40: bridge.v1.GetAgentCapabilitiesResponse
-	(*InterruptTurnRequest)(nil),         // 41: bridge.v1.InterruptTurnRequest
-	(*InterruptTurnResponse)(nil),        // 42: bridge.v1.InterruptTurnResponse
-	nil,                                  // 43: bridge.v1.StartSessionRequest.AgentOptsEntry
-	(*timestamppb.Timestamp)(nil),        // 44: google.protobuf.Timestamp
+	(SessionStatus)(0),                     // 0: bridge.v1.SessionStatus
+	(AttachRole)(0),                        // 1: bridge.v1.AttachRole
+	(AttachEventType)(0),                   // 2: bridge.v1.AttachEventType
+	(*StartSessionRequest)(nil),            // 3: bridge.v1.StartSessionRequest
+	(*StartSessionResponse)(nil),           // 4: bridge.v1.StartSessionResponse
+	(*StopSessionRequest)(nil),             // 5: bridge.v1.StopSessionRequest
+	(*StopSessionResponse)(nil),            // 6: bridge.v1.StopSessionResponse
+	(*GetSessionRequest)(nil),              // 7: bridge.v1.GetSessionRequest
+	(*GetSessionResponse)(nil),             // 8: bridge.v1.GetSessionResponse
+	(*SessionInteraction)(nil),             // 9: bridge.v1.SessionInteraction
+	(*PendingInteractionRequest)(nil),      // 10: bridge.v1.PendingInteractionRequest
+	(*DiagnoseSessionRequest)(nil),         // 11: bridge.v1.DiagnoseSessionRequest
+	(*DiagnoseSessionResponse)(nil),        // 12: bridge.v1.DiagnoseSessionResponse
+	(*InteractionCapability)(nil),          // 13: bridge.v1.InteractionCapability
+	(*ListSessionsRequest)(nil),            // 14: bridge.v1.ListSessionsRequest
+	(*ListSessionsResponse)(nil),           // 15: bridge.v1.ListSessionsResponse
+	(*AttachSessionRequest)(nil),           // 16: bridge.v1.AttachSessionRequest
+	(*AttachSessionEvent)(nil),             // 17: bridge.v1.AttachSessionEvent
+	(*WriteInputRequest)(nil),              // 18: bridge.v1.WriteInputRequest
+	(*WriteInputResponse)(nil),             // 19: bridge.v1.WriteInputResponse
+	(*ResizeSessionRequest)(nil),           // 20: bridge.v1.ResizeSessionRequest
+	(*ResizeSessionResponse)(nil),          // 21: bridge.v1.ResizeSessionResponse
+	(*ClaimWriterRequest)(nil),             // 22: bridge.v1.ClaimWriterRequest
+	(*ClaimWriterResponse)(nil),            // 23: bridge.v1.ClaimWriterResponse
+	(*ReleaseWriterRequest)(nil),           // 24: bridge.v1.ReleaseWriterRequest
+	(*ReleaseWriterResponse)(nil),          // 25: bridge.v1.ReleaseWriterResponse
+	(*HealthRequest)(nil),                  // 26: bridge.v1.HealthRequest
+	(*HealthResponse)(nil),                 // 27: bridge.v1.HealthResponse
+	(*ProviderHealth)(nil),                 // 28: bridge.v1.ProviderHealth
+	(*ListProvidersRequest)(nil),           // 29: bridge.v1.ListProvidersRequest
+	(*ListProvidersResponse)(nil),          // 30: bridge.v1.ListProvidersResponse
+	(*ProviderInfo)(nil),                   // 31: bridge.v1.ProviderInfo
+	(*RegisterJWTKeyRequest)(nil),          // 32: bridge.v1.RegisterJWTKeyRequest
+	(*RegisterJWTKeyResponse)(nil),         // 33: bridge.v1.RegisterJWTKeyResponse
+	(*EnrollClientRequest)(nil),            // 34: bridge.v1.EnrollClientRequest
+	(*EnrollClientResponse)(nil),           // 35: bridge.v1.EnrollClientResponse
+	(*TelemetrySegment)(nil),               // 36: bridge.v1.TelemetrySegment
+	(*TelemetryAck)(nil),                   // 37: bridge.v1.TelemetryAck
+	(*GetAgentCapabilitiesRequest)(nil),    // 38: bridge.v1.GetAgentCapabilitiesRequest
+	(*AgentControlCapabilities)(nil),       // 39: bridge.v1.AgentControlCapabilities
+	(*GetAgentCapabilitiesResponse)(nil),   // 40: bridge.v1.GetAgentCapabilitiesResponse
+	(*InterruptTurnRequest)(nil),           // 41: bridge.v1.InterruptTurnRequest
+	(*InterruptTurnResponse)(nil),          // 42: bridge.v1.InterruptTurnResponse
+	(*GetAgentEventsRequest)(nil),          // 43: bridge.v1.GetAgentEventsRequest
+	(*AgentEvent)(nil),                     // 44: bridge.v1.AgentEvent
+	(*GetAgentEventsResponse)(nil),         // 45: bridge.v1.GetAgentEventsResponse
+	(*GetAgentTurnResultRequest)(nil),      // 46: bridge.v1.GetAgentTurnResultRequest
+	(*AgentTurnResult)(nil),                // 47: bridge.v1.AgentTurnResult
+	(*SendAgentPromptRequest)(nil),         // 48: bridge.v1.SendAgentPromptRequest
+	(*GetAgentPromptRequest)(nil),          // 49: bridge.v1.GetAgentPromptRequest
+	(*AgentPromptState)(nil),               // 50: bridge.v1.AgentPromptState
+	(*GetAgentPendingRequestRequest)(nil),  // 51: bridge.v1.GetAgentPendingRequestRequest
+	(*AgentPendingRequest)(nil),            // 52: bridge.v1.AgentPendingRequest
+	(*GetAgentPendingRequestResponse)(nil), // 53: bridge.v1.GetAgentPendingRequestResponse
+	(*DecideAgentApprovalRequest)(nil),     // 54: bridge.v1.DecideAgentApprovalRequest
+	(*DecideAgentApprovalResponse)(nil),    // 55: bridge.v1.DecideAgentApprovalResponse
+	(*AnswerAgentQuestionRequest)(nil),     // 56: bridge.v1.AnswerAgentQuestionRequest
+	(*AnswerAgentQuestionResponse)(nil),    // 57: bridge.v1.AnswerAgentQuestionResponse
+	nil,                                    // 58: bridge.v1.StartSessionRequest.AgentOptsEntry
+	nil,                                    // 59: bridge.v1.AgentEvent.PayloadEntry
+	(*timestamppb.Timestamp)(nil),          // 60: google.protobuf.Timestamp
 }
 var file_bridge_v1_bridge_proto_depIdxs = []int32{
-	43, // 0: bridge.v1.StartSessionRequest.agent_opts:type_name -> bridge.v1.StartSessionRequest.AgentOptsEntry
+	58, // 0: bridge.v1.StartSessionRequest.agent_opts:type_name -> bridge.v1.StartSessionRequest.AgentOptsEntry
 	0,  // 1: bridge.v1.StartSessionResponse.status:type_name -> bridge.v1.SessionStatus
-	44, // 2: bridge.v1.StartSessionResponse.created_at:type_name -> google.protobuf.Timestamp
+	60, // 2: bridge.v1.StartSessionResponse.created_at:type_name -> google.protobuf.Timestamp
 	0,  // 3: bridge.v1.StopSessionResponse.status:type_name -> bridge.v1.SessionStatus
 	0,  // 4: bridge.v1.GetSessionResponse.status:type_name -> bridge.v1.SessionStatus
-	44, // 5: bridge.v1.GetSessionResponse.created_at:type_name -> google.protobuf.Timestamp
-	44, // 6: bridge.v1.GetSessionResponse.stopped_at:type_name -> google.protobuf.Timestamp
+	60, // 5: bridge.v1.GetSessionResponse.created_at:type_name -> google.protobuf.Timestamp
+	60, // 6: bridge.v1.GetSessionResponse.stopped_at:type_name -> google.protobuf.Timestamp
 	9,  // 7: bridge.v1.GetSessionResponse.interaction:type_name -> bridge.v1.SessionInteraction
-	44, // 8: bridge.v1.SessionInteraction.updated_at:type_name -> google.protobuf.Timestamp
-	44, // 9: bridge.v1.SessionInteraction.last_activity_at:type_name -> google.protobuf.Timestamp
+	60, // 8: bridge.v1.SessionInteraction.updated_at:type_name -> google.protobuf.Timestamp
+	60, // 9: bridge.v1.SessionInteraction.last_activity_at:type_name -> google.protobuf.Timestamp
 	10, // 10: bridge.v1.SessionInteraction.pending_request:type_name -> bridge.v1.PendingInteractionRequest
 	13, // 11: bridge.v1.SessionInteraction.capability:type_name -> bridge.v1.InteractionCapability
 	8,  // 12: bridge.v1.ListSessionsResponse.sessions:type_name -> bridge.v1.GetSessionResponse
 	1,  // 13: bridge.v1.AttachSessionRequest.role:type_name -> bridge.v1.AttachRole
 	2,  // 14: bridge.v1.AttachSessionEvent.type:type_name -> bridge.v1.AttachEventType
-	44, // 15: bridge.v1.AttachSessionEvent.timestamp:type_name -> google.protobuf.Timestamp
+	60, // 15: bridge.v1.AttachSessionEvent.timestamp:type_name -> google.protobuf.Timestamp
 	28, // 16: bridge.v1.HealthResponse.providers:type_name -> bridge.v1.ProviderHealth
 	31, // 17: bridge.v1.ListProvidersResponse.providers:type_name -> bridge.v1.ProviderInfo
-	44, // 18: bridge.v1.EnrollClientResponse.expires:type_name -> google.protobuf.Timestamp
+	60, // 18: bridge.v1.EnrollClientResponse.expires:type_name -> google.protobuf.Timestamp
 	39, // 19: bridge.v1.GetAgentCapabilitiesResponse.capabilities:type_name -> bridge.v1.AgentControlCapabilities
-	3,  // 20: bridge.v1.BridgeService.StartSession:input_type -> bridge.v1.StartSessionRequest
-	5,  // 21: bridge.v1.BridgeService.StopSession:input_type -> bridge.v1.StopSessionRequest
-	7,  // 22: bridge.v1.BridgeService.GetSession:input_type -> bridge.v1.GetSessionRequest
-	38, // 23: bridge.v1.BridgeService.GetAgentCapabilities:input_type -> bridge.v1.GetAgentCapabilitiesRequest
-	41, // 24: bridge.v1.BridgeService.InterruptTurn:input_type -> bridge.v1.InterruptTurnRequest
-	14, // 25: bridge.v1.BridgeService.ListSessions:input_type -> bridge.v1.ListSessionsRequest
-	11, // 26: bridge.v1.BridgeService.DiagnoseSession:input_type -> bridge.v1.DiagnoseSessionRequest
-	16, // 27: bridge.v1.BridgeService.AttachSession:input_type -> bridge.v1.AttachSessionRequest
-	18, // 28: bridge.v1.BridgeService.WriteInput:input_type -> bridge.v1.WriteInputRequest
-	20, // 29: bridge.v1.BridgeService.ResizeSession:input_type -> bridge.v1.ResizeSessionRequest
-	22, // 30: bridge.v1.BridgeService.ClaimWriter:input_type -> bridge.v1.ClaimWriterRequest
-	24, // 31: bridge.v1.BridgeService.ReleaseWriter:input_type -> bridge.v1.ReleaseWriterRequest
-	26, // 32: bridge.v1.BridgeService.Health:input_type -> bridge.v1.HealthRequest
-	29, // 33: bridge.v1.BridgeService.ListProviders:input_type -> bridge.v1.ListProvidersRequest
-	32, // 34: bridge.v1.BridgeService.RegisterJWTKey:input_type -> bridge.v1.RegisterJWTKeyRequest
-	34, // 35: bridge.v1.BridgeService.EnrollClient:input_type -> bridge.v1.EnrollClientRequest
-	36, // 36: bridge.v1.TelemetryCollectorService.StreamSegments:input_type -> bridge.v1.TelemetrySegment
-	4,  // 37: bridge.v1.BridgeService.StartSession:output_type -> bridge.v1.StartSessionResponse
-	6,  // 38: bridge.v1.BridgeService.StopSession:output_type -> bridge.v1.StopSessionResponse
-	8,  // 39: bridge.v1.BridgeService.GetSession:output_type -> bridge.v1.GetSessionResponse
-	40, // 40: bridge.v1.BridgeService.GetAgentCapabilities:output_type -> bridge.v1.GetAgentCapabilitiesResponse
-	42, // 41: bridge.v1.BridgeService.InterruptTurn:output_type -> bridge.v1.InterruptTurnResponse
-	15, // 42: bridge.v1.BridgeService.ListSessions:output_type -> bridge.v1.ListSessionsResponse
-	12, // 43: bridge.v1.BridgeService.DiagnoseSession:output_type -> bridge.v1.DiagnoseSessionResponse
-	17, // 44: bridge.v1.BridgeService.AttachSession:output_type -> bridge.v1.AttachSessionEvent
-	19, // 45: bridge.v1.BridgeService.WriteInput:output_type -> bridge.v1.WriteInputResponse
-	21, // 46: bridge.v1.BridgeService.ResizeSession:output_type -> bridge.v1.ResizeSessionResponse
-	23, // 47: bridge.v1.BridgeService.ClaimWriter:output_type -> bridge.v1.ClaimWriterResponse
-	25, // 48: bridge.v1.BridgeService.ReleaseWriter:output_type -> bridge.v1.ReleaseWriterResponse
-	27, // 49: bridge.v1.BridgeService.Health:output_type -> bridge.v1.HealthResponse
-	30, // 50: bridge.v1.BridgeService.ListProviders:output_type -> bridge.v1.ListProvidersResponse
-	33, // 51: bridge.v1.BridgeService.RegisterJWTKey:output_type -> bridge.v1.RegisterJWTKeyResponse
-	35, // 52: bridge.v1.BridgeService.EnrollClient:output_type -> bridge.v1.EnrollClientResponse
-	37, // 53: bridge.v1.TelemetryCollectorService.StreamSegments:output_type -> bridge.v1.TelemetryAck
-	37, // [37:54] is the sub-list for method output_type
-	20, // [20:37] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	60, // 20: bridge.v1.AgentEvent.timestamp:type_name -> google.protobuf.Timestamp
+	59, // 21: bridge.v1.AgentEvent.payload:type_name -> bridge.v1.AgentEvent.PayloadEntry
+	44, // 22: bridge.v1.GetAgentEventsResponse.events:type_name -> bridge.v1.AgentEvent
+	60, // 23: bridge.v1.SendAgentPromptRequest.execution_deadline:type_name -> google.protobuf.Timestamp
+	60, // 24: bridge.v1.AgentPromptState.submitted_at:type_name -> google.protobuf.Timestamp
+	60, // 25: bridge.v1.AgentPendingRequest.created_at:type_name -> google.protobuf.Timestamp
+	60, // 26: bridge.v1.AgentPendingRequest.expires_at:type_name -> google.protobuf.Timestamp
+	52, // 27: bridge.v1.GetAgentPendingRequestResponse.request:type_name -> bridge.v1.AgentPendingRequest
+	3,  // 28: bridge.v1.BridgeService.StartSession:input_type -> bridge.v1.StartSessionRequest
+	5,  // 29: bridge.v1.BridgeService.StopSession:input_type -> bridge.v1.StopSessionRequest
+	7,  // 30: bridge.v1.BridgeService.GetSession:input_type -> bridge.v1.GetSessionRequest
+	38, // 31: bridge.v1.BridgeService.GetAgentCapabilities:input_type -> bridge.v1.GetAgentCapabilitiesRequest
+	41, // 32: bridge.v1.BridgeService.InterruptTurn:input_type -> bridge.v1.InterruptTurnRequest
+	43, // 33: bridge.v1.BridgeService.GetAgentEvents:input_type -> bridge.v1.GetAgentEventsRequest
+	46, // 34: bridge.v1.BridgeService.GetAgentTurnResult:input_type -> bridge.v1.GetAgentTurnResultRequest
+	48, // 35: bridge.v1.BridgeService.SendAgentPrompt:input_type -> bridge.v1.SendAgentPromptRequest
+	49, // 36: bridge.v1.BridgeService.GetAgentPrompt:input_type -> bridge.v1.GetAgentPromptRequest
+	51, // 37: bridge.v1.BridgeService.GetAgentPendingRequest:input_type -> bridge.v1.GetAgentPendingRequestRequest
+	54, // 38: bridge.v1.BridgeService.DecideAgentApproval:input_type -> bridge.v1.DecideAgentApprovalRequest
+	56, // 39: bridge.v1.BridgeService.AnswerAgentQuestion:input_type -> bridge.v1.AnswerAgentQuestionRequest
+	14, // 40: bridge.v1.BridgeService.ListSessions:input_type -> bridge.v1.ListSessionsRequest
+	11, // 41: bridge.v1.BridgeService.DiagnoseSession:input_type -> bridge.v1.DiagnoseSessionRequest
+	16, // 42: bridge.v1.BridgeService.AttachSession:input_type -> bridge.v1.AttachSessionRequest
+	18, // 43: bridge.v1.BridgeService.WriteInput:input_type -> bridge.v1.WriteInputRequest
+	20, // 44: bridge.v1.BridgeService.ResizeSession:input_type -> bridge.v1.ResizeSessionRequest
+	22, // 45: bridge.v1.BridgeService.ClaimWriter:input_type -> bridge.v1.ClaimWriterRequest
+	24, // 46: bridge.v1.BridgeService.ReleaseWriter:input_type -> bridge.v1.ReleaseWriterRequest
+	26, // 47: bridge.v1.BridgeService.Health:input_type -> bridge.v1.HealthRequest
+	29, // 48: bridge.v1.BridgeService.ListProviders:input_type -> bridge.v1.ListProvidersRequest
+	32, // 49: bridge.v1.BridgeService.RegisterJWTKey:input_type -> bridge.v1.RegisterJWTKeyRequest
+	34, // 50: bridge.v1.BridgeService.EnrollClient:input_type -> bridge.v1.EnrollClientRequest
+	36, // 51: bridge.v1.TelemetryCollectorService.StreamSegments:input_type -> bridge.v1.TelemetrySegment
+	4,  // 52: bridge.v1.BridgeService.StartSession:output_type -> bridge.v1.StartSessionResponse
+	6,  // 53: bridge.v1.BridgeService.StopSession:output_type -> bridge.v1.StopSessionResponse
+	8,  // 54: bridge.v1.BridgeService.GetSession:output_type -> bridge.v1.GetSessionResponse
+	40, // 55: bridge.v1.BridgeService.GetAgentCapabilities:output_type -> bridge.v1.GetAgentCapabilitiesResponse
+	42, // 56: bridge.v1.BridgeService.InterruptTurn:output_type -> bridge.v1.InterruptTurnResponse
+	45, // 57: bridge.v1.BridgeService.GetAgentEvents:output_type -> bridge.v1.GetAgentEventsResponse
+	47, // 58: bridge.v1.BridgeService.GetAgentTurnResult:output_type -> bridge.v1.AgentTurnResult
+	50, // 59: bridge.v1.BridgeService.SendAgentPrompt:output_type -> bridge.v1.AgentPromptState
+	50, // 60: bridge.v1.BridgeService.GetAgentPrompt:output_type -> bridge.v1.AgentPromptState
+	53, // 61: bridge.v1.BridgeService.GetAgentPendingRequest:output_type -> bridge.v1.GetAgentPendingRequestResponse
+	55, // 62: bridge.v1.BridgeService.DecideAgentApproval:output_type -> bridge.v1.DecideAgentApprovalResponse
+	57, // 63: bridge.v1.BridgeService.AnswerAgentQuestion:output_type -> bridge.v1.AnswerAgentQuestionResponse
+	15, // 64: bridge.v1.BridgeService.ListSessions:output_type -> bridge.v1.ListSessionsResponse
+	12, // 65: bridge.v1.BridgeService.DiagnoseSession:output_type -> bridge.v1.DiagnoseSessionResponse
+	17, // 66: bridge.v1.BridgeService.AttachSession:output_type -> bridge.v1.AttachSessionEvent
+	19, // 67: bridge.v1.BridgeService.WriteInput:output_type -> bridge.v1.WriteInputResponse
+	21, // 68: bridge.v1.BridgeService.ResizeSession:output_type -> bridge.v1.ResizeSessionResponse
+	23, // 69: bridge.v1.BridgeService.ClaimWriter:output_type -> bridge.v1.ClaimWriterResponse
+	25, // 70: bridge.v1.BridgeService.ReleaseWriter:output_type -> bridge.v1.ReleaseWriterResponse
+	27, // 71: bridge.v1.BridgeService.Health:output_type -> bridge.v1.HealthResponse
+	30, // 72: bridge.v1.BridgeService.ListProviders:output_type -> bridge.v1.ListProvidersResponse
+	33, // 73: bridge.v1.BridgeService.RegisterJWTKey:output_type -> bridge.v1.RegisterJWTKeyResponse
+	35, // 74: bridge.v1.BridgeService.EnrollClient:output_type -> bridge.v1.EnrollClientResponse
+	37, // 75: bridge.v1.TelemetryCollectorService.StreamSegments:output_type -> bridge.v1.TelemetryAck
+	52, // [52:76] is the sub-list for method output_type
+	28, // [28:52] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_bridge_v1_bridge_proto_init() }
@@ -3280,7 +4667,7 @@ func file_bridge_v1_bridge_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bridge_v1_bridge_proto_rawDesc), len(file_bridge_v1_bridge_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   41,
+			NumMessages:   57,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

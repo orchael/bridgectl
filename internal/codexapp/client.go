@@ -32,6 +32,15 @@ const dialTimeout = 10 * time.Second
 // Pending responses are JSON-RPC answers to an outstanding request. Instruct is
 // a separate explicit operation; no remote operation writes terminal bytes.
 type ResponseClient struct {
+	sessionID           string
+	eventSink           func(bridge.AgentEvent) error
+	journalFailed       bool
+	rejectDecision      string
+	everConnected       bool
+	pendingTaskID       string
+	pendingPromptID     string
+	activeTaskID        string
+	activePromptID      string
 	lastActivityState   bridge.InteractionStateValue
 	activity            bridge.ActivityBuffer
 	turnID              string
@@ -49,8 +58,11 @@ type ResponseClient struct {
 	state              observerState
 	requestID          json.RawMessage
 	questionID         string
+	pendingDetail      *bridge.AgentPendingRequest
 	approval           bool
 	submitted          bool
+	remoteSubmitted    bool
+	remoteDecision     string
 	// answered records, per live relay connection, the RPC ids Bridge (not
 	// the attached TUI) answered, so a delayed TUI answer to any of them is
 	// dropped instead of reaching Codex as a second response, even after the
@@ -66,7 +78,12 @@ type rpcResult struct {
 	owner      *websocket.Conn
 	threadID   string
 	generation uint64
-	ch         chan error
+	ch         chan rpcOutcome
+}
+
+type rpcOutcome struct {
+	turnID string
+	err    error
 }
 
 // AgentControlCapabilities describes the subset this TUI relay can support
@@ -77,6 +94,9 @@ func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilit
 	defer c.mu.Unlock()
 	if c.closed || c.conn == nil || c.state.threadID == "" {
 		return bridge.AgentControlCapabilities{}
+	}
+	if c.journalFailed {
+		return bridge.AgentControlCapabilities{ControlLevel: "observation_only"}
 	}
 	interruptSupported := c.state.status.Type != threadStatusActive || c.turnID != ""
 	return bridge.AgentControlCapabilities{
@@ -89,6 +109,37 @@ func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilit
 		RemoteResponseSupported:        true,
 		TurnInterruptionSupported:      interruptSupported,
 		StructuredResultsSupported:     true,
+		EventReplaySupported:           c.eventSink != nil && !c.journalFailed,
+	}
+}
+
+func (c *ResponseClient) ControlUnavailable() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed || c.conn == nil || c.journalFailed
+}
+
+func (c *ResponseClient) SetEventSink(sink func(bridge.AgentEvent) error) {
+	c.mu.Lock()
+	c.eventSink = sink
+	c.mu.Unlock()
+}
+
+// emitEventLocked is called only with c.mu held, after provider frames have
+// been allowlisted. A failed durable append disables replay capability.
+func (c *ResponseClient) emitEventLocked(event bridge.AgentEvent) {
+	if c.eventSink == nil || c.journalFailed {
+		return
+	}
+	event.SessionID, event.Provider = c.sessionID, "codex"
+	if event.TaskID == "" {
+		event.TaskID = c.activeTaskID
+	}
+	if event.PromptID == "" {
+		event.PromptID = c.activePromptID
+	}
+	if err := c.eventSink(event); err != nil {
+		c.journalFailed = true
 	}
 }
 
@@ -106,7 +157,7 @@ func (c *ResponseClient) ActiveTurnID() string {
 func (c *ResponseClient) abandonRPCsLocked() {
 	for id, pending := range c.instructionResults {
 		select {
-		case pending.ch <- bridge.ErrProviderDeliveryUnknown:
+		case pending.ch <- rpcOutcome{err: bridge.ErrProviderDeliveryUnknown}:
 		default:
 		}
 		delete(c.instructionResults, id)
@@ -151,6 +202,7 @@ func (c *ResponseClient) Respond(ctx context.Context, pendingID, text string) er
 		return bridge.ErrPendingRequestMismatch
 	}
 	c.submitted = true
+	c.remoteSubmitted = true
 	b := mustJSON(envelope{JSONRPC: "2.0", ID: c.requestID, Result: mustJSON(map[string]any{"answers": map[string]any{c.questionID: map[string]any{"answers": []string{text}}}})})
 	return c.conn.Write(ctx, websocket.MessageText, b)
 }
@@ -180,7 +232,7 @@ func (c *ResponseClient) markRemoteAnswered() bool {
 
 // Decide answers only an explicitly supported command approval, once.
 func (c *ResponseClient) Decide(ctx context.Context, pendingID, decision string) error {
-	if decision != "accept" && decision != "cancel" {
+	if decision != "accept" && decision != "cancel" && decision != "decline" {
 		return bridge.ErrInvalidResponse
 	}
 	c.mu.Lock()
@@ -192,6 +244,8 @@ func (c *ResponseClient) Decide(ctx context.Context, pendingID, decision string)
 		return bridge.ErrPendingRequestMismatch
 	}
 	c.submitted = true
+	c.remoteSubmitted = true
+	c.remoteDecision = decision
 	return c.conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: c.requestID, Result: mustJSON(map[string]string{"decision": decision})}))
 }
 

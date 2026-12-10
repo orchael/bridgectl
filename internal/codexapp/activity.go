@@ -30,10 +30,13 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 			Items  []codexResultItem `json:"items"`
 		} `json:"turn"`
 		Item struct {
+			ID       string `json:"id"`
 			Type     string `json:"type"`
+			Text     string `json:"text"`
 			Status   string `json:"status"`
 			ExitCode *int   `json:"exitCode"`
 		} `json:"item"`
+		Delta string `json:"delta"`
 	}
 	if json.Unmarshal(env.Params, &p) != nil || c.state.threadID == "" || p.ThreadID != c.state.threadID {
 		return false
@@ -43,10 +46,25 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 	switch env.Method {
 	case "turn/started":
 		c.turnID = p.Turn.ID
+		c.activeTaskID, c.activePromptID = c.pendingTaskID, c.pendingPromptID
 		c.promptInFlight = false
 		c.promptRequestID = ""
+		c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "turn.started", TaskID: c.activeTaskID, PromptID: c.activePromptID, TurnID: p.Turn.ID})
 		label = "Agent started work"
 	case "turn/completed":
+		if p.Turn.Status == "completed" {
+			if final := redactedFinalAnswer(p.Turn.Items); final != "" {
+				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: p.Turn.ID, Payload: map[string]string{"text": final, "phase": "final_answer"}})
+			}
+		}
+		turnType := "turn.completed"
+		if p.Turn.Status == "failed" {
+			turnType = "turn.failed"
+		}
+		if p.Turn.Status == "interrupted" {
+			turnType = "turn.interrupted"
+		}
+		c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: turnType, TurnID: p.Turn.ID, Payload: map[string]string{"status": p.Turn.Status}})
 		c.retireTurnRPCsLocked(c.turnGeneration)
 		c.turnGeneration++
 		c.lastCompletedTurnID = p.Turn.ID
@@ -55,6 +73,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		c.interruptInFlight = false
 		c.promptRequestID = ""
 		c.interruptRequestID = ""
+		c.activeTaskID, c.activePromptID = "", ""
 		switch p.Turn.Status {
 		case "completed":
 			label = "Agent completed the turn"
@@ -82,6 +101,18 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		kind = "tool"
 		if p.Item.Type == "agentMessage" {
 			kind = "message"
+			if env.Method == "item/completed" && p.Item.Text != "" && len(p.Item.Text) <= 2048 {
+				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: c.turnID, Payload: map[string]string{"text": p.Item.Text}})
+			}
+		} else {
+			eventType := "tool.started"
+			if env.Method == "item/completed" {
+				eventType = "tool.completed"
+			}
+			if env.Method == "item/completed" && (p.Item.Status == "failed" || p.Item.ExitCode != nil && *p.Item.ExitCode != 0) {
+				eventType = "tool.failed"
+			}
+			c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: eventType, TurnID: c.turnID, Payload: map[string]string{"kind": p.Item.Type, "itemId": p.Item.ID}})
 		}
 		if env.Method == "item/started" {
 			label += " started"
@@ -134,49 +165,65 @@ func (c *ResponseClient) Observe(after uint64, events, bytes int) bridge.Activit
 // Instruct sends to the existing owner thread. It waits for the actual RPC
 // result; an uncertain write/result remains unknown in the command ledger.
 func (c *ResponseClient) Instruct(ctx context.Context, text string) error {
+	_, err := c.StartTurn(ctx, text)
+	return err
+}
+
+// StartTurn returns the provider's actual turn ID from turn/start. It never
+// infers acknowledgement from a socket write or from a status notification.
+func (c *ResponseClient) StartTurn(ctx context.Context, text string) (string, error) {
+	return c.startTurn(ctx, text, "", "")
+}
+
+func (c *ResponseClient) StartCorrelatedTurn(ctx context.Context, prompt bridge.AgentPrompt) (string, error) {
+	return c.startTurn(ctx, prompt.Content, prompt.TaskID, prompt.PromptID)
+}
+
+func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID string) (string, error) {
 	if err := bridge.ValidateResponse(text); err != nil {
-		return err
+		return "", err
 	}
 	c.mu.Lock()
 	if c.closed || c.conn == nil || c.state.threadID == "" {
 		c.mu.Unlock()
-		return bridge.ErrRemoteResponseUnsupported
+		return "", bridge.ErrRemoteResponseUnsupported
 	}
 	params := map[string]any{"threadId": c.state.threadID, "input": []any{map[string]any{"type": "text", "text": text, "text_elements": []any{}}}}
 	// A new prompt is a new turn. Steering an active turn is a separate
 	// operation with different semantics and must never happen implicitly.
 	if c.state.status.Type != threadStatusIdle || c.turnID != "" || c.promptInFlight {
 		c.mu.Unlock()
-		return bridge.ErrPendingRequestMismatch
+		return "", bridge.ErrPendingRequestMismatch
 	}
 	id := mustJSON("bridgectl-" + uuid.NewString())
-	ch := make(chan error, 1)
+	ch := make(chan rpcOutcome, 1)
 	if c.instructionResults == nil {
 		c.instructionResults = make(map[string]rpcResult)
 	}
 	if len(c.instructionResults) >= 32 {
 		c.mu.Unlock()
-		return bridge.ErrProviderDeliveryUnknown
+		return "", bridge.ErrProviderDeliveryUnknown
 	}
 	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, ch: ch}
 	c.promptInFlight = true
 	c.promptRequestID = string(id)
+	c.pendingTaskID, c.pendingPromptID = taskID, promptID
 	conn := c.conn
 	c.mu.Unlock()
 	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: id, Method: "turn/start", Params: mustJSON(params)})); err != nil {
 		c.mu.Lock()
 		c.markRPCUnobservedLocked(string(id))
 		c.mu.Unlock()
-		return err
+		return "", err
 	}
 	select {
-	case err := <-ch:
-		return err
+	case result := <-ch:
+		return result.turnID, result.err
 	case <-ctx.Done():
 		c.mu.Lock()
 		c.markRPCUnobservedLocked(string(id))
 		c.mu.Unlock()
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 }
 
@@ -194,7 +241,7 @@ func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) e
 		return bridge.ErrPendingRequestMismatch
 	}
 	id := mustJSON("bridgectl-" + uuid.NewString())
-	ch := make(chan error, 1)
+	ch := make(chan rpcOutcome, 1)
 	if c.instructionResults == nil {
 		c.instructionResults = make(map[string]rpcResult)
 	}
@@ -215,8 +262,8 @@ func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) e
 		return err
 	}
 	select {
-	case err := <-ch:
-		return err
+	case result := <-ch:
+		return result.err
 	case <-ctx.Done():
 		c.mu.Lock()
 		c.markRPCUnobservedLocked(string(id))

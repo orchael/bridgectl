@@ -41,6 +41,10 @@ func TestAgentPermissionPresets(t *testing.T) {
 				t.Fatalf("provider ID = %q, want %q", p.ID(), tc.id)
 			}
 			structured := false
+			if wrapper, ok := p.(*provider.ExecutionModeProvider); ok {
+				structured = true
+				p = wrapper.InteractiveProvider()
+			}
 			switch launcher := p.(type) {
 			case *provider.CodexAppServerProvider:
 				structured = true

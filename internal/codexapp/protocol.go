@@ -129,4 +129,9 @@ type toolRequestUserInputQuestion struct {
 	ID       string `json:"id"`
 	Text     string `json:"question"`
 	IsSecret bool   `json:"isSecret"`
+	IsOther  bool   `json:"isOther"`
+	Options  []struct {
+		Label       string `json:"label"`
+		Description string `json:"description"`
+	} `json:"options"`
 }

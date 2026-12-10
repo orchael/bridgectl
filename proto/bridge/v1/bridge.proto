@@ -14,6 +14,13 @@ service BridgeService {
   // the running provider instance and fail closed after disconnection.
   rpc GetAgentCapabilities(GetAgentCapabilitiesRequest) returns (GetAgentCapabilitiesResponse);
   rpc InterruptTurn(InterruptTurnRequest) returns (InterruptTurnResponse);
+  rpc GetAgentEvents(GetAgentEventsRequest) returns (GetAgentEventsResponse);
+  rpc GetAgentTurnResult(GetAgentTurnResultRequest) returns (AgentTurnResult);
+  rpc SendAgentPrompt(SendAgentPromptRequest) returns (AgentPromptState);
+  rpc GetAgentPrompt(GetAgentPromptRequest) returns (AgentPromptState);
+  rpc GetAgentPendingRequest(GetAgentPendingRequestRequest) returns (GetAgentPendingRequestResponse);
+  rpc DecideAgentApproval(DecideAgentApprovalRequest) returns (DecideAgentApprovalResponse);
+  rpc AnswerAgentQuestion(AnswerAgentQuestionRequest) returns (AnswerAgentQuestionResponse);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   // DiagnoseSession returns the bounded, versioned diagnostic snapshot of a
   // session (see docs/agent-diagnostics.md). The daemon builds it from its own
@@ -422,4 +429,130 @@ message InterruptTurnResponse {
   // True means the provider accepted an interrupt request. The subsequent
   // turn result is authoritative for whether it actually interrupted.
   bool provider_accepted = 1;
+}
+
+message GetAgentEventsRequest {
+  string session_id = 1;
+  uint64 after_sequence = 2;
+  uint32 limit = 3;
+}
+
+message AgentEvent {
+  string protocol_version = 1;
+  string event_id = 2;
+  uint64 sequence = 3;
+  string session_id = 4;
+  string provider = 5;
+  string task_id = 6;
+  string prompt_id = 7;
+  string turn_id = 8;
+  string request_id = 9;
+  google.protobuf.Timestamp timestamp = 10;
+  string source = 11;
+  string type = 12;
+  map<string, string> payload = 13;
+}
+
+message GetAgentEventsResponse {
+  repeated AgentEvent events = 1;
+  uint64 oldest_sequence = 2;
+  uint64 last_sequence = 3;
+  uint64 next_sequence = 4;
+  bool gap = 5;
+}
+
+message GetAgentTurnResultRequest {
+  string session_id = 1;
+  string turn_id = 2;
+}
+
+message AgentTurnResult {
+  string session_id = 1;
+  string turn_id = 2;
+  string task_id = 3;
+  string prompt_id = 4;
+  string status = 5; // running, completed, failed, interrupted, unknown
+  string text = 6; // bounded redacted user-visible final message
+  bool gap = 7;
+  uint64 last_sequence = 8;
+}
+
+message SendAgentPromptRequest {
+  string session_id = 1;
+  string prompt_id = 2;
+  string task_id = 3;
+  string idempotency_key = 4;
+  string content = 5;
+  google.protobuf.Timestamp execution_deadline = 6;
+}
+
+message GetAgentPromptRequest {
+  string session_id = 1;
+  string prompt_id = 2;
+}
+
+message AgentPromptState {
+  string session_id = 1;
+  string prompt_id = 2;
+  string task_id = 3;
+  string status = 4;
+  string turn_id = 5;
+  string code = 6;
+  google.protobuf.Timestamp submitted_at = 7;
+}
+
+message GetAgentPendingRequestRequest { string session_id = 1; }
+
+message AgentPendingRequest {
+  string request_id = 1;
+  uint64 revision = 2;
+  string digest = 3;
+  string type = 4;
+  string session_id = 5;
+  string task_id = 6;
+  string prompt_id = 7;
+  string turn_id = 8;
+  string question = 9;
+  repeated string choices = 10;
+  bool multiple_choice = 11;
+  bool free_text_supported = 12;
+  string command = 13;
+  string working_directory = 14;
+  string permission_scope = 15;
+  string justification = 16;
+  repeated string available_decisions = 17;
+  google.protobuf.Timestamp created_at = 18;
+  google.protobuf.Timestamp expires_at = 19;
+}
+
+message GetAgentPendingRequestResponse { AgentPendingRequest request = 1; }
+
+message DecideAgentApprovalRequest {
+  string session_id = 1;
+  string request_id = 2;
+  uint64 revision = 3;
+  string digest = 4;
+  string decision = 5; // approve_once or reject
+  string idempotency_key = 6;
+}
+
+message DecideAgentApprovalResponse {
+  string status = 1; // accepted, delivery_unknown, rejected
+  string code = 2;
+  bool provider_acknowledged = 3;
+}
+
+message AnswerAgentQuestionRequest {
+  string session_id = 1;
+  string request_id = 2;
+  uint64 revision = 3;
+  string digest = 4;
+  repeated string answers = 5;
+  string idempotency_key = 6;
+}
+
+message AnswerAgentQuestionResponse {
+  string status = 1;
+  string code = 2;
+  bool provider_acknowledged = 3;
 }

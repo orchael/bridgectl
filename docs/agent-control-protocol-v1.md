@@ -1,81 +1,102 @@
-# Agent control protocol 1.0: Bridge integration draft
+# Agent control protocol 1.0 for bridgectl #361 and Bridge #93
 
-This is the target contract for bridgectl #361 and Bridge #93. **It is not yet
-implemented end to end.** The current gRPC service now exposes
-`GetAgentCapabilities` and `InterruptTurn`; the existing Bridge control-plane
-protocol remains v1 and has not negotiated this event protocol. Do not expose
-the examples as working MCP tools until both sides pass contract tests.
+This document describes the implemented bridgectl gRPC contract in
+`proto/bridge/v1/bridge.proto`. Bridge has not yet implemented matching MCP
+tools. The provider-specific execution modes and their limits are in
+`agent-control-capabilities.md`.
+The protobuf JSON examples in `internal/server/testdata/agent-control-v1.json`
+are parsed by the contract test and can be consumed by Bridge tests.
 
-## Ownership and negotiation
+## Ownership and authorization
 
-Bridgectl owns the provider process, its turn and pending request state, and
-the event sequence. Bridge owns tenant authorization, policy, controller leases,
-task orchestration, audit and MCP tools. A controller first reads capabilities
-for a session. Unknown versions or missing flags fail closed. `control_level`
-is `observation_only`, `partial`, or `full`; the booleans and each pending
-request's available decisions are authoritative over this summary label.
+Bridgectl owns the agent process, normalized events, exact pending requests,
+and at-most-once command ledgers. Bridge owns tenant authorization, delegated
+scope, controller leases, the external task lifecycle, audit, persistent
+supervision and MCP tool exposure. Existing gRPC authentication and session
+authorization protect every new operation. Bridge must grant one controller
+lease per session/task before it forwards mutations and must audit each
+approval. Bridgectl serializes competing mutations under its session lock and
+atomic ledger claim. A local terminal writer blocks prompt and question
+submission. It never loses an existing local writer to a remote controller.
 
-Current gRPC capability fields are in `proto/bridge/v1/bridge.proto`. Each
-execution mode reports only its actual support. The Codex TUI relay is
-`partial`: it supports idle-only `turn/start`, one non-secret question, a
-subset of exact command approvals, turn interruption and a bounded final
-result. It does **not** claim durable structured event replay, session resume,
-or the full assistant-message stream. Plain PTY modes remain observation-only.
-The JSON fixture at `internal/server/testdata/agent-capabilities-codex-v1.json`
-is a Bridge-consumable capability negotiation example and is checked against
-the generated protobuf JSON schema.
+A client calls `GetAgentCapabilities` on each session, checks
+`protocol_version == "1.0"`, and consults each boolean. `control_level` is
+informational (`observation_only`, `partial`, `full`); a false flag or a missing
+pending decision always wins. The current structured providers are partial.
+Do not infer structured control from an interactive terminal's waiting state.
 
-## Target request envelope
+## Operations
 
-Every mutating request has `protocolVersion: "1.0"`, `sessionId`,
-`controllerId`, `idempotencyKey`, `taskId`, `expiresAt`, and an authenticated
-Bridge lease binding. Bridge must authorize the tenant, installation, session,
-task and exact operation before forwarding. Bridgectl must atomically claim
-the idempotency key before provider I/O. A duplicate with identical content
-returns the prior outcome; a changed payload returns `idempotency_conflict`.
-After uncertain delivery, never automatically re-submit.
+| gRPC operation | Contract |
+| --- | --- |
+| `GetAgentCapabilities` | Actual adapter, execution mode and session capability flags. Unknown versions fail closed. |
+| `GetSession` | Existing session state plus active turn ID. Turn completion is distinct from Bridge task completion. |
+| `SendAgentPrompt` | Requires session ID, unique prompt ID, task ID, idempotency key, UTF-8 content, optional deadline. Only accepted while ready and unowned by a terminal writer. Busy turns are never silently steered. |
+| `GetAgentPrompt` | Persistent status lookup after a lost RPC response; excludes prompt text. |
+| `GetAgentPendingRequest` | Live provider request with ID, revision, digest, type, choices or exact command, cwd, scope, reason and decisions. Raw details are not persisted. |
+| `AnswerAgentQuestion` | Request ID, revision, digest, typed repeated answers and idempotency key. Validates choice/free-text/multiple-choice shape. |
+| `DecideAgentApproval` | Exact request binding plus `approve_once` or `reject`; no persistent grant. |
+| `GetAgentEvents` | Bounded replay after a session-local cursor, with oldest/last/next and explicit gap. |
+| `GetAgentTurnResult` | Exact-turn status and bounded redacted user-visible final text reconstructed from retained events. Reports an event gap; does not imply external task completion. |
+| `InterruptTurn` | Exact active turn ID; does not stop the process. |
+| `StopSession` | Existing stop operation, separate from turn interruption. |
 
-`SendPrompt` additionally carries `promptId`, UTF-8 `content`, `submittedAt`,
-and optional `executionDeadline`. It is a new turn and requires an idle,
-ready session and no competing local writer. A busy session returns `busy`;
-it is never implicitly steered. `AnswerQuestion` carries `requestId`,
-`requestRevision`, `requestDigest`, and a typed single-choice, multiple-choice
-or free-text answer. `DecideApproval` carries the same binding plus a decision
-of `approve_once` or `reject`. The adapter maps these to the provider's exact
-request protocol and never sends terminal keystrokes or persistent grants.
-`InterruptTurn` carries `turnId` and means cancel that turn, not stop the
-session. The current gRPC `GetSession` response includes `activeTurnId`, and
-the outbound Bridge session update includes `active_turn_id`; Bridge #93 must
-persist and expose the latter before forwarding interruptions. `StopSession`
-remains a separate lifecycle operation.
+The session's provider execution mode is selected with `execution_mode` in
+`StartSession.agent_opts`; the CLI exposes `--mode structured`. The public
+provider name stays `codex` or `claude`. Permission presets are independent.
 
-## Target event envelope
+## Example requests
 
 ```json
-{
-  "protocolVersion": "1.0",
-  "eventId": "018f0000-0000-7000-8000-000000000001",
-  "sequence": 42,
-  "sessionId": "a9c0b3e2-833f-4357-b514-7bf4fcdfda51",
-  "provider": "codex",
-  "taskId": "task-123",
-  "promptId": "prompt-456",
-  "turnId": "turn-789",
-  "requestId": "",
-  "timestamp": "2026-12-10T00:00:00Z",
-  "source": "provider",
-  "type": "turn.completed",
-  "payload": {"status": "completed", "resultAvailable": true}
-}
+{"sessionId":"a9c0b3e2-833f-4357-b514-7bf4fcdfda51","promptId":"c8d2f0e8-15b7-4b59-a0be-8be1f4014695","taskId":"bridge-task-17","idempotencyKey":"bridge-command-33","content":"Review the tests and propose a fix."}
 ```
 
-`source` is `provider` for an authoritative provider frame, `bridgectl` for
-local acceptance or process state, or `observation` for a derived hint. A
-client must not treat an observation as provider acknowledgement. Payloads
-are bounded, redacted, and never contain hidden model reasoning, raw secrets,
-or an unlimited transcript.
+`SendAgentPrompt` returns `status`, `turnId`, `code` and `submittedAt` in
+`AgentPromptState`. The first durable claim is `accepted`. Before provider I/O
+it becomes `delivery_unknown`; a successful local handoff becomes `delivered`.
+A matching Codex `turn/start` result or evidenced SDK consumption becomes
+`provider_acknowledged`; provider turn events advance to `completed`,
+`failed` or `cancelled`. A network timeout can leave `delivery_unknown`. Never
+blindly resubmit: `GetAgentPrompt` or `GetAgentEvents` may reconcile it, and an
+identical retry returns the prior ledger entry without a new provider call.
+A changed payload or reused idempotency key is a conflict.
 
-The vocabulary is: `session.started`, `session.ready`,
+```json
+{"sessionId":"a9c0b3e2-833f-4357-b514-7bf4fcdfda51","requestId":"request-8","revision":1,"digest":"646d...64-hex-characters...","decision":"approve_once","idempotencyKey":"bridge-decision-99"}
+```
+
+`DecideAgentApproval` and `AnswerAgentQuestion` return `accepted`,
+`delivery_unknown`, `delivered`, `provider_acknowledged` or `rejected`, a code,
+and `providerAcknowledged`. The digest is SHA-256 over the adapter's exact
+provider request, including command and scope; request revision begins at 1.
+Only one decision/answer can claim a request. A duplicate with identical
+content returns its saved outcome. A different controller's response conflicts.
+A successful transport write is delivery, not provider acknowledgement.
+Codex's `serverRequest/resolved` is authoritative acknowledgement. Claude
+SDK's callback handoff is only delivery unless later SDK evidence is available.
+
+## Event envelope and retention
+
+```json
+{"protocolVersion":"1.0","eventId":"018f0000-0000-7000-8000-000000000001","sequence":42,"sessionId":"a9c0b3e2-833f-4357-b514-7bf4fcdfda51","provider":"codex","taskId":"bridge-task-17","promptId":"c8d2f0e8-15b7-4b59-a0be-8be1f4014695","turnId":"turn-3","requestId":"","timestamp":"2026-12-10T00:00:00Z","source":"provider","type":"turn.completed","payload":{"status":"completed"}}
+```
+
+`source=provider` means an authoritative provider frame; `bridgectl` means
+local acceptance or lifecycle; `observation` is an inferred signal. Consumers
+must not promote local or observational events into provider acknowledgement.
+The Bolt journal assigns a monotonic sequence within each session, deduplicates
+by event ID, redacts string payloads, and stores at most 1024 events per
+session. `GetAgentEvents` returns at most 128 per call. A cursor below the
+retained oldest sequence sets `gap=true`; Bridge must reconcile state and
+must not assume omitted events. The Claude sidecar also has a 256-event ring;
+if its poller falls behind it records `agent.error` with
+`code=upstream_event_gap`, disables replay capability and blocks further
+structured control. The journal persists after bridgectl restart, but the
+provider callback process is not resumed. Prompt, answer and decision ledgers
+store digests and metadata, never raw prompt or answer text. Per-session
+ledgers have a 1024-entry cap and reject further mutations at the cap.
+
+The event vocabulary is `session.started`, `session.ready`,
 `session.disconnected`, `session.reconnected`, `session.stopped`,
 `prompt.accepted`, `prompt.delivered`, `prompt.acknowledged`, `turn.started`,
 `turn.completed`, `turn.failed`, `turn.interrupted`, `assistant.message`,
@@ -84,61 +105,39 @@ The vocabulary is: `session.started`, `session.ready`,
 `approval.requested`, `approval.approved`, `approval.rejected`,
 `approval.expired`, `response.delivered`, `response.acknowledged`,
 `response.failed`, `agent.error`, `agent.stalled`, and
-`capabilities.updated`. `GetEvents(afterSequence, limit)` returns at most
-the configured bound, `oldestSequence`, `lastSequence`, and `gap`. A gap
-requires snapshot reconciliation. An event ID deduplicates retries; a
-sequence orders events within one session and survives bridgectl restart.
+`capabilities.updated`. Adapters emit only events for which they have
+provider evidence; not every adapter emits every vocabulary member. Hidden
+reasoning and unlimited raw transcripts are excluded.
 
-## Independent state axes
+## State and recovery
 
-Session: `starting → ready ↔ working`, with waiting states, `disconnected`,
-`stalled`, `failed`, `stopping`, and `stopped` as distinct outcomes.
-Prompt: `accepted → delivered → provider_acknowledged → running → completed`,
-with `failed`, `cancelled`, or `delivery_unknown` alternatives.
-Turn: `starting → running → completed | failed | interrupted`.
-Pending request: `open → delivered → acknowledged | rejected | expired`.
-External task: Bridge-owned and independent from a completed turn.
+Session: `starting -> ready <-> working`, with `waiting_for_answer`,
+`waiting_for_approval`, `interrupting`, `disconnected`, `stalled`, `failed`,
+`stopping` and `stopped` as distinct states. Turn: `starting -> running ->
+completed|failed|interrupted`. Pending request: `open -> delivered ->
+acknowledged|rejected|expired`. External task: Bridge-owned; a completed turn
+does not close it. A turn may accept another prompt only after the provider
+reports ready. Network disconnection from Bridge is recoverable with journal
+replay while bridgectl and agent keep running. Bridgectl restart preserves
+ledgers and events but currently cannot reattach to the provider process; it
+fails closed on further control and reports recovery unavailable. Uncertain
+prompt or response delivery requires state reconciliation or human action.
 
-Provider acknowledgement requires a matching provider RPC result or event.
-Socket write success is only delivery. A `turn/completed` status of `failed`
-or `interrupted` is never task completion. An interrupted turn becomes ready
-for another prompt only after the provider reports a usable idle state.
-The current Bridge command result now includes `provider_acknowledged`. It is
-true for the Codex `turn/start` and exact-turn `turn/interrupt` paths only when
-the corresponding RPC result was received; pending answers and approvals
-still require a later provider resolution signal. Bridge #93 must not treat
-the existing `status: "accepted"` alone as provider acknowledgement.
+Stable error concepts are `unsupported`, `busy`, `writer_conflict`,
+`stale_request`, `idempotency_conflict`, `invalid_answer`,
+`session_unavailable`, `delivery_unknown`, `event_gap`, and
+`ledger_unavailable`. The gRPC API maps these to appropriate status codes;
+`status`/`code` fields carry nonterminal delivery uncertainty. A provider
+process termination is a session failure, not a Bridge network disconnect.
 
-## Error codes and recovery
+## Bridge #93 handoff
 
-`unsupported`, `unsupported_protocol`, `busy`, `writer_conflict`,
-`stale_request`, `request_digest_mismatch`, `idempotency_conflict`,
-`expired`, `invalid_answer`, `controller_conflict`, `session_unavailable`,
-`delivery_unknown`, `event_gap`, and `ledger_unavailable` are stable
-machine-readable outcomes. Transport failures are not translated into a
-provider rejection. The existing control command ledger provides a durable
-at-most-once claim for `instruct`, `respond`, `approve`, and `interrupt`, but
-does not yet persist prompt lifecycle or event replay.
-
-## Example supervision flow
-
-1. Bridge authorizes a controller and acquires one task-scoped lease.
-2. It starts a session, reads capabilities, and submits a unique prompt while
-   the session is ready. `prompt.accepted` only confirms bridgectl's claim.
-3. It waits for `prompt.acknowledged` or queries prompt state after a lost
-   connection. It never blindly retries a `delivery_unknown` prompt.
-4. It reads ordered events. For a question or approval, it inspects the exact
-   request, revision, digest, choices, cwd and permission scope, then sends a
-   request-bound answer or approve-once/reject decision under the lease.
-5. It distinguishes response delivery from provider acknowledgement. A stale
-   request is reconciled from current pending state.
-6. If work must stop, it interrupts the active turn, waits for the
-   `turn.interrupted` provider event and a ready session, then may send a new
-   prompt. It stops the session only when the external task is finished or
-   cancelled.
-
-Bridge #93 needs new MCP tools or extensions to expose this contract,
-per-session capabilities, exact pending-request details, task-scoped lease
-ownership, durable event checkpointing and gap handling. Its persistent
-supervisor and policy engine stay in Bridge. No bridgectl component should
-make LLM-based supervision decisions.
+Bridge should expose MCP operations for capabilities, session state, send
+prompt, pending request, answer question, decide approval, interrupt turn,
+get events, get turn result and stop session. It should own task-scoped
+controller leases, delegated authorization, audit and event checkpoints. On
+reconnect, it reads the latest cursor and prompt/response ledgers before
+issuing another mutation. On `gap` or `delivery_unknown` it reconciles with
+snapshots or escalates. The existing Bridge `instruct` command must not be
+used as a substitute for `SendAgentPrompt`. Bridge may add a persistent
+supervisor separately; none runs inside bridgectl.

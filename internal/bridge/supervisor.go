@@ -734,6 +734,14 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Options["execution_mode"] == "structured" {
+		selector, ok := provider.(interface{ SupportsExecutionMode(string) bool })
+		if !ok || !selector.SupportsExecutionMode("structured") {
+			return nil, fmt.Errorf("%w: provider %s has no structured execution mode", ErrRemoteResponseUnsupported, provider.ID())
+		}
+	} else if cfg.Options["execution_mode"] != "" && cfg.Options["execution_mode"] != "interactive" {
+		return nil, ErrInvalidArgument
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -753,6 +761,14 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	if err != nil {
 		cancel()
 		return nil, err
+	}
+	if sinkProvider, ok := provider.(AgentEventSinkProvider); ok {
+		if _, durable := s.store.(AgentEventStore); durable {
+			sinkProvider.SetAgentEventSink(cfg.SessionID, func(event AgentEvent) error {
+				_, err := s.AppendAgentEvent(event)
+				return err
+			})
+		}
 	}
 	if len(secretWrapper) > 0 {
 		if err := validateProviderExecutable(cmd.Path); err != nil {

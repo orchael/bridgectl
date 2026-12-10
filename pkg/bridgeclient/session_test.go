@@ -13,6 +13,7 @@ import (
 )
 
 type fakeRPCClient struct {
+	bridgev1.BridgeServiceClient
 	startResp     *bridgev1.StartSessionResponse
 	stopResp      *bridgev1.StopSessionResponse
 	getResp       *bridgev1.GetSessionResponse

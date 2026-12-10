@@ -17,6 +17,9 @@ type commandApprovalParams struct {
 	ItemID             string            `json:"itemId"`
 	Command            string            `json:"command"`
 	Cwd                string            `json:"cwd"`
+	Reason             string            `json:"reason"`
+	CommandActions     json.RawMessage   `json:"commandActions"`
+	ProposedAmendment  json.RawMessage   `json:"proposedExecpolicyAmendment"`
 	AvailableDecisions []json.RawMessage `json:"availableDecisions"`
 	Network            json.RawMessage   `json:"networkApprovalContext"`
 	Permissions        json.RawMessage   `json:"additionalPermissions"`
@@ -192,12 +195,12 @@ func approvalSupported(env envelope, p commandApprovalParams) bool {
 		return false
 	}
 	if p.AvailableDecisions != nil {
-		accept, cancelled := false, false
+		accept, rejected := false, false
 		for _, raw := range p.AvailableDecisions {
 			accept = accept || string(raw) == `"accept"`
-			cancelled = cancelled || string(raw) == `"cancel"`
+			rejected = rejected || string(raw) == `"cancel"` || string(raw) == `"decline"`
 		}
-		if !accept || !cancelled {
+		if !accept || !rejected {
 			return false
 		}
 	}

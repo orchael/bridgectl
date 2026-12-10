@@ -1,0 +1,220 @@
+package codexapp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/orchael/bridgectl/internal/bridge"
+)
+
+// Direct owns one app-server thread without a terminal client. This is the
+// structured execution mode; the interactive relay remains a separate path.
+func Direct(ctx context.Context, endpoint, sessionID, repoPath string) (*ResponseClient, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, endpoint, nil)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	conn.SetReadLimit(relayReadLimit)
+	if err := sendInitialize(ctx, conn); err != nil {
+		_ = conn.CloseNow()
+		return nil, err
+	}
+	startID := json.RawMessage(`"bridgectl-thread-start"`)
+	if err := conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: startID, Method: "thread/start", Params: mustJSON(map[string]any{"cwd": repoPath, "ephemeral": false})})); err != nil {
+		_ = conn.CloseNow()
+		return nil, err
+	}
+	var started threadStartedParams
+	startCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	for {
+		_, data, err := conn.Read(startCtx)
+		if err != nil {
+			_ = conn.CloseNow()
+			return nil, fmt.Errorf("codex direct thread/start: %w", err)
+		}
+		var response envelope
+		if json.Unmarshal(data, &response) != nil || string(response.ID) != string(startID) {
+			continue
+		}
+		if response.Error != nil || json.Unmarshal(response.Result, &started) != nil || started.Thread.ID == "" || started.Thread.Ephemeral {
+			_ = conn.CloseNow()
+			return nil, bridge.ErrRemoteResponseUnsupported
+		}
+		break
+	}
+	updates := make(chan bridge.Interaction, 64)
+	client := &ResponseClient{conn: conn, sessionID: sessionID, state: observerState{threadID: started.Thread.ID, status: started.Thread.Status}, Updates: updates, everConnected: true}
+	client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.started"})
+	if started.Thread.Status.Type == threadStatusIdle {
+		updates <- statusToInteraction(&client.state, started.Thread.Status)
+	}
+	go client.directRead(ctx, updates)
+	return client, nil
+}
+
+func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Interaction) {
+	defer close(updates)
+	defer func() {
+		c.mu.Lock()
+		c.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
+		c.closed, c.conn, c.turnID = true, nil, ""
+		c.abandonRPCsLocked()
+		c.mu.Unlock()
+	}()
+	for {
+		_, data, err := c.conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var env envelope
+		if json.Unmarshal(data, &env) != nil {
+			continue
+		}
+		c.mu.Lock()
+		if env.Method == "" && strings.HasPrefix(string(env.ID), `"bridgectl-`) {
+			c.directRPCResultLocked(env)
+			c.mu.Unlock()
+			continue
+		}
+		turnChanged := c.observeActivityLocked(env)
+		interaction, emit := handleMessage(&c.state, env, slog.Default())
+		if !emit && turnChanged && c.state.status.Type != "" {
+			interaction, emit = statusToInteraction(&c.state, c.state.status), true
+		}
+		c.directPendingLocked(env)
+		if emit {
+			switch interaction.State {
+			case bridge.InteractionIdle:
+				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.ready"})
+			case bridge.InteractionWaitingForInput:
+				if interaction.Pending != nil {
+					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.requested", TurnID: c.turnID, RequestID: interaction.Pending.ID})
+				}
+			case bridge.InteractionWaitingForApproval:
+				if interaction.Pending != nil {
+					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "approval.requested", TurnID: c.turnID, RequestID: interaction.Pending.ID})
+				}
+			}
+			c.publishInteractionLocked(updates, interaction)
+		}
+		c.mu.Unlock()
+	}
+}
+
+func (c *ResponseClient) directRPCResultLocked(env envelope) {
+	pending, ok := c.instructionResults[string(env.ID)]
+	if !ok {
+		return
+	}
+	delete(c.instructionResults, string(env.ID))
+	outcome := rpcOutcome{}
+	if env.Error != nil {
+		outcome.err = bridge.ErrPendingRequestMismatch
+	} else if pending.method == "turn/start" {
+		var response struct {
+			Turn struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(env.Result, &response) != nil || response.Turn.ID == "" {
+			outcome.err = bridge.ErrProviderDeliveryUnknown
+		} else {
+			outcome.turnID = response.Turn.ID
+			if pending.generation == c.turnGeneration && c.lastCompletedTurnID != outcome.turnID {
+				c.turnID = outcome.turnID
+			}
+			if c.activePromptID == "" {
+				c.activeTaskID, c.activePromptID = c.pendingTaskID, c.pendingPromptID
+			}
+		}
+	} else if pending.method == "turn/interrupt" {
+		var response map[string]json.RawMessage
+		if json.Unmarshal(env.Result, &response) != nil || response == nil {
+			outcome.err = bridge.ErrProviderDeliveryUnknown
+		}
+	}
+	if outcome.err != nil {
+		if pending.method == "turn/start" {
+			c.promptInFlight = false
+			c.promptRequestID = ""
+			c.pendingTaskID, c.pendingPromptID = "", ""
+		}
+		if pending.method == "turn/interrupt" {
+			c.interruptInFlight = false
+			c.interruptRequestID = ""
+		}
+	}
+	select {
+	case pending.ch <- outcome:
+	default:
+	}
+}
+
+func (c *ResponseClient) directPendingLocked(env envelope) {
+	if env.Method == methodItemToolRequestUserInput {
+		var p toolRequestUserInputParams
+		if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == c.state.threadID && len(p.Questions) == 1 && p.Questions[0].ID != "" && !p.Questions[0].IsSecret && len(env.ID) > 0 {
+			c.requestID = append(json.RawMessage(nil), env.ID...)
+			c.questionID, c.approval, c.submitted = p.Questions[0].ID, false, false
+			c.captureQuestionLocked(env, p)
+		}
+	}
+	if env.Method == methodItemCommandExecApproval || env.Method == methodItemFileChangeApproval || env.Method == methodItemPermissionsApproval {
+		var p commandApprovalParams
+		if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == c.state.threadID {
+			c.requestID = append(json.RawMessage(nil), env.ID...)
+			c.questionID, c.submitted = "", false
+			c.approval = approvalSupported(env, p)
+			c.captureApprovalLocked(env, p)
+		}
+	}
+	if env.Method == "serverRequest/resolved" {
+		var p struct {
+			ThreadID  string          `json:"threadId"`
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == c.state.threadID && string(p.RequestID) == string(c.requestID) {
+			if c.pendingDetail != nil && c.remoteSubmitted {
+				requestID := c.pendingDetail.ID
+				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "response.acknowledged", TurnID: c.turnID, RequestID: requestID})
+				if c.pendingDetail.Type == bridge.PendingRequestApproval && c.remoteDecision != "" {
+					kind := "approval.approved"
+					if c.remoteDecision == "cancel" || c.remoteDecision == "decline" {
+						kind = "approval.rejected"
+					}
+					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: kind, TurnID: c.turnID, RequestID: requestID})
+				} else if c.pendingDetail.Type == bridge.PendingRequestInput {
+					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.answered", TurnID: c.turnID, RequestID: requestID})
+				}
+			}
+			c.questionID, c.pendingDetail, c.approval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, "", "", nil, true
+		}
+	}
+}
+
+// DirectStart waits for the app-server socket and then establishes the owner.
+func DirectStart(ctx context.Context, endpoint, sessionID, repoPath string) (*ResponseClient, error) {
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	for {
+		client, err := Direct(ctx, endpoint, sessionID, repoPath)
+		if err == nil {
+			return client, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			return nil, err
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}

@@ -101,7 +101,7 @@ func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 		return nil, fmt.Errorf("codex-app-server: companion app-server on %s never became reachable%s", endpoint, companionLogTail(logPath))
 	}
 
-	proxyEndpoint, observer, err := codexapp.Proxy(ctx, endpoint)
+	proxyEndpoint, observer, err := codexapp.Proxy(ctx, endpoint, cfg.SessionID)
 	if err != nil {
 		_ = killCompanionProcess(appServerCmd)
 		_ = appServerCmd.Wait()
@@ -124,6 +124,15 @@ func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 	prefix := codexLauncherPrefix(tuiCmd)
 	tuiCmd.Args = append(append(append([]string(nil), tuiCmd.Args[:prefix]...), "--remote", proxyEndpoint), tuiCmd.Args[prefix:]...)
 	return tuiCmd, nil
+}
+
+func (p *CodexAppServerProvider) SetAgentEventSink(sessionID string, sink func(bridge.AgentEvent) error) {
+	p.mu.Lock()
+	sess := p.sessions[sessionID]
+	p.mu.Unlock()
+	if sess != nil {
+		sess.observer.SetEventSink(sink)
+	}
 }
 
 func codexLauncherPrefix(cmd *exec.Cmd) int {
@@ -206,6 +215,26 @@ func (p *CodexAppServerProvider) DecideApproval(ctx context.Context, sessionID, 
 		return bridge.ErrRemoteResponseUnsupported
 	}
 	return sess.observer.Decide(ctx, pendingID, decision)
+}
+
+func (p *CodexAppServerProvider) GetAgentPendingRequest(sessionID string) (*bridge.AgentPendingRequest, error) {
+	p.mu.Lock()
+	sess := p.sessions[sessionID]
+	p.mu.Unlock()
+	if sess == nil {
+		return nil, bridge.ErrSessionNotFound
+	}
+	return sess.observer.GetPendingRequest(), nil
+}
+
+func (p *CodexAppServerProvider) DecideExactApproval(ctx context.Context, sessionID, requestID string, revision uint64, digest, decision string) error {
+	p.mu.Lock()
+	sess := p.sessions[sessionID]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.ErrSessionNotFound
+	}
+	return sess.observer.DecideExact(ctx, requestID, revision, digest, decision)
 }
 
 // CompanionEndpoint returns the ws:// URL of sessionID's companion
@@ -299,6 +328,17 @@ func (p *CodexAppServerProvider) SendInstruction(ctx context.Context, id, text s
 		return bridge.ErrSessionNotFound
 	}
 	return sess.observer.Instruct(ctx, text)
+}
+
+func (p *CodexAppServerProvider) StartAgentTurn(ctx context.Context, prompt bridge.AgentPrompt) (bridge.AgentTurnStartResult, error) {
+	p.mu.Lock()
+	sess := p.sessions[prompt.SessionID]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.AgentTurnStartResult{}, bridge.ErrSessionNotFound
+	}
+	turnID, err := sess.observer.StartCorrelatedTurn(ctx, prompt)
+	return bridge.AgentTurnStartResult{TurnID: turnID, ProviderAcknowledged: err == nil && turnID != ""}, err
 }
 
 // InterruptTurn cancels the current app-server turn without stopping the

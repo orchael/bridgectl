@@ -1,102 +1,87 @@
-# Agent control capability investigation (issue #361)
+# Agent control capability matrix (#361)
 
-This matrix describes the checked-in integrations on 2026-12-09. A provider's
-upstream API is not automatically a bridgectl capability. `Yes` means the
-current adapter has a structured path; `limited` means only the stated case is
-supported. A terminal prompt or ANSI screen is never evidence of a remote
-control capability.
+Checked against bridgectl's adapters on 2026-12-10. Upstream support alone does
+not make a capability available to Bridge. Every session reports its own
+`GetAgentCapabilities` flags; Bridge must use those flags and the exact pending
+request's `available_decisions` before presenting an operation.
 
-| Execution mode | Messages / results | New prompt | Question answer | Exact approval | Interrupt turn | Resume after bridgectl restart |
+| Execution mode | Prompt and messages | Questions | Exact approval | Turn interrupt | Durable replay | Restart resume |
 | --- | --- | --- | --- | --- | --- | --- |
-| Plain Claude Code PTY | Terminal observation only | No structured submission | No | No | No | No |
-| Claude Code with hooks | Hook state only | No | No | Limited: opt-in Bash `PermissionRequest` hook | No | No |
-| `claude-chat` stream JSON | Assistant text and turn boundary | No persistent input channel | No | No | No | No |
-| Claude Agent SDK streaming client (upstream) | Structured messages and result | Yes | `canUseTool` / user-input callbacks | `canUseTool` callback after provider policy | Yes | Provider session resume; adapter absent |
-| Plain Codex PTY | Terminal observation only | No structured submission | No | No | No | No |
-| `codex-app-server` TUI relay | Bounded activity and final result | `turn/start` only when idle | Limited: one non-secret question | Limited: complete command request with exact cwd and supported decisions | Yes, exact active turn through `turn/interrupt`; Bridge #93 must expose it | No |
-| Direct Codex app-server client (upstream) | Structured item and turn events | `turn/start` | `item/tool/requestUserInput` | Request-bound JSON-RPC decision | `turn/interrupt` | `thread/resume`; adapter absent |
-| OpenCode server | Structured SSE observation | Adapter not wired | No | No | `AbortTurn` in provider, not remote control API | No |
+| Claude Code interactive PTY | Terminal only | No | Optional, limited Bash hook | No | No | No |
+| Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | `Bash` callback only, exact input digest, allow once or deny | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
+| Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question | Supported command approvals only | Exact active turn | No structured journal | No |
+| Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |
+| OpenCode | Existing observation | No adapter | No adapter | No remote control adapter | No | No |
 
-The production failure in #361 is consistent with a Claude session running
-without the opt-in remote approval hook. Its `waiting_for_approval` hook state
-does not imply `structuredApprovalSupported`. Bridge correctly rejected the
-remote decision instead of typing into the terminal. The optional hook path is
-restricted to Bash permission requests; it cannot supply prompt submission,
-question responses, or a full conversation loop.
+Both structured adapters support a first-class prompt ledger, typed pending
+request API, request-bound answer and approval, and separate stop-session API.
+The Codex direct adapter receives an authoritative `turn/start` RPC result;
+the Claude SDK adapter only acknowledges a prompt after model output or a tool
+callback proves the SDK consumed it. An HTTP response from its local adapter
+only means delivered. Claude's callback resolution does not prove that a tool
+was executed, so no provider acknowledgement is reported for that response.
 
-The first control adapter should use Codex app-server. Its documented
-`thread/start`, `turn/start`, `turn/interrupt`, request-bound approvals and
-`turn/completed` provide the required protocol primitives. The existing TUI
-relay retains compatibility but cannot offer restart recovery of its owner
-connection. A direct app-server session should be a separate explicit mode.
-Claude's SDK streaming mode is the corresponding future mode for Claude. Do
-not add SDK control flags to an existing interactive PTY session.
+`control_level` is `partial` for both structured modes because callback scope,
+restart recovery and some provider operations are limited. Unsupported
+operations fail closed. No adapter emits hidden model reasoning. A command
+approval is never inferred from executable name.
 
-## Launching current modes
+## Launch
 
-With a running local bridgectl server, start the current partially controllable
-Codex relay with:
+Use a running bridgectl server and the normal provider name. Structured mode
+is separate from the existing permission preset and defaults to interactive
+unless configured otherwise:
 
 ```sh
-bridgectl session start --provider codex /path/to/repository
+bridgectl session start --provider codex --mode structured /path/to/repo
+bridgectl session start --provider claude --mode structured /path/to/repo
 ```
 
-`codex-app-server` is a compatible provider alias. The session is a TUI
-attached to an app-server relay; the new structured prompt and interrupt
-operations are exposed to authenticated clients, not as new terminal commands.
-gRPC exposes capability discovery and exact-turn interruption; prompt submission
-currently uses the Bridge control `instruct` command. Read `GetAgentCapabilities` for the actual session
-before attempting them. A competing local terminal writer prevents remote
-control of that turn. On a TUI reconnect during an active turn, the relay uses
-the authoritative `thread/resume` turns list to recover the active turn ID.
-If Codex does not supply one unambiguous in-progress turn, interruption is
-advertised as unsupported until a new turn ID is observed.
+`agent.mode: structured` in user or repository `.bridgectl.yaml` selects the
+same mode. The interactive commands retain their existing behavior. Claude
+structured mode requires Node.js 24+, the pinned
+`@anthropic-ai/claude-agent-sdk@0.3.337` installed beside bridgectl or at
+`BRIDGECTL_CLAUDE_SDK_MODULE_ROOT`, and API-billed Anthropic, Bedrock or
+Vertex authentication. Claude Code subscription OAuth is not accepted by this
+adapter. Use `pnpm install --frozen-lockfile` in this repository to install
+the pinned SDK. The adapter starts a managed loopback process and uses a random
+per-session bearer token; it is stopped with the session.
+On Bedrock, set `BRIDGECTL_CLAUDE_SDK_MODEL` to an enabled inference profile
+for the account and region; a model visible in the Bedrock catalog may still
+be unavailable to the account. The session's `model` option overrides it.
 
-The existing Claude Code mode starts with:
+## Provider evidence and limitations
 
-```sh
-bridgectl session start --provider claude /path/to/repository
-```
+- Real Codex CLI 0.172.0 relay test passed prompt, interrupt, follow-up and
+  bounded result. The direct app-server test observed a real request for a
+  read-only `python3 -c 'print("BLUE")'` command requiring escalation, captured
+  its exact command/cwd, and separately verified approve-once and rejection.
+  The provider acknowledged both decisions; the approved command and turn
+  completed. This reproduces the approval class in #361; the issue body did
+  not include the exact original command. A real direct-session question,
+  disconnect and restart remain unverified.
+- The Claude SDK adapter has deterministic mocked streaming tests. A real
+  Bedrock session completed two prompts with structured output and results.
+  A separate real run reached an `AskUserQuestion` callback, delivered a
+  typed answer and observed the tool result, but a later model request failed
+  because the selected Bedrock model was unavailable to this account. Real
+  Claude approval, rejection and interruption remain unverified. The mock
+  test does not establish those provider outcomes.
+- The original Claude Code hook failure is consistent with an interactive
+  session without the optional Bash permission hook. A waiting indicator alone
+  does not grant structured approval control.
+- Bridgectl restart preserves prompt, decision, answer and event records but
+  cannot reattach to either provider's old callback connection. Bridge can
+  replay saved events and see `delivery_unknown`; it must start a new session
+  or escalate unresolved operations. Network disconnect from Bridge while
+  bridgectl and the agent continue running is recoverable by event cursor.
 
-It remains an interactive PTY, so there is currently **no command that starts
-a fully remotely controllable Claude Code session**. Its optional Bash
-permission hook does not provide prompt submission, questions, or turn
-interruption. A separate Claude Agent SDK streaming mode is required.
-
-## Sources and repository boundary
+## Sources and Bridge boundary
 
 - [Codex app-server protocol](https://developers.openai.com/codex/app-server)
-- [Claude Agent SDK messages](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)
-- [Claude Agent SDK user input and approvals](https://code.claude.com/docs/en/agent-sdk/user-input)
-- [Claude Code headless mode](https://code.claude.com/docs/en/headless)
-- [Claude Agent SDK permission order](https://code.claude.com/docs/en/agent-sdk/permissions)
-- Local Bridge checkout: `api/mcp.go`, `api/session_control.go`,
-  `control/protocol.go`, `docs/bridge-mcp.md`. Bridge currently offers MCP
-  session start, instruction, wait, attention, response, approval and stop;
-  its protocol v1 replicates lifecycle and interaction state. It does not
-  carry the event and prompt protocol proposed in #361.
-
-[Bridge #93](https://github.com/orchael/bridge/issues/93) owns the durable MCP
-event loop, scoped delegation policy, persistent supervisor, leases, audit and
-client skill. The local Bridge checkout confirms the existing MCP entry points;
-the issue's new protocol requirements depend on bridgectl #361. Its persistent
-supervisor belongs in Bridge, not here.
-
-## Real provider evidence, 2026-12-10
-
-- Codex CLI 0.172.0: `TestMAR66RealTUIWaiting` passed with a real non-secret
-  question, structured response, duplicate rejection, and authoritative
-  working/idle transitions. `TestIssue361RealCodexPromptAndInterrupt` passed
-  with app-server prompt submission, an exact active turn ID, interruption,
-  provider-reported interrupted outcome, follow-up prompt, and bounded final
-  result. Both used temporary repositories and the existing authenticated
-  account. They did not validate restart recovery or Bridge MCP delivery.
-- Claude Code 2.1.126: a real `claude -p` invocation returned a structured
-  JSON result of `BLUE`. The existing opt-in `PermissionRequest` Bash hook
-  passed real approve-once and reject tests for a temporary `touch` command,
-  with no local dialog answer. These are separate limited modes; no Claude
-  remote prompt, question answer, turn interruption, or reconnection path was
-  demonstrated.
-- The Bosun read-only Python approval scenario from #361 remains untested on
-  a real provider configuration. Its precise command was not present in the
-  issue body, and this change does not make Claude PTY approval controllable.
+- [Claude Agent SDK streaming](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)
+- [Claude Agent SDK permissions and input](https://code.claude.com/docs/en/agent-sdk/user-input)
+- [Bridge #93](https://github.com/orchael/bridge/issues/93) owns MCP tool
+  exposure, authorization, controller leases, persistent orchestration and
+  audit. Bridgectl owns the provider process, exact pending requests and
+  event sequence. Bridge currently lacks the new MCP operations.
