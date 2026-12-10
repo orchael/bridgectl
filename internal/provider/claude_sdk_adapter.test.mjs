@@ -10,25 +10,29 @@ function fakeQuery({ prompt, options }) {
     for await (const user of prompt) {
       if (user.message.content === 'approve' || user.message.content === 'reject') {
         const decision = await options.canUseTool('Bash', { command: 'python3 -c "print(1)"', description: 'Run check' }, { signal: new AbortController().signal });
-        yield { type: 'assistant', message: { content: [{ type: 'text', text: decision.behavior }] } };
+        yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: decision.behavior }] } };
       } else if (user.message.content === 'question') {
         const answer = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], multiSelect: false }] }, { signal: new AbortController().signal });
-        yield { type: 'assistant', message: { content: [{ type: 'text', text: answer.updatedInput.answers['Which color?'] }] } };
+        yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: answer.updatedInput.answers['Which color?'] }] } };
       } else if (user.message.content === 'interrupt') {
         await new Promise(resolve => setTimeout(resolve, 30));
       } else if (user.message.content === 'stream-secret') {
-        yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'sk-test-' } } };
-        yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'abcdefghijklmnopqrstuvwxyz123456' } } };
-        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'sk-test-abcdefghijklmnopqrstuvwxyz123456' }] } };
+        yield { type: 'stream_event', user_message_uuid: user.uuid, event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'sk-test-' } } };
+        yield { type: 'stream_event', user_message_uuid: user.uuid, event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'abcdefghijklmnopqrstuvwxyz123456' } } };
+        yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: 'sk-test-abcdefghijklmnopqrstuvwxyz123456' }] } };
       } else if (user.message.content === 'unicode') {
-        yield { type: 'assistant', message: { content: [{ type: 'text', text: '漢'.repeat(1000) }] } };
+        yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: '漢'.repeat(1000) }] } };
       } else if (user.message.content === 'tool-fail') {
-        yield { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool-1', name: 'Bash' }] } };
-        yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', is_error: true }] } };
+        yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'tool_use', id: 'tool-1', name: 'Bash' }] } };
+        yield { type: 'user', user_message_uuid: user.uuid, message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', is_error: true }] } };
+      } else if (user.message.content === 'unmatched') {
+        yield { type: 'result', subtype: 'success', result: 'wrong turn', user_message_uuid: 'someone-else' };
+        await new Promise(resolve => setTimeout(resolve, 40));
+        yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: 'correct turn' }] } };
       } else {
-        yield { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'reply' }] } };
+        yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'reply' }] } };
       }
-      yield { type: 'result', subtype: interrupted ? 'aborted_streaming' : 'success', result: interrupted ? 'interrupted' : user.message.content === 'unicode' ? '漢'.repeat(1000) : 'done', user_message_uuids: [user.uuid] };
+      yield { type: 'result', subtype: interrupted ? 'error_during_execution' : 'success', terminal_reason: interrupted ? 'aborted_streaming' : 'completed', result: interrupted ? 'interrupted' : user.message.content === 'unicode' ? '漢'.repeat(1000) : 'done', user_message_uuids: [user.uuid] };
       interrupted = false;
     }
   })();
@@ -78,6 +82,9 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     await until(async () => (await call('/health')).body.ready);
     assert.equal((await call('/prompt', { content: 'tool-fail', promptId: 'prompt-8', taskId: 'task' })).status, 200);
     await until(async () => (await call('/health')).body.ready);
+    assert.equal((await call('/prompt', { content: 'unmatched', promptId: 'prompt-9', taskId: 'task' })).status, 200);
+    assert.equal((await call('/prompt', { content: 'must-stay-busy', promptId: 'prompt-10', taskId: 'task' })).status, 409);
+    await until(async () => (await call('/health')).body.ready);
     const page = (await call('/events?after=0')).body;
     assert.equal(page.gap, false);
     assert.ok(page.events.some(e => e.type === 'approval.approved'));
@@ -85,6 +92,8 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     assert.ok(page.events.some(e => e.type === 'approval.rejected'));
     assert.ok(page.events.some(e => e.type === 'turn.interrupted'));
     assert.ok(page.events.some(e => e.type === 'tool.failed' && e.payload.itemId === 'tool-1'));
+    assert.ok(page.events.some(e => e.type === 'assistant.message' && e.promptId === 'prompt-9' && e.payload.text === 'correct turn'));
+    assert.ok(!page.events.some(e => e.promptId === 'prompt-9' && e.payload.result === 'wrong turn'));
     assert.ok(page.events.some(e => e.type === 'prompt.acknowledged' && e.promptId === 'prompt-3'));
     assert.ok(!page.events.some(e => e.type === 'assistant.message.delta'));
     assert.ok(page.events.some(e => e.type === 'assistant.message' && e.promptId === 'prompt-7' && e.payload.text.includes('omitted')));

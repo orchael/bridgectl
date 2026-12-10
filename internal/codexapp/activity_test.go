@@ -80,6 +80,18 @@ func TestOversizedFinalAnswerIsMarkedOmitted(t *testing.T) {
 		t.Fatalf("oversized final answer events = %+v", events)
 	}
 }
+
+func TestCompletedTurnDoesNotTruncateDurableFinalAnswer(t *testing.T) {
+	client := &ResponseClient{state: observerState{threadID: "owner"}}
+	var events []bridge.AgentEvent
+	client.SetEventSink(func(event bridge.AgentEvent) error { events = append(events, event); return nil })
+	answer := strings.Repeat("z", 1000)
+	client.observeActivityLocked(notif("item/completed", map[string]any{"threadId": "owner", "item": map[string]string{"type": "agentMessage", "phase": "final_answer", "text": answer}}))
+	client.observeActivityLocked(notif("turn/completed", map[string]any{"threadId": "owner", "turn": map[string]any{"id": "turn", "status": "completed", "items": []map[string]string{{"type": "agentMessage", "phase": "final_answer", "text": answer}}}}))
+	if len(events) < 3 || events[0].Payload["text"] != answer || events[1].Payload["text"] != answer || events[2].Payload["final_omitted"] != "" {
+		t.Fatalf("1000-byte final answer was truncated or marked omitted: %+v", events)
+	}
+}
 func TestMAR95InstructionOwnerRPC(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(map[bool]string{false: "start", true: "busy"}[active], func(t *testing.T) {

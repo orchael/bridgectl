@@ -55,6 +55,11 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
   function ensureTurnStarted() {
     if (current && !current.started) { current.started = true; emit('prompt.acknowledged'); emit('turn.started'); }
   }
+  function matchesCurrent(message) {
+    if (!current) return false;
+    if (Array.isArray(message.user_message_uuids)) return message.user_message_uuids.includes(current.promptId);
+    return message.user_message_uuid === current.promptId;
+  }
   async function* messages() {
     while (true) {
       if (queue.length) {
@@ -120,29 +125,28 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
         if (message.type === 'system' && message.subtype === 'init') {
           sessionId = message.session_id || '';
           if (!current) { ready = true; emit('session.ready'); }
-        } else if (message.type === 'assistant' && current) {
+        } else if (message.type === 'assistant' && matchesCurrent(message)) {
           ensureTurnStarted();
           const text = (message.message?.content || []).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
           if (text) emit('assistant.message', 'provider', { text: boundedText(text) });
           for (const block of message.message?.content || []) {
             if (block.type === 'tool_use') emit('tool.started', 'provider', { kind: String(block.name || ''), itemId: String(block.id || '') });
           }
-        } else if (message.type === 'user' && current) {
+        } else if (message.type === 'user' && matchesCurrent(message)) {
           for (const block of message.message?.content || []) {
             if (block.type === 'tool_result') emit(block.is_error ? 'tool.failed' : 'tool.completed', 'provider', { itemId: String(block.tool_use_id || '') });
           }
-        } else if (message.type === 'stream_event' && current) {
+        } else if (message.type === 'stream_event' && matchesCurrent(message)) {
           // Text deltas can split credentials across frames. Persist only the
           // complete assistant message after the durable redactor sees it whole.
           ensureTurnStarted();
-        } else if (message.type === 'result' && current) {
+        } else if (message.type === 'result' && matchesCurrent(message)) {
           ensureTurnStarted();
           const turn = current;
-          if (Array.isArray(message.user_message_uuids) && message.user_message_uuids.includes(turn.promptId)) emit('prompt.acknowledged', 'provider', {}, turn);
-          const outcome = ['interrupted', 'aborted_streaming', 'aborted_tools'].includes(message.subtype)
+          const outcome = ['aborted_streaming', 'aborted_tools'].includes(message.terminal_reason)
             ? 'turn.interrupted' : message.subtype === 'success' && !message.is_error ? 'turn.completed' : 'turn.failed';
           const result = boundedText(message.result);
-          emit(outcome, 'provider', { subtype: String(message.subtype || ''), result }, turn);
+          emit(outcome, 'provider', { subtype: String(message.subtype || ''), terminalReason: String(message.terminal_reason || ''), result }, turn);
           current = null;
           ready = true;
           emit('session.ready');

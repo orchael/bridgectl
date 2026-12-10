@@ -8,6 +8,38 @@ import (
 	"time"
 )
 
+func TestHistoricalPromptRetryReturnsDurableOutcomeBeforeSessionGates(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	request := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "Review"}
+	claimed, _, err := store.ClaimAgentPrompt(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed.Status = "delivery_unknown"
+	if err := store.UpdateAgentPrompt(claimed); err != nil {
+		t.Fatal(err)
+	}
+	for _, ms := range []*managedSession{nil, {recovered: true, info: SessionInfo{State: SessionStateRunning}}, {info: SessionInfo{State: SessionStateStopped}}, {info: SessionInfo{State: SessionStateRunning, ActiveWriterClientID: "local"}}} {
+		s := &Supervisor{store: store}
+		if ms != nil {
+			s.sessions = map[string]*managedSession{"s": ms}
+		}
+		got, err := s.SendAgentPrompt(context.Background(), request)
+		if err != nil || got.Status != "delivery_unknown" {
+			t.Fatalf("historical retry with %+v = %+v, %v", ms, got, err)
+		}
+	}
+	conflict := request
+	conflict.Content = "Different"
+	if _, err := (&Supervisor{store: store}).SendAgentPrompt(context.Background(), conflict); !errors.Is(err, ErrPromptConflict) {
+		t.Fatalf("historical conflict = %v", err)
+	}
+}
+
 type failingPromptJournal struct{ *BoltSessionStore }
 
 func (*failingPromptJournal) AppendAgentEvent(AgentEvent) (AgentEvent, error) {

@@ -202,18 +202,24 @@ func (s *Supervisor) GetAgentPrompt(sessionID, promptID string) (AgentPrompt, er
 // SendAgentPrompt obtains the writer fence before the durable claim. An
 // accepted claim is never submitted twice, even if the provider RPC times out.
 func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (AgentPrompt, error) {
+	store, ok := s.store.(AgentPromptStore)
+	if !ok {
+		return AgentPrompt{}, ErrRemoteResponseUnsupported
+	}
+	if previous, found, err := existingAgentPrompt(store, request); err != nil || found {
+		return previous, err
+	}
 	s.mu.RLock()
 	ms := s.sessions[request.SessionID]
 	s.mu.RUnlock()
 	if ms == nil {
 		return AgentPrompt{}, ErrSessionNotFound
 	}
-	store, ok := s.store.(AgentPromptStore)
-	if !ok {
-		return AgentPrompt{}, ErrRemoteResponseUnsupported
-	}
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if previous, found, err := existingAgentPrompt(store, request); err != nil || found {
+		return previous, err
+	}
 	if ms.recovered {
 		return AgentPrompt{}, ErrSessionRecoveryUnavailable
 	}
@@ -282,4 +288,19 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, TurnID: prompt.TurnID, Source: "provider", Type: "prompt.acknowledged"})
 	}
 	return store.GetAgentPrompt(prompt.SessionID, prompt.PromptID)
+}
+
+func existingAgentPrompt(store AgentPromptStore, request AgentPrompt) (AgentPrompt, bool, error) {
+	previous, err := store.GetAgentPrompt(request.SessionID, request.PromptID)
+	if errors.Is(err, ErrSessionNotFound) {
+		return AgentPrompt{}, false, nil
+	}
+	if err != nil {
+		return AgentPrompt{}, false, err
+	}
+	sum := sha256.Sum256([]byte(request.Content))
+	if previous.ContentDigest != hex.EncodeToString(sum[:]) || previous.TaskID != request.TaskID || previous.IdempotencyKey != request.IdempotencyKey {
+		return AgentPrompt{}, true, ErrPromptConflict
+	}
+	return previous, true, nil
 }

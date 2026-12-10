@@ -55,7 +55,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		label = "Agent started work"
 	case "turn/completed":
 		if p.Turn.Status == "completed" {
-			if final := redactedFinalAnswer(p.Turn.Items); final != "" {
+			if final := durableFinalAnswer(p.Turn.Items); final != "" {
 				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: p.Turn.ID, Payload: map[string]string{"text": final, "phase": "final_answer"}})
 			}
 		}
@@ -168,6 +168,16 @@ func redactedFinalAnswer(items []codexResultItem) string {
 			return ""
 		}
 		return redacted
+	}
+	return ""
+}
+
+func durableFinalAnswer(items []codexResultItem) string {
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Type == "agentMessage" && item.Phase == "final_answer" && utf8.ValidString(item.Text) && len(item.Text) <= 2048 {
+			return telemetry.DefaultRedactor(item.Text)
+		}
 	}
 	return ""
 }
