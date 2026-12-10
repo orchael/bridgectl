@@ -14,36 +14,46 @@ import (
 )
 
 func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fail(err)
+	}
+}
+
+func run(args []string) error {
 	var events, turns, reportPath string
 	var since, until string
-	flag.StringVar(&events, "events", "", "normalized telemetry_events.jsonl")
-	flag.StringVar(&turns, "turns", "", "restricted logical_interaction_turns.jsonl output")
-	flag.StringVar(&reportPath, "report", "", "restricted interaction_report.json output")
-	flag.StringVar(&since, "since", "", "event-time window start (RFC3339)")
-	flag.StringVar(&until, "until", "", "event-time window end (RFC3339)")
-	flag.Parse()
+	flags := flag.NewFlagSet("telemetry-history-report", flag.ContinueOnError)
+	flags.StringVar(&events, "events", "", "normalized telemetry_events.jsonl")
+	flags.StringVar(&turns, "turns", "", "restricted logical_interaction_turns.jsonl output")
+	flags.StringVar(&reportPath, "report", "", "restricted interaction_report.json output")
+	flags.StringVar(&since, "since", "", "event-time window start (RFC3339)")
+	flags.StringVar(&until, "until", "", "event-time window end (RFC3339)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
 	if events == "" || turns == "" || reportPath == "" {
-		fail(fmt.Errorf("--events, --turns and --report are required"))
+		return fmt.Errorf("--events, --turns and --report are required")
 	}
 	start, err := time.Parse(time.RFC3339, since)
 	if err != nil {
-		fail(fmt.Errorf("invalid --since: %w", err))
+		return fmt.Errorf("invalid --since: %w", err)
 	}
 	end, err := time.Parse(time.RFC3339, until)
 	if err != nil || end.Before(start) {
-		fail(fmt.Errorf("invalid --until"))
+		return fmt.Errorf("invalid --until")
 	}
 	if err := writeTurns(events, turns); err != nil {
-		fail(err)
+		return err
 	}
 	report, err := telemetry.BuildReportFromPath(events, telemetry.ReportOptions{Since: start, Until: end, Top: 100})
 	if err != nil {
-		fail(err)
+		return err
 	}
 	if err := atomicJSON(reportPath, report); err != nil {
-		fail(err)
+		return err
 	}
 	fmt.Printf("turns and question report written under %s\n", filepath.Dir(turns))
+	return nil
 }
 
 func writeTurns(eventsPath, path string) error {
