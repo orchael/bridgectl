@@ -32,6 +32,33 @@ connection. A direct app-server session should be a separate explicit mode.
 Claude's SDK streaming mode is the corresponding future mode for Claude. Do
 not add SDK control flags to an existing interactive PTY session.
 
+## Launching current modes
+
+With a running local bridgectl server, start the current partially controllable
+Codex relay with:
+
+```sh
+bridgectl session start --provider codex /path/to/repository
+```
+
+`codex-app-server` is a compatible provider alias. The session is a TUI
+attached to an app-server relay; the new structured prompt and interrupt
+operations are exposed to authenticated gRPC and Bridge control clients, not
+as new terminal commands. Read `GetAgentCapabilities` for the actual session
+before attempting them. A competing local terminal writer prevents remote
+control of that turn.
+
+The existing Claude Code mode starts with:
+
+```sh
+bridgectl session start --provider claude /path/to/repository
+```
+
+It remains an interactive PTY, so there is currently **no command that starts
+a fully remotely controllable Claude Code session**. Its optional Bash
+permission hook does not provide prompt submission, questions, or turn
+interruption. A separate Claude Agent SDK streaming mode is required.
+
 ## Sources and repository boundary
 
 - [Codex app-server protocol](https://developers.openai.com/codex/app-server)
