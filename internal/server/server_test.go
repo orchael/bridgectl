@@ -312,6 +312,7 @@ func TestMapBridgeErrorAndState(t *testing.T) {
 		{err: bridge.ErrSessionRecoveryUnavailable, code: codes.Unavailable},
 		{err: bridge.ErrSupervisorShuttingDown, code: codes.Unavailable},
 		{err: bridge.ErrRepoSetupFailed, code: codes.FailedPrecondition},
+		{err: bridge.ErrTerminalStateUnknown, code: codes.FailedPrecondition},
 		{err: bridge.ErrSessionLimitReached, code: codes.ResourceExhausted},
 		{err: errors.New("boom"), code: codes.Internal},
 	}

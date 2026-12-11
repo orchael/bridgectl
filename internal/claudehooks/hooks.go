@@ -562,8 +562,10 @@ func ReportTo(ctx context.Context, configPath string, input io.Reader, out io.Wr
 	if err := json.Unmarshal(data, &event); err != nil {
 		return errors.New("invalid hook input")
 	}
-	if event.Name != "Stop" || len(event.FinalMessage) > 2048 || !utf8.ValidString(event.FinalMessage) {
+	if event.Name != "Stop" {
 		event.FinalMessage = ""
+	} else if len(event.FinalMessage) > 2048 || !utf8.ValidString(event.FinalMessage) {
+		event.FinalMessage = "[final answer omitted: exceeds size limit]"
 	}
 	// PermissionRequest omits tool_use_id. A per-session keyed fingerprint
 	// correlates concurrent calls of the same tool without sending arguments

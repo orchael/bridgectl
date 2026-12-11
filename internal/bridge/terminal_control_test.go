@@ -14,7 +14,9 @@ type terminalControlProbe struct{ testProvider }
 func (*terminalControlProbe) TerminalControlEnabled(string) bool      { return true }
 func (*terminalControlProbe) TerminalInterruptSequence(string) []byte { return []byte{0x1b} }
 func (*terminalControlProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
-	return TerminalObservation{ReadyForPrompt: strings.HasSuffix(strings.TrimSpace(snapshot.Text), "❯"), ComposerRecognized: strings.Contains(snapshot.Text, "❯"), WorkingIndicator: snapshot.Sequence == 1}
+	draft := snapshot.Text[strings.LastIndex(snapshot.Text, "❯")+len("❯"):]
+	return TerminalObservation{ReadyForPrompt: strings.HasSuffix(strings.TrimSpace(snapshot.Text), "❯"), ComposerRecognized: strings.Contains(snapshot.Text, "❯"),
+		ComposerHasInput: snapshot.CursorCol > 2, ComposerContent: strings.TrimSpace(strings.SplitN(draft, "\n", 2)[0]), ComposerDigest: snapshot.Text, WorkingIndicator: snapshot.Sequence == 1}
 }
 
 type ghostControlProbe struct{ terminalControlProbe }
@@ -68,6 +70,9 @@ func TestTerminalPromptDeliveryAndHookLifecycle(t *testing.T) {
 	}()
 	got, err := sup.SendAgentPrompt(context.Background(), req)
 	if err != nil || got.Status != "delivered" || got.TurnID != "p" {
+		if snap, snapErr := sup.GetTerminalSnapshot("s"); snapErr == nil {
+			t.Logf("snapshot=%q cursor=%d,%d view=%+v", snap.Text, snap.CursorRow, snap.CursorCol, ms.provider.(*terminalControlProbe).ObserveTerminal(snap))
+		}
 		t.Fatalf("prompt = %+v, %v", got, err)
 	}
 	if gotInput := <-input; gotInput != "\x1b[200~Review the code\x1b[201~\r" {
@@ -84,12 +89,40 @@ func TestTerminalPromptDeliveryAndHookLifecycle(t *testing.T) {
 	if err != nil || got.Status != "delivered" {
 		t.Fatalf("pre-processing hook must not acknowledge prompt = %+v, %v", got, err)
 	}
-	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop"}}); err != nil {
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "early"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "PreToolUse"}}); err != nil {
 		t.Fatal(err)
 	}
 	got, err = sup.GetAgentPrompt("s", "p")
-	if err != nil || got.Status != "completed" {
-		t.Fatalf("complete = %+v, %v", got, err)
+	if err != nil || got.Status == "completed" {
+		t.Fatalf("blocking Stop hook completed the turn: %+v, %v", got, err)
+	}
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "final"}}); err != nil {
+		t.Fatal(err)
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 3, Payload: []byte("\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	deadline := time.After(4 * time.Second)
+	for {
+		got, err = sup.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status == "completed" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("confirmed stop did not complete: %+v", got)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	result, err := sup.GetAgentTurnResult("s", "p")
+	if err != nil || result.Text != "final" {
+		t.Fatalf("blocked Stop answer leaked into result: %+v, %v", result, err)
 	}
 	ms.mu.Lock()
 	ms.terminalInputDirty = true // a local writer has typed a draft

@@ -24,6 +24,9 @@ type TerminalSnapshot struct {
 type TerminalObservation struct {
 	ReadyForPrompt     bool
 	ComposerRecognized bool
+	ComposerHasInput   bool
+	ComposerContent    string // current visible draft; never persisted
+	ComposerDigest     string // digest of visible composer cells; never persisted
 	WorkingIndicator   bool
 	Evidence           string
 }
@@ -34,7 +37,7 @@ func terminalPromptReadyLocked(ms *managedSession, observer TerminalInteractionP
 		return false
 	}
 	view := observer.ObserveTerminal(snapshot)
-	return view.ReadyForPrompt || view.ComposerRecognized && snapshot.CursorCol == 2 && !ms.terminalInputDirty
+	return (view.ReadyForPrompt || view.ComposerRecognized && snapshot.CursorCol == 2) && !ms.terminalInputDirty
 }
 
 // deliverTerminalPromptLocked keeps the input fence while allowing the PTY
@@ -46,6 +49,7 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 	if err != nil || !terminalPromptReadyLocked(ms, observer) {
 		return ErrTerminalStateUnknown
 	}
+	beforeView := observer.ObserveTerminal(before)
 	paste := []byte("\x1b[200~" + content + "\x1b[201~")
 	n, err := ms.ptmx.Write(paste)
 	if err != nil || n != len(paste) {
@@ -73,7 +77,9 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 			continue
 		}
 		view := observer.ObserveTerminal(snapshot)
-		if !view.ComposerRecognized || snapshot.CursorCol <= 2 {
+		if !view.ComposerRecognized || !view.ComposerHasInput || (snapshot.CursorCol <= 2 && snapshot.CursorRow <= before.CursorRow) ||
+			(view.ComposerDigest == beforeView.ComposerDigest && snapshot.CursorRow == before.CursorRow && snapshot.CursorCol == before.CursorCol) ||
+			strings.ReplaceAll(view.ComposerContent, "\n", "") != strings.ReplaceAll(content, "\n", "") {
 			continue
 		}
 		n, err := ms.ptmx.Write([]byte{'\r'})
@@ -89,8 +95,62 @@ type terminalTurnCorrelation struct {
 	promptID           string
 	turnID             string
 	acked              bool
+	stopPending        bool
+	stopCandidate      string
+	stopSequence       uint64
+	stopRevision       uint64
 	interruptRequested bool
 	interruptSequence  uint64
+}
+
+// awaitTerminalStop treats a Stop hook as a candidate. Another Stop hook can
+// block the stop and make Claude resume work. Claude may render the idle
+// composer before the hook callback arrives, so a stable post-hook observation
+// is required even if no new screen bytes arrive.
+func (s *Supervisor) awaitTerminalStop(sessionID, turnID string, stopSequence, stopRevision uint64) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(30 * time.Second)
+	defer timeout.Stop()
+	var quietSince time.Time
+	var quietSequence uint64
+	for {
+		select {
+		case <-ticker.C:
+			s.mu.RLock()
+			ms := s.sessions[sessionID]
+			s.mu.RUnlock()
+			if ms == nil {
+				return
+			}
+			ms.mu.Lock()
+			turn := ms.terminalTurn
+			if turn == nil || turn.turnID != turnID || !turn.stopPending || turn.stopSequence != stopSequence || turn.stopRevision != stopRevision {
+				ms.mu.Unlock()
+				return
+			}
+			observer, ok := ms.provider.(TerminalInteractionProvider)
+			snapshot, err := terminalSnapshotLocked(ms)
+			ready := err == nil && ok && snapshot.Sequence >= stopSequence &&
+				ms.info.Interaction.EffectiveState() == InteractionIdle &&
+				terminalPromptReadyLocked(ms, observer) && !observer.ObserveTerminal(snapshot).WorkingIndicator
+			if ready {
+				if quietSequence != snapshot.Sequence {
+					quietSequence, quietSince = snapshot.Sequence, time.Now()
+				}
+				ready = time.Since(quietSince) >= 2*time.Second
+			} else {
+				quietSequence, quietSince = 0, time.Time{}
+			}
+			ms.mu.Unlock()
+			if ready {
+				s.completeTerminalStop(sessionID, turnID, stopSequence, stopRevision)
+				return
+			}
+		case <-timeout.C:
+			return
+		}
+	}
 }
 
 // awaitTerminalInterrupt only confirms an interrupt after fresh PTY output

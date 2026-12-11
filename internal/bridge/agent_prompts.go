@@ -42,33 +42,44 @@ func (s *BoltSessionStore) CompleteAgentPrompt(sessionID, promptID, outcome, tur
 		return ErrInvalidArgument
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
-		bucket := tx.Bucket(agentPromptsBucket)
-		key := promptKey(sessionID, promptID)
-		raw := bucket.Get(key)
-		if raw == nil {
-			return ErrSessionNotFound
-		}
-		var prompt AgentPrompt
-		if json.Unmarshal(raw, &prompt) != nil {
-			return ErrPromptConflict
-		}
-		if prompt.Status == outcome && (turnID == "" || prompt.TurnID == turnID) {
+		return completeAgentPromptTx(tx, sessionID, promptID, outcome, turnID, false)
+	})
+}
+
+// completeAgentPromptTx is shared by the event journal and the public ledger
+// method. A provider event can precede a prompt claim for a local turn; in
+// that case only the journal is written. Correlated remote outcomes update
+// both records in the same Bolt transaction.
+func completeAgentPromptTx(tx *bolt.Tx, sessionID, promptID, outcome, turnID string, allowMissing bool) error {
+	bucket := tx.Bucket(agentPromptsBucket)
+	key := promptKey(sessionID, promptID)
+	raw := bucket.Get(key)
+	if raw == nil {
+		if allowMissing {
 			return nil
 		}
-		if prompt.Status != "provider_acknowledged" && prompt.Status != "delivered" && prompt.Status != "delivery_unknown" {
-			return ErrPromptConflict
-		}
-		if outcome == "provider_acknowledged" && prompt.Status != "delivered" && prompt.Status != "delivery_unknown" {
-			return ErrPromptConflict
-		}
-		prompt.Status = outcome
-		prompt.Code = ""
-		if turnID != "" {
-			prompt.TurnID = turnID
-		}
-		encoded, _ := json.Marshal(prompt)
-		return bucket.Put(key, encoded)
-	})
+		return ErrSessionNotFound
+	}
+	var prompt AgentPrompt
+	if json.Unmarshal(raw, &prompt) != nil {
+		return ErrPromptConflict
+	}
+	if prompt.Status == outcome && (turnID == "" || prompt.TurnID == turnID) {
+		return nil
+	}
+	if prompt.Status != "provider_acknowledged" && prompt.Status != "delivered" && prompt.Status != "delivery_unknown" {
+		return ErrPromptConflict
+	}
+	if outcome == "provider_acknowledged" && prompt.Status != "delivered" && prompt.Status != "delivery_unknown" {
+		return ErrPromptConflict
+	}
+	prompt.Status = outcome
+	prompt.Code = ""
+	if turnID != "" {
+		prompt.TurnID = turnID
+	}
+	encoded, _ := json.Marshal(prompt)
+	return bucket.Put(key, encoded)
 }
 
 func promptKey(sessionID, promptID string) []byte { return []byte(sessionID + "/" + promptID) }

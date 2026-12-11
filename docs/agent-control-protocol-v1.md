@@ -184,13 +184,19 @@ request details to decide which operations are available.
 
 For Claude PTY prompt delivery, bridgectl requires an unowned writer slot, an
 idle Claude hook report, a complete VT parser state, and a recognized empty
-composer at the cursor between Claude's separator rows. It durably claims
-the prompt before writing bracketed paste plus Enter. A successful write
+composer at the cursor between Claude's separator rows. A provider-rendered
+ghost suggestion at the empty cursor is allowed only when bridgectl has no
+local draft. It durably claims the prompt before writing
+bracketed paste, waits for the complete visible prompt to appear, and then sends Enter.
+If the composer cannot be verified, delivery remains unknown and no Enter is
+sent. A successful write
 produces `prompt.delivered` with `source=bridgectl` and
 `verification=terminal_write`. The `UserPromptSubmit` hook fires before
 all prompt checks finish, so it produces an observational `turn.started`,
 never native prompt acknowledgement. The `Stop` hook supplies a bounded
-final assistant message and turn completion. The interactive turn ID equals
+final assistant message as a completion candidate. Bridgectl waits for a
+stable idle composer observed after the hook before emitting observational `turn.completed`;
+another hook can still block the Stop and resume work. The interactive turn ID equals
 the prompt ID as a local correlation key; it is not a provider ID. Unknown
 terminal state fails closed. A second prompt is refused while the correlated
 turn is active.

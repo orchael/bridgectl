@@ -128,3 +128,40 @@ func TestLateProviderPromptRejectionSettlesDurableLedger(t *testing.T) {
 		t.Fatalf("late rejection = %+v, %v", got, err)
 	}
 }
+
+func TestTurnCompletionAndPromptLedgerCommitAtomically(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	store, err := NewBoltSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, _, err := store.ClaimAgentPrompt(AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt.Status = "delivered"
+	if err := store.UpdateAgentPrompt(prompt); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the process ending immediately after the journal call. No
+	// Supervisor follow-up ledger write runs before the database is reopened.
+	if _, err := store.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "codex", Source: "provider", Type: "turn.completed", PromptID: "p", TurnID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewBoltSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	got, err := reopened.GetAgentPrompt("s", "p")
+	if err != nil || got.Status != "completed" || got.TurnID != "t" {
+		t.Fatalf("recovered prompt ledger = %+v, %v", got, err)
+	}
+	page, err := reopened.LoadAgentEvents("s", 0, 10)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Type != "turn.completed" {
+		t.Fatalf("recovered journal = %+v, %v", page, err)
+	}
+}

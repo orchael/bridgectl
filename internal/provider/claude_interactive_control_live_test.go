@@ -29,7 +29,11 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: "claude", DefaultArgs: []string{"--model", "haiku", "--permission-mode", "plan"}})
+	binary := os.Getenv("AGENT361_CLAUDE_BINARY")
+	if binary == "" {
+		binary = "claude"
+	}
+	p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: binary, DefaultArgs: []string{"--model", "haiku", "--permission-mode", "plan"}})
 	p.hookExecutable = os.Getenv("BRIDGECTL_HOOK_TEST_BINARY")
 	if p.hookExecutable == "" {
 		t.Fatal("BRIDGECTL_HOOK_TEST_BINARY must point to a freshly built bridgectl")
@@ -60,16 +64,32 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 	for {
 		snapshot, snapshotErr := sup.GetTerminalSnapshot(id)
 		info, infoErr := sup.Get(id)
-		if infoErr == nil && info.Interaction.EffectiveState() == bridge.InteractionIdle && snapshotErr == nil && strings.Contains(snapshot.Text, "❯") {
+		if infoErr == nil && info.Interaction.EffectiveState() == bridge.InteractionIdle && snapshotErr == nil &&
+			(claudeTerminalInterpreter(snapshot).ReadyForPrompt || claudeTerminalInterpreter(snapshot).ComposerRecognized && snapshot.CursorCol == 2) {
 			break // A previously trusted disposable directory can skip the dialog.
 		}
 		if snapshotErr == nil && strings.Contains(snapshot.Text, "Yes, I trust this folder") && strings.Contains(snapshot.Text, "Enter to confirm") {
 			if _, err := sup.WriteInput(id, "bootstrap", []byte("\r")); err != nil {
 				t.Fatal(err)
 			}
-			break
+			continue
+		}
+		if snapshotErr == nil && strings.Contains(snapshot.Text, "Autocompact now defaults") && strings.Contains(snapshot.Text, "enter to confirm") {
+			if _, err := sup.WriteInput(id, "bootstrap", []byte("\r")); err != nil {
+				t.Fatal(err)
+			}
+			continue
 		}
 		if time.Since(bootstrapStarted) > 30*time.Second {
+			t.Logf("bootstrap snapshot error=%v interaction=%+v", snapshotErr, info.Interaction)
+			if snapshotErr == nil {
+				lines := strings.Split(snapshot.Text, "\n")
+				for row := 0; row < len(lines); row++ {
+					if strings.TrimSpace(lines[row]) != "" && !strings.Contains(lines[row], "@") && !strings.Contains(lines[row], "Welcome") {
+						t.Logf("bootstrap row %d: %q", row, lines[row])
+					}
+				}
+			}
 			t.Fatal("Claude bootstrap did not reach a trust dialog or an idle composer")
 		}
 		select {

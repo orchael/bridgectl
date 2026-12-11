@@ -41,14 +41,26 @@ bounded VT emulator to recognize the empty composer, while Claude's
 `UserPromptSubmit`, `PermissionRequest`, and `Stop` hooks supply separate
 provider signals. The prompt is recorded as `delivered` after the PTY write;
 `UserPromptSubmit` is only an observed start because a later hook can still
-block the prompt. `Stop` supplies the final user-visible message and turn
-completion. Exact Bash decisions and one-question answers are delivered by a
+block the prompt. `Stop` supplies a final-message candidate; a fresh, stable
+idle composer confirms observational turn completion. Exact Bash decisions and one-question answers are delivered by a
 session-local hook, with no persistent permission grant. The local Claude
 dialog remains available and can win the race. Unsupported menus, multiple
 simultaneous questions, ambiguous terminal states, and missing hook signals
 fail closed. A local writer owns the PTY and blocks new remote prompts;
 subsequent local input invalidates remote turn correlation. Terminal Esc
 delivery is not reported as provider acceptance.
+
+Claude Code 2.1.126 can render a predictive ghost suggestion in the idle
+composer even when the session-local `promptSuggestionEnabled=false` setting
+is supplied. The adapter verifies the complete pasted text before Enter and leaves a
+follow-up in `delivery_unknown` if the suggestion obscures or alters the
+composer. The [upstream environment switch](https://code.claude.com/docs/en/env-vars)
+requires Claude Code 2.1.238 or later. An isolated Claude Code 2.1.341
+session still rendered an idle placeholder and produced a mismatch between
+the pasted prompt and the VT screen. Bridgectl withheld Enter. This may be
+a terminal emulator rendering defect or a TUI input race; the provider hook
+cannot validate the prompt until after submission. Reliable follow-up control
+therefore remains unverified for ordinary Claude sessions.
 
 ## Launch
 

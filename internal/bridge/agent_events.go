@@ -92,33 +92,40 @@ func (s *Supervisor) AppendAgentEvent(event AgentEvent) (AgentEvent, error) {
 			}
 		}
 	}
-	providerTerminal := event.Source == "provider"
-	observedInterruption := event.Source == "observation" && event.Verification == "observed_transition" && event.Type == "turn.interrupted"
-	streamFailure := event.Source == "observation" && event.Type == "turn.failed" &&
-		(event.Payload["code"] == "sdk_stream_ended" || event.Payload["code"] == "sdk_stream_failed")
-	if (providerTerminal || streamFailure || observedInterruption) && event.PromptID != "" {
-		outcome := ""
-		switch event.Type {
-		case "prompt.acknowledged":
-			outcome = "provider_acknowledged"
-		case "prompt.failed":
-			outcome = "failed"
-		case "turn.completed":
-			outcome = "completed"
-		case "turn.failed":
-			outcome = "failed"
-		case "turn.interrupted":
-			outcome = "cancelled"
-		}
-		if outcome != "" {
-			if prompts, ok := s.store.(AgentPromptStore); ok {
-				if err := prompts.CompleteAgentPrompt(event.SessionID, event.PromptID, outcome, event.TurnID); err != nil {
-					return appended, err
-				}
+	if outcome := agentPromptOutcome(appended); outcome != "" {
+		if prompts, ok := s.store.(AgentPromptStore); ok {
+			if err := prompts.CompleteAgentPrompt(appended.SessionID, appended.PromptID, outcome, appended.TurnID); err != nil {
+				return appended, err
 			}
 		}
 	}
 	return appended, nil
+}
+
+func agentPromptOutcome(event AgentEvent) string {
+	if event.PromptID == "" {
+		return ""
+	}
+	provider := event.Source == "provider"
+	observedTerminal := event.Source == "observation" && event.Verification == "observed_transition" &&
+		(event.Type == "turn.interrupted" || event.Type == "turn.completed")
+	streamFailure := event.Source == "observation" && event.Type == "turn.failed" &&
+		(event.Payload["code"] == "sdk_stream_ended" || event.Payload["code"] == "sdk_stream_failed")
+	if !provider && !observedTerminal && !streamFailure {
+		return ""
+	}
+	switch event.Type {
+	case "prompt.acknowledged":
+		return "provider_acknowledged"
+	case "prompt.failed", "turn.failed":
+		return "failed"
+	case "turn.completed":
+		return "completed"
+	case "turn.interrupted":
+		return "cancelled"
+	default:
+		return ""
+	}
 }
 
 func (s *Supervisor) GetAgentEvents(sessionID string, after uint64, limit int) (AgentEventPage, error) {
@@ -279,7 +286,13 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 			meta.Oldest++
 		}
 		encoded, _ := json.Marshal(meta)
-		return metas.Put([]byte(event.SessionID), encoded)
+		if err := metas.Put([]byte(event.SessionID), encoded); err != nil {
+			return err
+		}
+		if outcome := agentPromptOutcome(event); outcome != "" {
+			return completeAgentPromptTx(tx, event.SessionID, event.PromptID, outcome, event.TurnID, true)
+		}
+		return nil
 	})
 	return event, err
 }

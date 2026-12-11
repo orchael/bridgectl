@@ -951,7 +951,7 @@ func mapBridgeError(err error, op string) error {
 		return status.Errorf(codes.PermissionDenied, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrProviderUnavailable), errors.Is(err, bridge.ErrSessionRecoveryUnavailable), errors.Is(err, bridge.ErrSupervisorShuttingDown), errors.Is(err, bridge.ErrServerUpdating):
 		return status.Errorf(codes.Unavailable, "%s: %v", op, err)
-	case errors.Is(err, bridge.ErrRepoSetupFailed), errors.Is(err, bridge.ErrBridgeUnavailable):
+	case errors.Is(err, bridge.ErrRepoSetupFailed), errors.Is(err, bridge.ErrBridgeUnavailable), errors.Is(err, bridge.ErrTerminalStateUnknown):
 		return status.Errorf(codes.FailedPrecondition, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrPendingRequestMismatch):
 		return status.Errorf(codes.FailedPrecondition, "%s: %v", op, err)

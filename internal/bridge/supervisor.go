@@ -1678,10 +1678,17 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 	}
 	ms.info.Interaction = next
 	observeRejectedTurn := ""
+	observeStopTurn := ""
+	var observeStopSequence uint64
+	var observeStopRevision uint64
 	if next.Evidence.Source == "claude-hooks" && next.Evidence.Signal == "SessionStart" {
 		ms.terminalInputDirty = false
 	}
 	if turn := ms.terminalTurn; turn != nil && next.Evidence.Source == "claude-hooks" {
+		if next.EffectiveState() == InteractionWorking && next.Evidence.Signal != "Stop" {
+			turn.stopPending = false // a blocking Stop hook resumed work
+			turn.stopCandidate = ""
+		}
 		event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
 			PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition"}
 		switch next.Evidence.Signal {
@@ -1704,19 +1711,13 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 			}
 		case "Stop":
 			if next.EffectiveState() == InteractionIdle {
-				if next.Evidence.FinalMessage != "" {
-					message := event
-					message.Type = "assistant.message"
-					message.Payload = map[string]string{"text": next.Evidence.FinalMessage, "phase": "final_answer"}
-					message.Source, message.Verification = "provider", "native_provider"
-					if _, err := s.AppendAgentEvent(message); err != nil {
-						ms.mu.Unlock()
-						return err
-					}
+				if snapshot, err := terminalSnapshotLocked(ms); err == nil {
+					turn.stopPending = true
+					turn.stopCandidate = next.Evidence.FinalMessage
+					turn.stopSequence = snapshot.Sequence
+					turn.stopRevision++
+					observeStopTurn, observeStopSequence, observeStopRevision = turn.turnID, snapshot.Sequence, turn.stopRevision
 				}
-				event.Type = "turn.completed"
-				event.Source, event.Verification = "provider", "native_provider"
-				ms.terminalTurn = nil
 			}
 		case "StopFailure":
 			event.Type = "turn.failed"
@@ -1745,8 +1746,60 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 	if observeRejectedTurn != "" {
 		go s.awaitTerminalInterrupt(sessionID, observeRejectedTurn)
 	}
+	if observeStopTurn != "" {
+		go s.awaitTerminalStop(sessionID, observeStopTurn, observeStopSequence, observeStopRevision)
+	}
 	s.notifyControl(info)
 	return nil
+}
+
+func (s *Supervisor) completeTerminalStop(sessionID, turnID string, stopSequence, stopRevision uint64) {
+	s.mu.RLock()
+	ms := s.sessions[sessionID]
+	s.mu.RUnlock()
+	if ms == nil {
+		return
+	}
+	ms.mu.Lock()
+	turn := ms.terminalTurn
+	if turn == nil || turn.turnID != turnID || !turn.stopPending || turn.stopSequence != stopSequence || turn.stopRevision != stopRevision ||
+		ms.info.Interaction.EffectiveState() != InteractionIdle {
+		ms.mu.Unlock()
+		return
+	}
+	observer, ok := ms.provider.(TerminalInteractionProvider)
+	snapshot, err := terminalSnapshotLocked(ms)
+	if err != nil || !ok || snapshot.Sequence < stopSequence {
+		ms.mu.Unlock()
+		return
+	}
+	view := observer.ObserveTerminal(snapshot)
+	if !terminalPromptReadyLocked(ms, observer) || view.WorkingIndicator {
+		ms.mu.Unlock()
+		return
+	}
+	event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+		PromptID: turn.promptID, TurnID: turn.turnID}
+	if turn.stopCandidate != "" {
+		message := event
+		message.Type = "assistant.message"
+		message.Payload = map[string]string{"text": turn.stopCandidate, "phase": "final_answer"}
+		message.Source, message.Verification = "provider", "native_provider"
+		if _, err := s.AppendAgentEvent(message); err != nil {
+			ms.mu.Unlock()
+			return
+		}
+	}
+	event.Type, event.Source, event.Verification = "turn.completed", "observation", "observed_transition"
+	if _, err := s.AppendAgentEvent(event); err != nil {
+		ms.mu.Unlock()
+		return
+	}
+	ms.terminalTurn = nil
+	ms.refreshActiveTurnLocked()
+	info := ms.info
+	ms.mu.Unlock()
+	s.notifyControl(info)
 }
 
 func (s *Supervisor) Resize(sessionID, clientID string, cols, rows uint32) error {
