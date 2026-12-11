@@ -32,6 +32,11 @@ func (s *Supervisor) GetAgentTurnResult(sessionID, turnID string) (AgentTurnResu
 		result.Gap = result.Gap || page.Gap
 		result.LastSequence = page.LastSequence
 		for _, event := range page.Events {
+			// A provider connection can disappear without a correlated turn
+			// event. Its result is then unknowable until a terminal event arrives.
+			if found && result.Status == "running" && (event.Type == "session.disconnected" || event.Type == "session.stopped") {
+				result.Status = "unknown"
+			}
 			if event.TurnID != turnID {
 				continue
 			}
@@ -78,6 +83,18 @@ func (s *Supervisor) GetAgentTurnResult(sessionID, turnID string) (AgentTurnResu
 	}
 	if !found && !result.Gap {
 		return AgentTurnResult{}, ErrAgentTurnNotFound
+	}
+	if result.Status == "running" {
+		// Historical sessions and terminated processes cannot prove that an
+		// in-flight turn completed. Keep the last known output, but do not
+		// present a live running turn to Bridge after ownership was lost.
+		s.mu.RLock()
+		_, active := s.sessions[sessionID]
+		s.mu.RUnlock()
+		info, err := s.Get(sessionID)
+		if err != nil || !active || info.State == SessionStateFailed || info.State == SessionStateStopped || info.Recovered {
+			result.Status = "unknown"
+		}
 	}
 	return result, nil
 }

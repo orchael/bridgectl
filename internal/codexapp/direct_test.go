@@ -76,9 +76,13 @@ func TestDirectStructuredTurnAndEventCorrelation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
-	client, err := Direct(ctx, endpoint, "session-1", t.TempDir())
+	events := make(chan bridge.AgentEvent, 16)
+	client, err := Direct(ctx, endpoint, "session-1", t.TempDir(), func(event bridge.AgentEvent) error { events <- event; return nil })
 	if err != nil {
 		t.Fatal(err)
+	}
+	if event := <-events; event.Type != "session.started" || event.SessionID != "session-1" {
+		t.Fatalf("startup event missing before first turn: %+v", event)
 	}
 	if client.AgentControlCapabilities().StructuredQuestionsSupported {
 		t.Fatal("default Codex mode advertised an unavailable question tool")
@@ -87,8 +91,6 @@ func TestDirectStructuredTurnAndEventCorrelation(t *testing.T) {
 	if !client.AgentControlCapabilities().StructuredQuestionsSupported {
 		t.Fatal("explicit question feature was not advertised")
 	}
-	events := make(chan bridge.AgentEvent, 16)
-	client.SetEventSink(func(event bridge.AgentEvent) error { events <- event; return nil })
 	turnID, err := client.StartCorrelatedTurn(ctx, bridge.AgentPrompt{SessionID: "session-1", TaskID: "task-1", PromptID: "prompt-1", Content: "Review this code"})
 	if err != nil || turnID != "turn-1" {
 		t.Fatalf("start turn = %q, %v", turnID, err)

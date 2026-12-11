@@ -41,7 +41,7 @@ capabilities after an interaction change.
 | `AnswerAgentQuestion` | Request ID, revision, digest, typed repeated answers and idempotency key. Validates choice/free-text/multiple-choice shape. |
 | `DecideAgentApproval` | Exact request binding plus `approve_once` or `reject`; no persistent grant. |
 | `GetAgentEvents` | Bounded replay after a session-local cursor, with oldest/last/next and explicit gap. |
-| `GetAgentTurnResult` | Exact-turn status and bounded redacted user-visible final text reconstructed from retained events. Reports an event gap; does not imply external task completion. |
+| `GetAgentTurnResult` | Exact-turn status and bounded redacted user-visible final text reconstructed from retained events. Reports an event gap; returns `unknown` when provider ownership is lost before a terminal turn event; does not imply external task completion. |
 | `InterruptTurn` | Exact active turn ID; does not stop the process. |
 | `StopSession` | Existing stop operation, separate from turn interruption. |
 

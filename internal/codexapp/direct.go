@@ -14,7 +14,7 @@ import (
 
 // Direct owns one app-server thread without a terminal client. This is the
 // structured execution mode; the interactive relay remains a separate path.
-func Direct(ctx context.Context, endpoint, sessionID, repoPath string) (*ResponseClient, error) {
+func Direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error) (*ResponseClient, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	conn, _, err := websocket.Dial(dialCtx, endpoint, nil)
 	cancel()
@@ -51,7 +51,7 @@ func Direct(ctx context.Context, endpoint, sessionID, repoPath string) (*Respons
 		break
 	}
 	updates := make(chan bridge.Interaction, 64)
-	client := &ResponseClient{conn: conn, sessionID: sessionID, state: observerState{threadID: started.Thread.ID, status: started.Thread.Status}, Updates: updates, everConnected: true}
+	client := &ResponseClient{conn: conn, sessionID: sessionID, state: observerState{threadID: started.Thread.ID, status: started.Thread.Status}, Updates: updates, everConnected: true, eventSink: sink}
 	client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.started"})
 	if started.Thread.Status.Type == threadStatusIdle {
 		updates <- statusToInteraction(&client.state, started.Thread.Status)
@@ -217,11 +217,11 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 }
 
 // DirectStart waits for the app-server socket and then establishes the owner.
-func DirectStart(ctx context.Context, endpoint, sessionID, repoPath string) (*ResponseClient, error) {
+func DirectStart(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error) (*ResponseClient, error) {
 	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
 	for {
-		client, err := Direct(ctx, endpoint, sessionID, repoPath)
+		client, err := Direct(ctx, endpoint, sessionID, repoPath, sink)
 		if err == nil {
 			return client, nil
 		}

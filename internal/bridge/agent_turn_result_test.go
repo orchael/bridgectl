@@ -51,3 +51,45 @@ func TestTurnResultDoesNotTreatCommentaryAsFinalAnswer(t *testing.T) {
 		t.Fatalf("omitted result = %+v, %v", got, err)
 	}
 }
+
+func TestTurnResultDoesNotRemainRunningAfterProviderLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		state  SessionState
+		loss   string
+		resume bool
+		active bool
+		want   string
+	}{
+		{name: "active", state: SessionStateRunning, active: true, want: "running"},
+		{name: "disconnect", state: SessionStateRunning, active: true, loss: "session.disconnected", want: "unknown"},
+		{name: "forced stop", state: SessionStateStopped, want: "unknown"},
+		{name: "failed process", state: SessionStateFailed, want: "unknown"},
+		{name: "restart recovery", state: SessionStateRunning, resume: true, want: "unknown"},
+		{name: "orphaned history", state: SessionStateRunning, want: "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			s := &Supervisor{store: store, history: map[string]SessionInfo{"s": {SessionID: "s", State: tc.state, Recovered: tc.resume}}}
+			if tc.active {
+				s.sessions = map[string]*managedSession{"s": {info: SessionInfo{SessionID: "s", State: tc.state}, buf: NewByteBuffer(1024)}}
+			}
+			for _, event := range []AgentEvent{{SessionID: "s", Provider: "codex", Source: "provider", Type: "turn.started", TurnID: "turn"}, {SessionID: "s", Provider: "codex", Source: "bridgectl", Type: tc.loss}} {
+				if event.Type == "" {
+					continue
+				}
+				if _, err := store.AppendAgentEvent(event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := s.GetAgentTurnResult("s", "turn")
+			if err != nil || got.Status != tc.want {
+				t.Fatalf("result = %+v, %v; want %s", got, err, tc.want)
+			}
+		})
+	}
+}

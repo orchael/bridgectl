@@ -48,6 +48,20 @@ func TestClaudeSDKBedrockCredentialsOnlyRestoreSelectedIdentity(t *testing.T) {
 	}
 }
 
+func TestClaudeSDKBedrockCredentialsDoNotMixChildAndHostIdentities(t *testing.T) {
+	host := []string{"AWS_ACCESS_KEY_ID=host-key", "AWS_SECRET_ACCESS_KEY=host-secret", "AWS_SESSION_TOKEN=host-token", "AWS_REGION=us-west-2"}
+	for _, child := range [][]string{
+		{"AWS_ACCESS_KEY_ID=child-key", "AWS_SECRET_ACCESS_KEY=child-secret"},
+		{"AWS_PROFILE=child-profile"},
+		{"AWS_ACCESS_KEY_ID=partial-child-key"},
+	} {
+		got := claudeBedrockCredentials(child, host)
+		if envValue(got, "AWS_SESSION_TOKEN") != "" || envValue(got, "AWS_ACCESS_KEY_ID") == "host-key" || envValue(got, "AWS_SECRET_ACCESS_KEY") == "host-secret" || envValue(got, "AWS_REGION") != "us-west-2" {
+			t.Fatalf("mixed credentials for child %v: %v", child, got)
+		}
+	}
+}
+
 func TestClaudeSDKControlTransport(t *testing.T) {
 	var mu sync.Mutex
 	status := 200

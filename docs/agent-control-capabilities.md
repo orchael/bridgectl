@@ -47,7 +47,8 @@ bridgectl session start --provider codex --mode structured /path/to/repo
 bridgectl session start --provider claude --mode structured /path/to/repo
 ```
 
-Codex 0.175.0 exposes `request_user_input` in default mode only when the
+The repository pins Codex 0.175.0. This version exposes `request_user_input`
+in default mode only when the
 under-development feature is explicitly enabled. Add
 `"--enable", "default_mode_request_user_input"` to the Codex provider's
 `args` in the execution host's server configuration (after any Node launcher

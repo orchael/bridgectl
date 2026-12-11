@@ -195,6 +195,25 @@ func (p *ClaudeSDKProvider) BuildCommand(ctx context.Context, cfg bridge.Session
 // The SDK child needs the selected Bedrock identity, so restore only AWS SDK
 // credential inputs after setup has completed. Explicit child values win.
 func claudeBedrockCredentials(child, host []string) []string {
+	// Credential variables are one identity. Never fill a partially specified
+	// child identity with unrelated host keys or a host session token.
+	identity := map[string]bool{
+		"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true,
+		"AWS_SESSION_TOKEN": true, "AWS_SECURITY_TOKEN": true,
+		"AWS_PROFILE": true, "AWS_WEB_IDENTITY_TOKEN_FILE": true,
+		"AWS_ROLE_ARN":                           true,
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": true,
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI":     true,
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN":      true,
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": true,
+	}
+	childIdentity := false
+	for key := range identity {
+		if envValue(child, key) != "" {
+			childIdentity = true
+			break
+		}
+	}
 	allowed := map[string]bool{
 		"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true, "AWS_SESSION_TOKEN": true,
 		"AWS_SECURITY_TOKEN": true, "AWS_PROFILE": true, "AWS_REGION": true,
@@ -207,7 +226,7 @@ func claudeBedrockCredentials(child, host []string) []string {
 	}
 	for _, entry := range host {
 		key, value, ok := strings.Cut(entry, "=")
-		if ok && allowed[key] && value != "" && envValue(child, key) == "" {
+		if ok && allowed[key] && value != "" && envValue(child, key) == "" && (!childIdentity || !identity[key]) {
 			child = append(child, entry)
 		}
 	}

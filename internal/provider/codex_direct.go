@@ -141,14 +141,17 @@ func (p *CodexDirectProvider) WatchInteraction(ctx context.Context, id string, c
 	if err != nil {
 		return nil, err
 	}
-	client, err := codexapp.DirectStart(ctx, s.endpoint, id, cfg.RepoPath)
+	p.mu.Lock()
+	sink := s.sink
+	p.mu.Unlock()
+	client, err := codexapp.DirectStart(ctx, s.endpoint, id, cfg.RepoPath, sink)
 	if err != nil {
 		return nil, err
 	}
 	client.SetQuestionSupport(s.questionsEnabled)
 	p.mu.Lock()
 	s.observer = client
-	sink := s.sink
+	sink = s.sink
 	p.mu.Unlock()
 	if sink != nil {
 		client.SetEventSink(sink)
