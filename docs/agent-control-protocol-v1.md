@@ -120,8 +120,10 @@ SDK assembles them. It does not persist text deltas: a credential split across
 delta frames cannot be redacted reliably one frame at a time. Text exceeding
 2048 UTF-8 bytes is replaced with an omission marker before it enters the
 journal. Bridge must treat `assistant.message.delta` as optional.
-The SDK adapter binds assistant and result frames to the submitted user
-message UUID. An unrelated result cannot complete the active prompt. It uses
+The SDK adapter binds the first top-level assistant reply and terminal result
+to the submitted user message UUID. Later top-level reply frames inherit
+that turn binding; tool results require a recorded tool-use ID. Subagent
+frames and unrelated results cannot complete the active prompt. It uses
 the SDK's `terminal_reason` for interrupted results. Codex turn results use
 only messages marked `final_answer`; an oversized final answer is reported
 with an explicit omission marker instead of substituting commentary text.

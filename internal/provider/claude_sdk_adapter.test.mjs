@@ -24,7 +24,9 @@ function fakeQuery({ prompt, options }) {
         yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: '漢'.repeat(1000) }] } };
       } else if (user.message.content === 'tool-fail') {
         yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'tool_use', id: 'tool-1', name: 'Bash' }] } };
-        yield { type: 'user', user_message_uuid: user.uuid, message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', is_error: true }] } };
+        yield { type: 'assistant', parent_tool_use_id: 'subagent-1', message: { content: [{ type: 'text', text: 'subagent private output' }] } };
+        yield { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', is_error: true }] } };
+        yield { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'after failed tool' }] } };
       } else if (user.message.content === 'unmatched') {
         yield { type: 'result', subtype: 'success', result: 'wrong turn', user_message_uuid: 'someone-else' };
         await new Promise(resolve => setTimeout(resolve, 40));
@@ -92,6 +94,8 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     assert.ok(page.events.some(e => e.type === 'approval.rejected'));
     assert.ok(page.events.some(e => e.type === 'turn.interrupted'));
     assert.ok(page.events.some(e => e.type === 'tool.failed' && e.payload.itemId === 'tool-1'));
+    assert.ok(page.events.some(e => e.type === 'assistant.message' && e.promptId === 'prompt-8' && e.payload.text === 'after failed tool'));
+    assert.ok(!JSON.stringify(page).includes('subagent private output'));
     assert.ok(page.events.some(e => e.type === 'assistant.message' && e.promptId === 'prompt-9' && e.payload.text === 'correct turn'));
     assert.ok(!page.events.some(e => e.promptId === 'prompt-9' && e.payload.result === 'wrong turn'));
     assert.ok(page.events.some(e => e.type === 'prompt.acknowledged' && e.promptId === 'prompt-3'));
