@@ -163,8 +163,11 @@ def enrich(data_dir, mapping_file=None, max_remote_commits=100, max_remote_prs=1
         for row in results:
             out.write(json.dumps(row, separators=(",", ":")) + "\n")
     os.chmod(target, 0o600)
+    analysis_quality = json.loads((data_dir / "quality.json").read_text())
     summary = {"sessions": len(results), "joins": dict(collections.Counter(row["join"] for row in results)),
         "manifest_generation": json.loads((data_dir / "ballast-telemetry-manifest.json").read_text())["scan"].get("generation") or 0,
+        "event_window_start": analysis_quality["event_window_start"],
+        "event_window_end": analysis_quality["event_window_end"],
         "contexts_with_commit": sum(bool(row["start_commit"]) for row in results),
         "remote_commit_checks": remote_checks, "text_events_scanned": scanned,
         "verified_pr_identifiers": sum(bool(pr and pr.get("number") == number)

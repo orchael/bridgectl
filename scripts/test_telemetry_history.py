@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import zlib
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import telemetry_history as h
@@ -225,6 +226,8 @@ class HistoryTests(unittest.TestCase):
             root = Path(temp)
             report = root / "interaction_report.json"
             report.write_text('{"stale":true}')
+            stage = root / "go_analysis_quality.json"
+            stage.write_text('{"stale":true}')
             manifest = h.empty_manifest(ORG)
             manifest["scan"]["complete"] = True
             with (patch.object(h, "load_manifest", return_value=manifest),
@@ -234,6 +237,30 @@ class HistoryTests(unittest.TestCase):
                 h.main(["analyze", "--organization-id", ORG, "--profile", "synthetic",
                     "--data-dir", str(root), "--skip-go-analysis"])
             self.assertFalse(report.exists())
+            self.assertFalse(stage.exists())
+
+    def test_go_analysis_records_current_window_and_report_checksum(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = h.empty_manifest(ORG)
+            manifest["scan"].update(complete=True, generation=7)
+            quality = {"manifest_generation": 7, "event_window_start": "2026-12-01T00:00:00+00:00",
+                "event_window_end": "2026-12-02T00:00:00+00:00"}
+            def fake_go(command, **_kwargs):
+                Path(command[command.index("--report") + 1]).write_text("{}")
+                return SimpleNamespace(returncode=0, stderr="")
+            with (patch.object(h, "load_manifest", return_value=manifest),
+                    patch.object(h, "build_index", return_value=(sqlite3.connect(":memory:"), {})),
+                    patch.object(h, "export_datasets", return_value=quality),
+                    patch.object(h.subprocess, "run", side_effect=fake_go),
+                    contextlib.redirect_stdout(io.StringIO())):
+                h.main(["analyze", "--organization-id", ORG, "--profile", "synthetic",
+                    "--data-dir", str(root), "--since", quality["event_window_start"],
+                    "--until", quality["event_window_end"]])
+            stage = json.loads((root / "go_analysis_quality.json").read_text())
+            self.assertEqual(stage["manifest_generation"], 7)
+            self.assertEqual(stage["event_window_end"], quality["event_window_end"])
+            self.assertEqual(stage["report_sha256"], hashlib.sha256(b"{}").hexdigest())
 
     def test_strict_window_preserves_fractional_boundaries(self):
         with tempfile.TemporaryDirectory() as temp:

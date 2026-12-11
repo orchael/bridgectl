@@ -89,9 +89,12 @@ def summarize(data_dir):
             "limitations": "PR metadata is verified; session-to-PR outcome attribution remains probable only"})
     db.close()
     path = data_dir / "github_outcomes.json"
-    generation = json.loads((data_dir / "github_quality.json").read_text()).get("manifest_generation") or 0
+    github_quality = json.loads((data_dir / "github_quality.json").read_text())
+    generation = github_quality.get("manifest_generation") or 0
     path.write_text(json.dumps({"candidate_prs": len(candidates), "details": details,
-        "manifest_generation": generation}, indent=2))
+        "manifest_generation": generation,
+        "event_window_start": github_quality["event_window_start"],
+        "event_window_end": github_quality["event_window_end"]}, indent=2))
     os.chmod(path, 0o600)
     return {"candidate_prs": len(candidates), "verified": sum(d.get("verified", False) for d in details)}
 

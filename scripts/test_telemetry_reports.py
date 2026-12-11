@@ -1,6 +1,8 @@
 """Synthetic sparse-window report tests; no private telemetry is committed."""
 
 import json
+import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -23,10 +25,15 @@ class ReportTests(unittest.TestCase):
                 "events_normalized": 0, "manifest_generation": 3,
                 "strict_window": {"events": 0, "event_types": {}}}
             (root / "quality.json").write_text(json.dumps(quality))
-            (root / "logical_question_quality.json").write_text(json.dumps({"analyzer_version": "synthetic-v1", "manifest_generation": 3}))
-            (root / "github_quality.json").write_text(json.dumps({"manifest_generation": 3}))
-            (root / "github_outcomes.json").write_text(json.dumps({"manifest_generation": 3}))
             (root / "interaction_report.json").write_text("{}")
+            provenance = {key: quality[key] for key in
+                ("manifest_generation", "event_window_start", "event_window_end")}
+            (root / "go_analysis_quality.json").write_text(json.dumps({**provenance,
+                "report_sha256": hashlib.sha256(b"{}").hexdigest()}))
+            (root / "logical_question_quality.json").write_text(json.dumps({**provenance,
+                "analyzer_version": "synthetic-v1"}))
+            (root / "github_quality.json").write_text(json.dumps(provenance))
+            (root / "github_outcomes.json").write_text(json.dumps(provenance))
             dataset = root / "datasets"
             dataset.mkdir()
             for name in ("sessions", "logical_questions", "github_associations"):
@@ -49,6 +56,18 @@ class ReportTests(unittest.TestCase):
             self.assertIn("{'agent': 1} reconstructed interaction turns", baseline)
             marker = json.loads((root / "analysis_complete.json").read_text())
             self.assertEqual(marker["manifest_generation"], 3)
+            logical_path = root / "logical_question_quality.json"
+            original = logical_path.read_text()
+            timing = logical_path.stat()
+            mismatched = json.loads(original)
+            mismatched["event_window_end"] = "2026-12-03T00:00:00+00:00"
+            logical_path.write_text(json.dumps(mismatched))
+            os.utime(logical_path, ns=(timing.st_atime_ns, timing.st_mtime_ns))
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                render(root)
+            logical_path.write_text(original)
+            os.utime(logical_path, ns=(timing.st_atime_ns, timing.st_mtime_ns))
+            render(root)
             (root / "quality.json").write_text(json.dumps(quality))
             with self.assertRaisesRegex(ValueError, "stale"):
                 render(root)

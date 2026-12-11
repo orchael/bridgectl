@@ -627,6 +627,7 @@ def main(argv=None):
     if args.action in ("analyze", "weekly"):
         (data_dir / "analysis_complete.json").unlink(missing_ok=True)
         (data_dir / "interaction_report.json").unlink(missing_ok=True)
+        (data_dir / "go_analysis_quality.json").unlink(missing_ok=True)
     until = dt.datetime.fromisoformat(args.until.replace("Z", "+00:00")) if args.until else dt.datetime.now(dt.timezone.utc)
     since = dt.datetime.fromisoformat(args.since.replace("Z", "+00:00")) if args.since else until - dt.timedelta(days=30)
     if since.tzinfo is None or until.tzinfo is None or since > until:
@@ -671,6 +672,11 @@ def main(argv=None):
         result = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
         if result.returncode:
             raise RuntimeError(f"local Go analysis failed: {result.stderr.strip()[:300]}")
+        atomic_json(data_dir / "go_analysis_quality.json", {
+            "manifest_generation": quality["manifest_generation"],
+            "event_window_start": quality["event_window_start"],
+            "event_window_end": quality["event_window_end"],
+            "report_sha256": hashlib.sha256((data_dir / "interaction_report.json").read_bytes()).hexdigest()})
     print(json.dumps({"index": index_counts, "quality": quality}))
     return 0
 

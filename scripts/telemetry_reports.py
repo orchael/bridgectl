@@ -39,23 +39,33 @@ def session_key(row):
 def render(data_dir):
     data_dir = Path(data_dir).resolve()
     (data_dir / "analysis_complete.json").unlink(missing_ok=True)
-    stage_outputs = (data_dir / "quality.json", data_dir / "logical_question_quality.json",
+    stage_outputs = (data_dir / "quality.json", data_dir / "go_analysis_quality.json",
+        data_dir / "logical_question_quality.json",
         data_dir / "github_quality.json", data_dir / "github_outcomes.json")
     go_report = data_dir / "interaction_report.json"
     if (not all(path.is_file() for path in (*stage_outputs, go_report))
             or any(earlier.stat().st_mtime_ns > later.stat().st_mtime_ns
                 for earlier, later in zip(stage_outputs, stage_outputs[1:]))
-            or go_report.stat().st_mtime_ns < stage_outputs[0].stat().st_mtime_ns):
+            or not stage_outputs[0].stat().st_mtime_ns <= go_report.stat().st_mtime_ns <= stage_outputs[1].stat().st_mtime_ns):
         raise ValueError("analysis stages are missing or stale; rerun normalization, Go analysis, questions, GitHub enrichment and outcomes")
+    manifest = json.loads((data_dir / "ballast-telemetry-manifest.json").read_text())
+    stage_metadata = [json.loads(path.read_text()) for path in stage_outputs]
+    quality = stage_metadata[0]
+    generation = manifest.get("scan", {}).get("generation") or 0
+    if (any(stage.get("manifest_generation") != generation or
+            stage.get("event_window_start") != quality["event_window_start"] or
+            stage.get("event_window_end") != quality["event_window_end"]
+            for stage in stage_metadata)
+            or stage_metadata[1].get("report_sha256") != hashlib.sha256(go_report.read_bytes()).hexdigest()):
+        raise ValueError("analysis stage provenance does not match the current manifest and event window")
     output = data_dir / "reports"
     output.mkdir(mode=0o700, exist_ok=True)
     os.chmod(output, 0o700)
-    quality = json.loads((data_dir / "quality.json").read_text())
     index = json.loads((data_dir / "index_quality.json").read_text()) if (data_dir / "index_quality.json").exists() else {}
-    github = json.loads((data_dir / "github_quality.json").read_text()) if (data_dir / "github_quality.json").exists() else {}
-    outcomes = json.loads((data_dir / "github_outcomes.json").read_text()) if (data_dir / "github_outcomes.json").exists() else {}
+    github = stage_metadata[3]
+    outcomes = stage_metadata[4]
     late = json.loads((data_dir / "late_arrivals.json").read_text()) if (data_dir / "late_arrivals.json").exists() else {}
-    logical_quality = json.loads((data_dir / "logical_question_quality.json").read_text()) if (data_dir / "logical_question_quality.json").exists() else {}
+    logical_quality = stage_metadata[2]
     review_quality = json.loads((data_dir / "classifier-review" / "summary.json").read_text()) if (data_dir / "classifier-review" / "summary.json").exists() else {}
     review_scores = json.loads((data_dir / "classifier-review" / "scores.json").read_text()) if (data_dir / "classifier-review" / "scores.json").exists() else None
     dataset = data_dir / "datasets"
@@ -345,8 +355,6 @@ Local analytics choice: the pipeline uses a compressed SQLite index for resumabl
 
 Weekly rerun: run `scripts/telemetry_history.py weekly` with the same organization, profile and restricted data directory, `--all-objects`, explicit UTC `--since/--until`, then `scripts/telemetry_questions.py`, `scripts/telemetry_github.py`, `scripts/telemetry_github_outcomes.py`, and `scripts/telemetry_reports.py`. Use `--bulk-sync` only for an initial empty cache. A late upload is discovered by a new full metadata listing; immutable cached objects are reused and affected sessions are recomputed. Preserve the original window definition across comparisons.
 """)
-    manifest = json.loads((data_dir / "ballast-telemetry-manifest.json").read_text())
-    generation = manifest.get("scan", {}).get("generation") or 0
     required_outputs = (*stage_outputs, dataset / "sessions.jsonl",
         dataset / "logical_questions.jsonl", dataset / "github_associations.jsonl",
         data_dir / "interaction_report.json")
