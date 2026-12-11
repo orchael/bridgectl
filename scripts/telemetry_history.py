@@ -296,7 +296,8 @@ def build_index(manifest, data_dir, organization):
     for key, item in manifest["objects"].items():
         if key in indexed and indexed[key] != item["checksum"]:
             raise ValueError("indexed object checksum changed")
-    new_objects = {key: item for key, item in manifest["objects"].items() if key not in indexed}
+    new_objects = {key: item for key, item in manifest["objects"].items()
+        if key not in indexed and object_path(data_dir, key, organization).exists()}
     counters = collections.Counter()
     if not new_objects:
         return db, {**prior_counts, "events": existing_events, "new_events": 0, "new_objects": 0,
@@ -306,12 +307,11 @@ def build_index(manifest, data_dir, organization):
         segment = decoded_object(object_path(data_dir, key, organization), item["checksum"])
         if any(event.get("event_type") == "telemetry_fragment" for event in segment["events"]):
             contains_fragment = True
-    scan = manifest if contains_fragment else {"objects": new_objects}
+    scan = {"objects": {key: item for key, item in manifest["objects"].items()
+        if object_path(data_dir, key, organization).exists()}} if contains_fragment else {"objects": new_objects}
     if contains_fragment:
         db.execute("DELETE FROM source_defects")
     for item, event in iter_archive_events(scan, data_dir, organization):
-        if item.get("key") not in new_objects and item.get("key") is not None:
-            continue
         if event.get("event_type") == "broken_fragment":
             counters["broken_fragments"] += 1
             db.execute("INSERT INTO source_defects(source_id,broken_fragments) VALUES (?,1) ON CONFLICT(source_id) DO UPDATE SET broken_fragments=broken_fragments+1", (item["source_id"],))
@@ -320,6 +320,8 @@ def build_index(manifest, data_dir, organization):
         if not all(isinstance(x, str) and x for x in (sid, eid, at)):
             counters["malformed_events"] += 1
             db.execute("INSERT INTO source_defects(source_id,malformed_events) VALUES (?,1) ON CONFLICT(source_id) DO UPDATE SET malformed_events=malformed_events+1", (item["source_id"],))
+            continue
+        if item.get("key") not in new_objects and item.get("key") is not None:
             continue
         source = item["source_id"]
         payload = event.get("payload", {})
@@ -345,6 +347,9 @@ def build_index(manifest, data_dir, organization):
     result = dict(prior_counts)
     for name in ("duplicates", "conflicts", "broken_fragments", "malformed_events"):
         result[name] = prior_counts.get(name, 0) + counters[name]
+    if contains_fragment:
+        result["broken_fragments"] = counters["broken_fragments"]
+        result["malformed_events"] = counters["malformed_events"]
     result.update(events=existing_events + counters["new_events"], new_events=counters["new_events"],
         new_objects=len(new_objects), retained_cached_objects=len(indexed) + len(new_objects) - len(manifest["objects"]))
     return db, result
@@ -443,6 +448,8 @@ def export_datasets(manifest, db, data_dir, organization, since, until, checker_
     current = None
     current_events = []
     all_in_window = collections.Counter()
+    strict_counts = collections.Counter()
+    strict_first = strict_last = None
 
     def finish(identity, events):
         if identity is None:
@@ -511,11 +518,19 @@ def export_datasets(manifest, db, data_dir, organization, since, until, checker_
                         "text_sha256": hashlib.sha256(line.encode()).hexdigest(), "confidence": "heuristic"})
 
     for source, sid, raw in event_rows:
+        decoded = json.loads(zlib.decompress(raw))
+        occurred = dt.datetime.fromisoformat(decoded["occurred_at"].replace("Z", "+00:00"))
+        if since <= occurred <= until:
+            strict_counts[decoded["event_type"]] += 1
+            if strict_first is None or occurred < strict_first:
+                strict_first = occurred
+            if strict_last is None or occurred > strict_last:
+                strict_last = occurred
         identity = source, sid
         if identity != current:
             finish(current, current_events)
             current, current_events = identity, []
-        current_events.append(json.loads(zlib.decompress(raw)))
+        current_events.append(decoded)
     finish(current, current_events)
     for name, stream in streams.items():
         stream.close()
@@ -529,19 +544,18 @@ def export_datasets(manifest, db, data_dir, organization, since, until, checker_
     for name in ("logical_interaction_turns", "github_associations"):
         write_jsonl(dataset / f"{name}.jsonl", [])
     write_jsonl(dataset / "analysis_findings.jsonl", findings)
-    quality = {"full_archive_cached": all_cached, "objects_listed": len(manifest["objects"]),
+    quality = {"full_archive_cached": all_cached, "manifest_generation": manifest["scan"].get("generation") or 0,
+        "objects_listed": len(manifest["objects"]),
         "objects_cached": sum(object_path(data_dir, k, organization).exists() for k in manifest["objects"]),
         "sessions_in_event_window": len(sessions), "completeness": {name: all_in_window[name] for name in ("complete", "incomplete", "open", "unverified")},
         "events_normalized": counters["events"], "questions": counters["questions"],
         "answers": counters["answers"], "permission_class_questions": counters["permission_requests"],
         "command_hints": counters["command_observations"],
         "event_window_start": since.isoformat(), "event_window_end": until.isoformat()}
-    lower = since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    upper = until.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    strict_rows = db.execute("SELECT event_type,COUNT(*) FROM events WHERE occurred_at>=? AND occurred_at<=? GROUP BY event_type", (lower, upper)).fetchall()
-    bounds = db.execute("SELECT MIN(occurred_at),MAX(occurred_at),COUNT(*) FROM events WHERE occurred_at>=? AND occurred_at<=?", (lower, upper)).fetchone()
-    quality["strict_window"] = {"events": bounds[2], "first_event_at": bounds[0], "last_event_at": bounds[1],
-        "event_types": dict(strict_rows)}
+    quality["strict_window"] = {"events": sum(strict_counts.values()),
+        "first_event_at": strict_first.isoformat() if strict_first else None,
+        "last_event_at": strict_last.isoformat() if strict_last else None,
+        "event_types": dict(strict_counts)}
     if checker_script:
         quality["bridge_checker"] = {"method": "checker.summarize per composite session",
             "composite_sessions": len(sessions), "statuses": dict(all_in_window), "scope_complete": all_cached}
@@ -569,6 +583,8 @@ def main(argv=None):
     if not UUID.fullmatch(args.organization_id):
         parser.error("organization ID must be a UUID")
     data_dir = checked_directory(args.data_dir)
+    if args.action in ("analyze", "weekly"):
+        (data_dir / "analysis_complete.json").unlink(missing_ok=True)
     until = dt.datetime.fromisoformat(args.until.replace("Z", "+00:00")) if args.until else dt.datetime.now(dt.timezone.utc)
     since = dt.datetime.fromisoformat(args.since.replace("Z", "+00:00")) if args.since else until - dt.timedelta(days=30)
     if since.tzinfo is None or until.tzinfo is None or since > until:

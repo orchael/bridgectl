@@ -17,6 +17,10 @@ from telemetry_questions import parsed_time
 TARGET_PER_STRATUM = {"question": 20, "redraw": 20, "output": 50, "answer": 20, "input": 20}
 QUESTION_CLASSES = {"permission", "confirmation", "clarification", "choice", "unknown"}
 PROVIDERS = ("claude", "codex")
+
+
+def identity(event):
+    return (event["organization_id"], event["source_id"], event["session_id"], event["event_id"])
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 
 
@@ -34,7 +38,7 @@ def stratum(event, duplicates):
         return None
     kind = event["event_type"]
     if kind == "question":
-        if event["event_id"] in duplicates:
+        if identity(event) in duplicates:
             return f"redraw:{provider}"
         cls = event.get("payload", {}).get("class")
         return f"question:{cls}:{provider}" if cls in QUESTION_CLASSES else None
@@ -73,7 +77,7 @@ def select_items(events, duplicates, orphan_answers=None):
         if group is None:
             continue
         populations[group] += 1
-        key = f"{event['session_id']}/{event['event_id']}"
+        key = json.dumps(identity(event), separators=(",", ":"))
         priority = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")
         bucket = heaps[group]
         entry = (-priority, key, event)
@@ -84,7 +88,7 @@ def select_items(events, duplicates, orphan_answers=None):
     items = []
     for group in sorted(heaps):
         for _, _, event in sorted(heaps[group], reverse=True):
-            identifier = hashlib.sha256(f"{event['session_id']}/{event['event_id']}".encode()).hexdigest()[:24]
+            identifier = hashlib.sha256(json.dumps(identity(event), separators=(",", ":")).encode()).hexdigest()[:24]
             items.append({"item_id": identifier, "stratum": group,
                 "organization_id": event.get("organization_id"), "source_id": event.get("source_id"),
                 "session_id": event["session_id"], "event_id": event["event_id"],
@@ -92,8 +96,8 @@ def select_items(events, duplicates, orphan_answers=None):
                 "recorded_class": event.get("payload", {}).get("class"),
                 "recorded_decision": event.get("payload", {}).get("decision"),
                 "detector_question": event["event_type"] == "question",
-                "detector_duplicate": event["event_id"] in duplicates,
-                "detector_answer_correlates": event["event_type"] == "answer" and event["event_id"] not in orphan_answers,
+                "detector_duplicate": identity(event) in duplicates,
+                "detector_answer_correlates": event["event_type"] == "answer" and identity(event) not in orphan_answers,
                 "text_for_private_review": private_excerpt(event)})
     return items, dict(populations)
 
@@ -157,8 +161,9 @@ def write_private(path, value):
 def sample(data_dir):
     data_dir = Path(data_dir).resolve()
     dataset = data_dir / "datasets"
-    duplicates = {json.loads(line)["event_id"] for line in (dataset / "question_duplicate_observations.jsonl").open()}
-    orphans = {json.loads(line)["answer_event_id"] for line in (dataset / "orphan_answers.jsonl").open()}
+    duplicates = {identity(json.loads(line)) for line in (dataset / "question_duplicate_observations.jsonl").open()}
+    orphans = {(row["organization_id"], row["source_id"], row["session_id"], row["answer_event_id"])
+        for line in (dataset / "orphan_answers.jsonl").open() if (row := json.loads(line))}
     quality = json.loads((data_dir / "quality.json").read_text())
     manifest = json.loads((data_dir / "ballast-telemetry-manifest.json").read_text())
     since, until = parsed_time(quality["event_window_start"]), parsed_time(quality["event_window_end"])
@@ -212,8 +217,13 @@ def rate(numerator, denominator):
 def score_items(items, labels):
     by_id = {item["item_id"]: item for item in items}
     reviewed = []
+    seen = set()
     for label in labels:
-        item = by_id.get(label.get("item_id"))
+        item_id = label.get("item_id")
+        if item_id in seen:
+            raise ValueError(f"duplicate label item ID: {item_id}")
+        seen.add(item_id)
+        item = by_id.get(item_id)
         if item and label.get("review_method") == "human" and label.get("reviewer"):
             reviewed.append((item, label))
     positives = [(i, l) for i, l in reviewed if i["stratum"].startswith(("question:", "redraw:", "output:")) and type(l.get("actual_question")) is bool]

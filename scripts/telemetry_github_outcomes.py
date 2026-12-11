@@ -11,6 +11,8 @@ import sqlite3
 import subprocess
 import zlib
 
+from telemetry_github import PR_URL
+
 
 def gh(path):
     response = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=False)
@@ -19,6 +21,28 @@ def gh(path):
             return None
         raise RuntimeError("GitHub API unavailable or unauthorized; outcome enrichment was not completed")
     return json.loads(response.stdout)
+
+
+def paginated(path, field=None, max_pages=10):
+    items = []
+    for page in range(1, max_pages + 1):
+        separator = "&" if "?" in path else "?"
+        response = gh(f"{path}{separator}per_page=100&page={page}")
+        if response is None:
+            return None, False
+        batch = response.get(field, []) if field else response
+        if not isinstance(batch, list):
+            raise ValueError("unexpected paginated GitHub response")
+        items.extend(batch)
+        total = response.get("total_count") if field else None
+        if len(batch) < 100 or (type(total) is int and len(items) >= total):
+            return items, False
+    return items, True
+
+
+def mentions_pr(text, repo, number):
+    return isinstance(text, str) and any(f"{owner}/{name}" == repo and int(pr_number) == number
+        for owner, name, pr_number in PR_URL.findall(text))
 
 
 def summarize(data_dir):
@@ -34,19 +58,18 @@ def summarize(data_dir):
             details.append({"repository": repo, "pr_number": number, "verified": False})
             continue
         head = pr.get("head", {}).get("sha")
-        reviews = gh(f"repos/{repo}/pulls/{number}/reviews?per_page=100")
-        commits = gh(f"repos/{repo}/pulls/{number}/commits?per_page=100")
-        checks = gh(f"repos/{repo}/commits/{head}/check-runs?per_page=100") if head else None
-        runs = gh(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100") if head else None
+        reviews, reviews_truncated = paginated(f"repos/{repo}/pulls/{number}/reviews")
+        commits, commits_truncated = paginated(f"repos/{repo}/pulls/{number}/commits")
+        checks, checks_truncated = paginated(f"repos/{repo}/commits/{head}/check-runs", "check_runs") if head else (None, False)
+        runs, runs_truncated = paginated(f"repos/{repo}/actions/runs?head_sha={head}", "workflow_runs") if head else (None, False)
         mentions = creation_phrases = head_sha_mentions = 0
         for association in rows:
             if association.get("repository") != repo or association.get("pr_number") != number:
                 continue
-            needle = f"github.com/{repo}/pull/{number}"
             for (blob,) in db.execute("SELECT event_json FROM events WHERE organization_id=? AND source_id=? AND session_id=? AND event_type='provider_output'",
                     (association["organization_id"], association["source_id"], association["session_id"])):
                 text = json.loads(zlib.decompress(blob)).get("payload", {}).get("text", "")
-                if not isinstance(text, str) or needle not in text:
+                if not mentions_pr(text, repo, number):
                     continue
                 mentions += 1
                 creation_phrases += bool(re.search(r"created (?:a )?(?:pull request|PR)|pull request created|gh pr create", text, re.I))
@@ -54,17 +77,21 @@ def summarize(data_dir):
         details.append({"repository": repo, "pr_number": number, "verified": True,
             "head_sha": head, "base_sha": pr.get("base", {}).get("sha"),
             "created_at": pr.get("created_at"), "merged_at": pr.get("merged_at"),
-            "merged": bool(pr.get("merged_at")), "commit_count": len(commits) if isinstance(commits, list) else None,
-            "reviews": dict(collections.Counter(r.get("state") for r in reviews)) if isinstance(reviews, list) else None,
-            "bosun_review_count": sum("bosun" in (r.get("user", {}).get("login") or "").lower() for r in reviews) if isinstance(reviews, list) else None,
-            "check_conclusions": dict(collections.Counter(c.get("conclusion") for c in checks.get("check_runs", []))) if isinstance(checks, dict) else None,
-            "workflow_conclusions": dict(collections.Counter(r.get("conclusion") for r in runs.get("workflow_runs", []))) if isinstance(runs, dict) else None,
+            "merged": bool(pr.get("merged_at")), "commit_count": len(commits) if commits is not None and not commits_truncated else None,
+            "reviews": dict(collections.Counter(r.get("state") for r in reviews)) if reviews is not None and not reviews_truncated else None,
+            "bosun_review_count": sum("bosun" in (r.get("user", {}).get("login") or "").lower() for r in reviews) if reviews is not None and not reviews_truncated else None,
+            "check_conclusions": dict(collections.Counter(c.get("conclusion") for c in checks)) if checks is not None and not checks_truncated else None,
+            "workflow_conclusions": dict(collections.Counter(r.get("conclusion") for r in runs)) if runs is not None and not runs_truncated else None,
+            "truncated": {"reviews": reviews_truncated, "commits": commits_truncated,
+                "checks": checks_truncated, "workflows": runs_truncated},
             "provider_output_mentions": mentions, "creation_phrase_hits": creation_phrases,
             "head_sha_mentions_in_pr_url_output": head_sha_mentions,
             "limitations": "PR metadata is verified; session-to-PR outcome attribution remains probable only"})
     db.close()
     path = data_dir / "github_outcomes.json"
-    path.write_text(json.dumps({"candidate_prs": len(candidates), "details": details}, indent=2))
+    generation = json.loads((data_dir / "github_quality.json").read_text()).get("manifest_generation") or 0
+    path.write_text(json.dumps({"candidate_prs": len(candidates), "details": details,
+        "manifest_generation": generation}, indent=2))
     os.chmod(path, 0o600)
     return {"candidate_prs": len(candidates), "verified": sum(d.get("verified", False) for d in details)}
 

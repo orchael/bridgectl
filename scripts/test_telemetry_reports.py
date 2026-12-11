@@ -1,0 +1,50 @@
+"""Synthetic sparse-window report tests; no private telemetry is committed."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from telemetry_reports import render, session_key
+
+
+class ReportTests(unittest.TestCase):
+    def test_session_key_includes_organization(self):
+        one = {"organization_id": "org-a", "source_id": "source", "session_id": "session"}
+        two = {**one, "organization_id": "org-b"}
+        self.assertNotEqual(session_key(one), session_key(two))
+
+    def test_empty_window_and_review_scores_render_without_invented_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            quality = {"event_window_start": "2026-12-01T00:00:00+00:00",
+                "event_window_end": "2026-12-02T00:00:00+00:00", "full_archive_cached": True,
+                "objects_listed": 0, "objects_cached": 0, "completeness": {},
+                "events_normalized": 0, "manifest_generation": 3,
+                "strict_window": {"events": 0, "event_types": {}}}
+            (root / "quality.json").write_text(json.dumps(quality))
+            (root / "logical_question_quality.json").write_text(json.dumps({"analyzer_version": "synthetic-v1", "manifest_generation": 3}))
+            (root / "github_quality.json").write_text(json.dumps({"manifest_generation": 3}))
+            (root / "github_outcomes.json").write_text(json.dumps({"manifest_generation": 3}))
+            (root / "interaction_report.json").write_text("{}")
+            dataset = root / "datasets"
+            dataset.mkdir()
+            for name in ("sessions", "logical_questions", "github_associations"):
+                (dataset / f"{name}.jsonl").write_text("")
+            (root / "ballast-telemetry-manifest.json").write_text(json.dumps({"scan": {
+                "complete": True, "generation": 3}}))
+            review = root / "classifier-review"
+            review.mkdir()
+            (review / "scores.json").write_text(json.dumps({"status": "HUMAN_REVIEW_COMPLETE",
+                "reviewed_items": 2, "question_precision": 0.5, "denominators": {"question": 2},
+                "caveat": "synthetic stratified sample"}))
+            render(root)
+            report = (root / "reports/ballast-telemetry-quality-report.md").read_text()
+            self.assertIn("0 questions; 0 answers", report)
+            self.assertIn("HUMAN_REVIEW_COMPLETE", report)
+            marker = json.loads((root / "analysis_complete.json").read_text())
+            self.assertEqual(marker["manifest_generation"], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,8 @@
 """Deterministic tests for the read-only historical telemetry pipeline."""
 
 import contextlib
+import base64
+import datetime as dt
 import gzip
 import hashlib
 import io
@@ -129,6 +131,67 @@ class HistoryTests(unittest.TestCase):
             db, third = h.build_index(manifest, root, ORG)
             self.assertEqual(third["new_objects"], 0)
             self.assertEqual(third["events"], 2)
+            db.close()
+
+    def test_missing_object_remains_unindexed_and_unverified(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            key, item = make_object(root, [event("one", 1)])
+            h.object_path(root, key, ORG).unlink()
+            manifest = h.empty_manifest(ORG)
+            manifest["scan"]["complete"] = True
+            manifest["objects"] = {key: item}
+            db, counts = h.build_index(manifest, root, ORG)
+            self.assertEqual(counts["new_objects"], 0)
+            self.assertEqual(counts["events"], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM indexed_objects").fetchone()[0], 0)
+            db.close()
+
+    def test_fragment_rescan_preserves_malformed_source_defect(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            malformed = event("bad", 1)
+            del malformed["session_id"]
+            first_key, first_item = make_object(root, [malformed], "batch-a")
+            manifest = h.empty_manifest(ORG)
+            manifest["scan"]["complete"] = True
+            manifest["objects"] = {first_key: first_item}
+            db, _ = h.build_index(manifest, root, ORG)
+            db.close()
+            fragment = event("fragment", 2, "telemetry_fragment")
+            fragment["payload"]["fragment"] = {"sha256": "a" * 64, "index": 0,
+                "count": 2, "encoding": "base64-json", "data": base64.b64encode(b"partial").decode()}
+            key, item = make_object(root, [fragment], "batch-b")
+            manifest["objects"][key] = item
+            missing_key, missing_item = make_object(root, [event("missing", 3)], "batch-c")
+            h.object_path(root, missing_key, ORG).unlink()
+            manifest["objects"][missing_key] = missing_item
+            db, _ = h.build_index(manifest, root, ORG)
+            defect = db.execute("SELECT malformed_events,broken_fragments FROM source_defects WHERE source_id=?", (SOURCE,)).fetchone()
+            self.assertEqual(defect, (1, 1))
+            db.close()
+
+    def test_strict_window_preserves_fractional_boundaries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            before = event("before", 1)
+            before["occurred_at"] = "2026-12-01T00:00:00.100Z"
+            at_start = event("start", 2)
+            at_start["occurred_at"] = "2026-12-01T00:00:00.500Z"
+            at_end = event("end", 3)
+            at_end["occurred_at"] = "2026-12-01T00:00:01.250Z"
+            after = event("after", 4)
+            after["occurred_at"] = "2026-12-01T00:00:01.251Z"
+            key, item = make_object(root, [before, at_start, at_end, after])
+            manifest = h.empty_manifest(ORG)
+            manifest["scan"]["complete"] = True
+            manifest["objects"] = {key: item}
+            db, _ = h.build_index(manifest, root, ORG)
+            result = h.export_datasets(manifest, db, root, ORG,
+                dt.datetime.fromisoformat("2026-12-01T00:00:00.500+00:00"),
+                dt.datetime.fromisoformat("2026-12-01T00:00:01.250+00:00"))
+            self.assertEqual(result["strict_window"]["events"], 2)
+            self.assertEqual(result["strict_window"]["event_types"]["question"], 2)
             db.close()
 
     def test_reassembles_verified_fragment_and_rejects_missing_chunk(self):

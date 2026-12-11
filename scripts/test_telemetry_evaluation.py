@@ -5,7 +5,7 @@ import json
 import sqlite3
 import zlib
 
-from telemetry_evaluation import attach_review_context, score_items, select_items
+from telemetry_evaluation import attach_review_context, identity, score_items, select_items
 
 
 def event(kind, eid, cls=None):
@@ -24,7 +24,7 @@ class EvaluationTests(unittest.TestCase):
             db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?)", (row["organization_id"],
                 row["source_id"], row["session_id"], eid, kind, row["occurred_at"],
                 zlib.compress(json.dumps(row).encode())))
-        items, _ = select_items([event("question", "q2", "permission"), event("answer", "a1")], {"q2"})
+        items, _ = select_items([event("question", "q2", "permission"), event("answer", "a1")], {identity(event("question", "q2"))})
         logical = [{"organization_id": "synthetic-org", "source_id": "synthetic-source",
             "session_id": "synthetic-session", "event_ids": ["q1", "q2"],
             "first_event_id": "q1", "answer_event_id": "a1",
@@ -35,12 +35,14 @@ class EvaluationTests(unittest.TestCase):
             {"first_question", "correlated_answer"})
         answer = next(i for i in items if i["event_id"] == "a1")
         self.assertEqual(answer["related_private_context"][0]["role"], "first_question")
+        db.close()
 
     def test_sample_is_deterministic_and_stratified(self):
         events = [event("question", "q1", "permission"), event("question", "q2", "choice"),
             event("provider_output", "o1"), event("answer", "a1"), event("user_input", "i1")]
-        first, counts = select_items(events, {"q2"})
-        second, _ = select_items(reversed(events), {"q2"})
+        redraw = {identity(event("question", "q2"))}
+        first, counts = select_items(events, redraw)
+        second, _ = select_items(reversed(events), redraw)
         self.assertEqual({x["item_id"] for x in first}, {x["item_id"] for x in second})
         self.assertEqual(len(first), 5)
         self.assertEqual(counts["redraw:codex"], 1)
@@ -59,6 +61,16 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(result["question_precision"], 1.0)
         self.assertEqual(result["question_recall_provisional"], 1.0)
         self.assertEqual(result["denominators"]["question"], 2)
+
+    def test_composite_identity_prevents_cross_source_label_collision(self):
+        first = event("question", "same-id", "permission")
+        second = dict(first, source_id="another-source")
+        items, _ = select_items([first, second], {identity(first)})
+        self.assertEqual(len({item["item_id"] for item in items}), 2)
+        self.assertTrue(next(item for item in items if item["source_id"] == "synthetic-source")["detector_duplicate"])
+        self.assertFalse(next(item for item in items if item["source_id"] == "another-source")["detector_duplicate"])
+        with self.assertRaisesRegex(ValueError, "duplicate label"):
+            score_items(items, [{"item_id": items[0]["item_id"]}] * 2)
 
 
 if __name__ == "__main__":

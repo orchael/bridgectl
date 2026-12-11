@@ -182,6 +182,7 @@ def reconstruct_dataset(data_dir):
     strict = [q for q in questions if in_window(q, "first_at")]
     strict_duplicates = [d for d in duplicates if in_window(d, "occurred_at")]
     summary = {"analyzer_version": ANALYZER_VERSION,
+        "manifest_generation": quality.get("manifest_generation") or 0,
         "selection_basis": "complete history of sessions intersecting the event window",
         "raw_question_events_selected_sessions": quality["questions"],
         "raw_question_events_strict_window": quality["strict_window"]["event_types"].get("question", 0),

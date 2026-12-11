@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import statistics
 
+from telemetry_history import atomic_json
+
 
 def rows(path):
     if not path.exists():
@@ -26,8 +28,17 @@ def safe_write(path, content):
     os.chmod(path, 0o600)
 
 
+def formatted_count(value):
+    return f"{value:,}" if type(value) is int else "unknown"
+
+
+def session_key(row):
+    return row["organization_id"], row["source_id"], row["session_id"]
+
+
 def render(data_dir):
     data_dir = Path(data_dir).resolve()
+    (data_dir / "analysis_complete.json").unlink(missing_ok=True)
     output = data_dir / "reports"
     output.mkdir(mode=0o700, exist_ok=True)
     os.chmod(output, 0o700)
@@ -38,12 +49,13 @@ def render(data_dir):
     late = json.loads((data_dir / "late_arrivals.json").read_text()) if (data_dir / "late_arrivals.json").exists() else {}
     logical_quality = json.loads((data_dir / "logical_question_quality.json").read_text()) if (data_dir / "logical_question_quality.json").exists() else {}
     review_quality = json.loads((data_dir / "classifier-review" / "summary.json").read_text()) if (data_dir / "classifier-review" / "summary.json").exists() else {}
+    review_scores = json.loads((data_dir / "classifier-review" / "scores.json").read_text()) if (data_dir / "classifier-review" / "scores.json").exists() else None
     dataset = data_dir / "datasets"
     objects = list(rows(dataset / "objects.jsonl"))
     sessions = list(rows(dataset / "sessions.jsonl"))
     associations = list(rows(dataset / "github_associations.jsonl"))
     logical_questions = list(rows(dataset / "logical_questions.jsonl"))
-    complete = {(s["source_id"], s["session_id"]) for s in sessions if s["status"] == "complete"}
+    complete = {session_key(s) for s in sessions if s["status"] == "complete"}
     questions = list(rows(dataset / "questions.jsonl"))
     answers = list(rows(dataset / "answers.jsonl"))
     contexts = list(rows(dataset / "session_context.jsonl"))
@@ -51,7 +63,7 @@ def render(data_dir):
     fp_sessions = collections.defaultdict(set)
     for q in questions:
         if q.get("fingerprint"):
-            fp_sessions[q["fingerprint"]].add((q["source_id"], q["session_id"]))
+            fp_sessions[q["fingerprint"]].add(session_key(q))
     classes = collections.Counter(q.get("class") for q in questions)
     decisions = collections.Counter(a.get("decision") for a in answers)
     latency = [a["latency_ms"] for a in answers if type(a.get("latency_ms")) is int and 0 <= a["latency_ms"] <= 86400000]
@@ -61,28 +73,28 @@ def render(data_dir):
     provider_sessions = collections.Counter(p for s in sessions for p in s.get("providers", []))
     repeated = sum(n > 1 for n in fp.values())
     cross_session = sum(len(v) > 1 for v in fp_sessions.values())
-    composite_fp = collections.Counter((q["source_id"], q["session_id"], q.get("fingerprint")) for q in questions)
+    composite_fp = collections.Counter((*session_key(q), q.get("fingerprint")) for q in questions)
     question_fingerprints_by_session = collections.defaultdict(set)
-    for source, session, fingerprint in composite_fp:
-        question_fingerprints_by_session[(source, session)].add(fingerprint)
-    distinct_per_session = [len(question_fingerprints_by_session[(s["source_id"], s["session_id"])]) for s in sessions]
+    for organization, source, session, fingerprint in composite_fp:
+        question_fingerprints_by_session[(organization, source, session)].add(fingerprint)
+    distinct_per_session = [len(question_fingerprints_by_session[session_key(s)]) for s in sessions]
     near_redraw = 0
     last_question = {}
-    for q in sorted(questions, key=lambda row: (row["source_id"], row["session_id"], row["occurred_at"])):
-        key = q["source_id"], q["session_id"], q.get("fingerprint")
+    for q in sorted(questions, key=lambda row: (*session_key(row), row["occurred_at"])):
+        key = *session_key(q), q.get("fingerprint")
         when = dt.datetime.fromisoformat(q["occurred_at"].replace("Z", "+00:00"))
         prior = last_question.get(key)
         if prior is not None and 0 <= (when - prior).total_seconds() <= 2:
             near_redraw += 1
         last_question[key] = when
-    question_pairs = {(q.get("source_id"), q.get("session_id"), q.get("fingerprint")) for q in questions}
-    confirmed_answers = sum((a.get("source_id"), a.get("session_id"), a.get("fingerprint")) in question_pairs for a in answers)
-    answer_pairs = {(a.get("source_id"), a.get("session_id"), a.get("fingerprint")) for a in answers}
+    question_pairs = {(*session_key(q), q.get("fingerprint")) for q in questions}
+    confirmed_answers = sum((*session_key(a), a.get("fingerprint")) in question_pairs for a in answers)
+    answer_pairs = {(*session_key(a), a.get("fingerprint")) for a in answers}
     sample = []
     for label in sorted(classes):
         group = [q for q in questions if q.get("class") == label]
         for q in (group[:3] + group[-3:]):
-            key = q["source_id"], q["session_id"], q.get("fingerprint")
+            key = *session_key(q), q.get("fingerprint")
             sample.append({"class": label, "text_length": len(q.get("text") or ""),
                 "ends_question_mark": (q.get("text") or "").strip().endswith("?"),
                 "same_fingerprint_events_in_session": composite_fp[key], "matched_answer": key in answer_pairs})
@@ -97,39 +109,39 @@ def render(data_dir):
     window_start = dt.datetime.fromisoformat(quality["event_window_start"])
     window_end = dt.datetime.fromisoformat(quality["event_window_end"])
     strict_logical = [q for q in logical_questions if window_start <= dt.datetime.fromisoformat(q["first_at"].replace("Z", "+00:00")) <= window_end]
-    status_by_session = {(s["source_id"], s["session_id"]): s["status"] for s in sessions}
-    complete_logical = [q for q in strict_logical if status_by_session.get((q["source_id"], q["session_id"])) == "complete"]
-    logical_per_complete = collections.Counter((q["source_id"], q["session_id"]) for q in complete_logical)
-    per_complete_values = [logical_per_complete[(s["source_id"], s["session_id"])] for s in sessions if s["status"] == "complete"]
+    status_by_session = {session_key(s): s["status"] for s in sessions}
+    complete_logical = [q for q in strict_logical if status_by_session.get(session_key(q)) == "complete"]
+    logical_per_complete = collections.Counter(session_key(q) for q in complete_logical)
+    per_complete_values = [logical_per_complete[session_key(s)] for s in sessions if s["status"] == "complete"]
     logical_by_provider = collections.Counter(q.get("provider") for q in strict_logical)
-    verified_repo_by_session = {(a["source_id"], a["session_id"]): a["repository"] for a in associations
-        if a.get("join") in ("exact_start_only", "probable") and a.get("repository")}
-    logical_by_verified_repo = collections.Counter(verified_repo_by_session[(q["source_id"], q["session_id"])]
-        for q in strict_logical if (q["source_id"], q["session_id"]) in verified_repo_by_session)
+    verified_repo_by_session = {session_key(a): a["repository"] for a in associations
+        if a.get("start_verified") and a.get("repository")}
+    logical_by_verified_repo = collections.Counter(verified_repo_by_session[session_key(q)]
+        for q in strict_logical if session_key(q) in verified_repo_by_session)
     permission_logical = [q for q in strict_logical if q.get("class") == "permission"]
     logical_wait = [q["wait_ms"] for q in complete_logical if q.get("resolution") == "answered"
         and type(q.get("wait_ms")) is int and 0 <= q["wait_ms"] <= 86400000]
     permission_counts = collections.Counter(q.get("fingerprint") for q in permission_logical)
     permission_table = "\n".join(f"| `{fingerprint[:12] if fingerprint else 'unknown'}` | {count} |" for fingerprint, count in permission_counts.most_common(10))
-    logical_summary = (f"Corrected strict-window questions: {logical_quality.get('logical_questions_strict_window', 'unknown'):,} "
-        f"logical questions from {logical_quality.get('raw_question_events_strict_window', 'unknown'):,} raw question events; "
-        f"{logical_quality.get('duplicate_observations_strict_window', 'unknown'):,} grouped duplicate observations. "
-        f"Answered logical questions: {logical_quality.get('answered_strict_first_question_window', 'unknown'):,}; "
-        f"unresolved in complete sessions: {logical_quality.get('unresolved_complete_strict_window', 'unknown'):,}; "
-        f"unverified in open/incomplete sessions: {logical_quality.get('unverified_strict_window', 'unknown'):,}. "
-        f"Terminal snapshot supported duplicates: {logical_quality.get('duplicate_observations_terminal_supported_strict_window', 'unknown'):,}; "
-        f"timing-only grouped duplicates: {logical_quality.get('duplicate_observations_timing_only_strict_window', 'unknown'):,}. "
+    logical_summary = (f"Corrected strict-window questions: {formatted_count(logical_quality.get('logical_questions_strict_window'))} "
+        f"logical questions from {formatted_count(logical_quality.get('raw_question_events_strict_window'))} raw question events; "
+        f"{formatted_count(logical_quality.get('duplicate_observations_strict_window'))} grouped duplicate observations. "
+        f"Answered logical questions: {formatted_count(logical_quality.get('answered_strict_first_question_window'))}; "
+        f"unresolved in complete sessions: {formatted_count(logical_quality.get('unresolved_complete_strict_window'))}; "
+        f"unverified in open/incomplete sessions: {formatted_count(logical_quality.get('unverified_strict_window'))}. "
+        f"Terminal snapshot supported duplicates: {formatted_count(logical_quality.get('duplicate_observations_terminal_supported_strict_window'))}; "
+        f"timing-only grouped duplicates: {formatted_count(logical_quality.get('duplicate_observations_timing_only_strict_window'))}. "
         f"Semantic false-positive estimate: unavailable ({review_quality.get('status', 'no review dataset')}).") if logical_quality else "Logical-question reconstruction has not run."
     uploaded = [o for o in objects if window_start <= dt.datetime.fromisoformat(o["last_modified"].replace("Z", "+00:00")) <= window_end]
     inventory = (f"Full authorized archive: {len(objects):,} objects, {sum(o['size'] for o in objects):,} compressed bytes, "
         f"{len({o['source_id'] for o in objects})} sources. Upload-time window: {len(uploaded):,} objects, "
         f"{sum(o['size'] for o in uploaded):,} compressed bytes, {len({o['source_id'] for o in uploaded})} sources. "
         "Upload time is not event time.")
-    strict_summary = (f"Strictly inside the event window: {strict.get('events', 'unknown'):,} events; "
-        f"{strict.get('event_types', {}).get('question', 'unknown'):,} questions; "
-        f"{strict.get('event_types', {}).get('answer', 'unknown'):,} answers; "
-        f"{strict.get('event_types', {}).get('user_input', 'unknown'):,} human-input events; "
-        f"{strict.get('event_types', {}).get('provider_output', 'unknown'):,} provider-output events. "
+    strict_summary = (f"Strictly inside the event window: {formatted_count(strict.get('events'))} events; "
+        f"{strict.get('event_types', {}).get('question', 0):,} questions; "
+        f"{strict.get('event_types', {}).get('answer', 0):,} answers; "
+        f"{strict.get('event_types', {}).get('user_input', 0):,} human-input events; "
+        f"{strict.get('event_types', {}).get('provider_output', 0):,} provider-output events. "
         f"Earliest/latest event: {strict.get('first_event_at', 'unknown')} / {strict.get('last_event_at', 'unknown')}.") if strict else "Strict event-window count not computed."
 
     safe_write(output / "ballast-telemetry-quality-report.md", f"""# Telemetry quality report
@@ -152,17 +164,17 @@ Upload delay audit: {late.get('over_1d', 'unknown')} events arrived more than on
 
 Session completeness is based on composite organization/source/session identity and cumulative checkpoints. A complete status requires the full authorized archive cache, start and end checkpoint flags, contiguous sequence coverage, and no recorded drops/failures/omissions. Missing objects, unsequenced events, or fragment failures must be treated as quality defects before causal analysis.
 
-Question-friction validation: {len(questions):,} question events, {len(answers):,} answer events, {classes.get('permission',0):,} permission-class questions, {len(composite_fp):,} distinct source/session/fingerprint combinations, and {near_redraw:,} same-fingerprint repeats within two seconds. {confirmed_answers:,} answers share a fingerprint with a question in the same source/session. {len(question_pairs & answer_pairs):,} of {len(question_pairs):,} distinct question fingerprints have an observed answer fingerprint ({100 * len(question_pairs & answer_pairs) / len(question_pairs) if question_pairs else 0:.2f}% fingerprint coverage). {len(latency)} answer latencies are within 24 hours; {outlier_latency} exceed that bound. The preflight's 751/7 counts came from sparse object selection, so they are not population estimates. The high near-repeat count is strong evidence of redraw duplication, but semantic classifier precision and unanswered-question coverage remain unknown without a privacy-controlled manual transcript review and native request IDs. Capture policy and provider behavior remain potential contributors.
+Question-friction validation: {len(questions):,} question events, {len(answers):,} answer events, {classes.get('permission',0):,} permission-class questions, {len(composite_fp):,} distinct source/session/fingerprint combinations, and {near_redraw:,} same-fingerprint repeats within two seconds. {confirmed_answers:,} answers share a fingerprint with a question in the same source/session. {len(question_pairs & answer_pairs):,} of {len(question_pairs):,} distinct question fingerprints have an observed answer fingerprint ({100 * len(question_pairs & answer_pairs) / len(question_pairs) if question_pairs else 0:.2f}% fingerprint coverage). {len(latency)} answer latencies are within 24 hours; {outlier_latency} exceed that bound. The high near-repeat count is evidence of redraw duplication, but semantic classifier precision and unanswered-question coverage remain unknown without a privacy-controlled manual transcript review and native request IDs. Capture policy and provider behavior remain potential contributors.
 
 A deterministic, locally retained structural review sampled {len(sample)} question records across classifier classes and inspected lengths, punctuation, same-session fingerprint recurrence, and matching answers without exposing text. This can detect redraw patterns; it cannot establish semantic precision or whether a prompt was a genuine human interruption.
 
-The private human-review workflow selected {review_quality.get('sample_items', 0)} stratified interactions across Claude Code, Codex, question classes, redraws, ordinary output, answers, and input. Human labels are pending. Precision, recall, false-positive rate, duplicate accuracy, answer-correlation accuracy, permission accuracy, and decision accuracy remain unmeasured; no LLM labels are treated as ground truth.
+The private human-review workflow selected {review_quality.get('sample_items', 0)} stratified interactions across Claude Code, Codex, question classes, redraws, ordinary output, answers, and input. {('Human review: ' + str({k: review_scores.get(k) for k in ('status', 'reviewed_items', 'question_precision', 'question_recall_provisional', 'false_positive_rate_provisional', 'duplicate_accuracy', 'answer_correlation_accuracy', 'permission_accuracy', 'approval_decision_accuracy', 'denominators', 'caveat')})) if review_scores else 'Human labels are pending; classifier precision, recall, false-positive rate, duplicate accuracy, answer correlation, permission accuracy and decision accuracy remain unmeasured.'} No LLM labels are treated as ground truth.
 
 {limits}
 """)
 
     categories = [
-        ("Recurring human questions", f"{len(strict_logical):,} logical question candidates; {logical_quality.get('duplicate_observations_strict_window', 'unknown'):,} grouped duplicate observations", "derived counts; semantic intent unvalidated"),
+        ("Recurring human questions", f"{len(strict_logical):,} logical question candidates; {formatted_count(logical_quality.get('duplicate_observations_strict_window'))} grouped duplicate observations", "derived counts; semantic intent unvalidated"),
         ("Common permission requests", f"{len(permission_logical):,} logical permission-class candidates", "heuristic; no structured grant outcome"),
         ("Human waiting time", f"{len(logical_wait)} complete-session matched intervals; median {statistics.median(logical_wait) if logical_wait else 'unknown'} ms", "observed interval, not recoverable time"),
         ("Repeated shell commands", f"{sum(commands.values())} text-derived human command hints", "agent command execution unavailable"),
@@ -274,10 +286,10 @@ Current archive does not record every hook execution or command result. The {log
 
 Candidate: a read-only repository-context preflight hook that emits stable repo/branch/config metadata once at session start, if reviewed sessions show repeated discovery. Owner: bridgectl/Ballast. Effort: medium. Potential time savings: unknown. Confidence: low until structured command repetition is captured. Security: no secret values, no permissions changed, no auto-execution of write commands. Success criterion: fewer repeated discovery calls per complete session without higher error/correction rates.
 """)
-    session_by_key = {(s["source_id"], s["session_id"]): s for s in sessions}
+    session_by_key = {session_key(s): s for s in sessions}
     pr_lines = []
     for item in outcomes.get("details", []):
-        linked = [session_by_key.get((a["source_id"], a["session_id"])) for a in associations
+        linked = [session_by_key.get(session_key(a)) for a in associations
                   if a.get("repository") == item.get("repository") and a.get("pr_number") == item.get("pr_number")]
         earlier = bool(item.get("merged_at") and any(s and item["merged_at"] < s["first_event_at"] for s in linked))
         relation = "merged before referenced session; no outcome attribution" if earlier else "probable reference only"
@@ -295,7 +307,7 @@ Candidate: a read-only repository-context preflight hook that emits stable repo/
 
 The creation-phrase check is a bounded text heuristic, not a native `gh pr create` result. Across these candidates, {sum(item.get('head_sha_mentions_in_provider_output', item.get('head_sha_mentions_in_pr_url_output', 0)) for item in outcomes.get('details', []))} provider-output events contained a verified PR head SHA. No structured PR creation result or end commit was captured, so no session-to-PR outcome join is exact.
 
-The preflight's verified Bosun and bridgectl starting commits remain valid examples; the bridgectl PR was merged before its sampled session. Historical Ballast `.rulesrc.json` can be read at a verified commit, but it is repository state rather than proof of the runtime rule load.
+Historical Ballast `.rulesrc.json` can be read at a verified commit, but it is repository state rather than proof of the runtime rule load.
 """)
     safe_write(output / "ballast-effectiveness-baseline.md", f"""# Ballast effectiveness baseline
 
@@ -307,7 +319,7 @@ Restricted local cache: `{data_dir}` (mode 0700). Raw and derived data remain ou
 
 The defensible baseline is capture and interaction volume, not a causal Ballast effect. There are {dict(turn_counts)} reconstructed interaction turns and {len(complete):,} complete sessions. Reliable CI/PR outcome attribution and actual Ballast runtime version are not yet available for a before/after comparison.
 
-| Strict 30-day measure | Original event count | Corrected derived count |
+| Selected event-window measure | Original event count | Corrected derived count |
 | --- | ---: | ---: |
 | Questions | {strict.get('event_types', {}).get('question', 0):,} | {len(strict_logical):,} logical candidates |
 | Grouped duplicate observations | not separated | {logical_quality.get('duplicate_observations_strict_window', 0):,} ({logical_quality.get('duplicate_observations_terminal_supported_strict_window', 0):,} terminal-supported; {logical_quality.get('duplicate_observations_timing_only_strict_window', 0):,} timing-only) |
@@ -322,6 +334,24 @@ Local analytics choice: the pipeline uses a compressed SQLite index for resumabl
 
 Weekly rerun: run `scripts/telemetry_history.py weekly` with the same organization, profile and restricted data directory, `--all-objects`, explicit UTC `--since/--until`, then `scripts/telemetry_questions.py`, `scripts/telemetry_github.py`, `scripts/telemetry_github_outcomes.py`, and `scripts/telemetry_reports.py`. Use `--bulk-sync` only for an initial empty cache. A late upload is discovered by a new full metadata listing; immutable cached objects are reused and affected sessions are recomputed. Preserve the original window definition across comparisons.
 """)
+    manifest = json.loads((data_dir / "ballast-telemetry-manifest.json").read_text())
+    generation = manifest.get("scan", {}).get("generation") or 0
+    stage_outputs = (data_dir / "quality.json", data_dir / "logical_question_quality.json",
+        data_dir / "github_quality.json", data_dir / "github_outcomes.json")
+    required_outputs = (*stage_outputs, dataset / "sessions.jsonl",
+        dataset / "logical_questions.jsonl", dataset / "github_associations.jsonl",
+        data_dir / "interaction_report.json")
+    if (quality.get("full_archive_cached")
+            and manifest.get("scan", {}).get("complete")
+            and all((item.get("manifest_generation") or 0) == generation
+                for item in (quality, logical_quality, github, outcomes))
+            and all(path.is_file() for path in required_outputs)
+            and all(earlier.stat().st_mtime_ns <= later.stat().st_mtime_ns
+                for earlier, later in zip(stage_outputs, stage_outputs[1:]))):
+        atomic_json(data_dir / "analysis_complete.json", {"status": "complete",
+            "manifest_generation": generation,
+            "window_start": quality["event_window_start"], "window_end": quality["event_window_end"],
+            "completed_at": dt.datetime.now(dt.timezone.utc).isoformat()})
     return {"report_directory": str(output), "sessions": len(sessions), "questions": len(questions),
             "answers": len(answers), "join_summary": github}
 
