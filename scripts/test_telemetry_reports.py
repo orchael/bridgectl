@@ -31,6 +31,9 @@ class ReportTests(unittest.TestCase):
             dataset.mkdir()
             for name in ("sessions", "logical_questions", "github_associations"):
                 (dataset / f"{name}.jsonl").write_text("")
+            (dataset / "logical_interaction_turns.jsonl").write_text(
+                json.dumps({"direction": "agent", "chunk_index": 0}) + "\n" +
+                json.dumps({"direction": "agent", "chunk_index": 1}) + "\n")
             (root / "ballast-telemetry-manifest.json").write_text(json.dumps({"scan": {
                 "complete": True, "generation": 3}}))
             review = root / "classifier-review"
@@ -42,8 +45,14 @@ class ReportTests(unittest.TestCase):
             report = (root / "reports/ballast-telemetry-quality-report.md").read_text()
             self.assertIn("0 questions; 0 answers", report)
             self.assertIn("HUMAN_REVIEW_COMPLETE", report)
+            baseline = (root / "reports/ballast-effectiveness-baseline.md").read_text()
+            self.assertIn("{'agent': 1} reconstructed interaction turns", baseline)
             marker = json.loads((root / "analysis_complete.json").read_text())
             self.assertEqual(marker["manifest_generation"], 3)
+            (root / "quality.json").write_text(json.dumps(quality))
+            with self.assertRaisesRegex(ValueError, "stale"):
+                render(root)
+            self.assertFalse((root / "analysis_complete.json").exists())
 
 
 if __name__ == "__main__":

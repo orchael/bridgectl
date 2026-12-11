@@ -7,6 +7,7 @@ Requires the AWS CLI and an existing authorized profile. No credentials are read
 
 import argparse
 import base64
+import binascii
 import collections
 import datetime as dt
 import gzip
@@ -19,6 +20,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import zlib
 
 BUCKET = "orchael-bridge-telemetry-819363892004"
@@ -206,49 +208,74 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
-def fragments_to_events(groups):
-    for (source, digest), group in groups.items():
-        if group["bad"] or len(group["chunks"]) != group["count"]:
-            yield source, None
-            continue
-        raw = b"".join(group["chunks"][i] for i in range(group["count"]))
-        if len(raw) > MAX_FRAGMENT or hashlib.sha256(raw).hexdigest() != digest:
-            yield source, None
-            continue
-        event = json.loads(raw)
-        if event.get("event_type") == "telemetry_fragment":
-            yield source, None
-        else:
-            yield source, event
-
-
 def iter_archive_events(manifest, data_dir, organization):
-    fragments = {}
-    for key, item in sorted(manifest["objects"].items()):
-        path = object_path(data_dir, key, organization)
-        if not path.exists():
-            continue
-        segment = decoded_object(path, item["checksum"])
-        for event in segment["events"]:
-            if event.get("event_type") != "telemetry_fragment":
-                yield item, event
-                continue
-            f = event.get("payload", {}).get("fragment", {})
-            digest, index, count = f.get("sha256"), f.get("index"), f.get("count")
-            if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                    or type(index) is not int or type(count) is not int or not 0 <= index < count <= 128
-                    or f.get("encoding") != "base64-json"):
-                raise ValueError("invalid telemetry fragment")
-            data = base64.b64decode(f["data"], validate=True)
-            group = fragments.setdefault((item["source_id"], digest), {"count": count, "chunks": {}, "bad": False})
-            if group["count"] != count or (index in group["chunks"] and group["chunks"][index] != data):
-                group["bad"] = True
-            group["chunks"][index] = data
-    for source, event in fragments_to_events(fragments):
-        if event is None:
-            yield {"source_id": source, "key": None}, {"event_type": "broken_fragment"}
-        else:
-            yield {"source_id": source, "key": None}, event
+    with tempfile.TemporaryDirectory(prefix="bridge-fragments-", dir=data_dir) as scratch:
+        fragments = sqlite3.connect(Path(scratch) / "fragments.sqlite")
+        fragments.executescript("""
+        CREATE TABLE groups (source TEXT, digest TEXT, count INTEGER, bad INTEGER DEFAULT 0,
+          PRIMARY KEY (source,digest));
+        CREATE TABLE chunks (source TEXT, digest TEXT, idx INTEGER, data BLOB,
+          PRIMARY KEY (source,digest,idx));
+        """)
+        try:
+            for key, item in sorted(manifest["objects"].items()):
+                path = object_path(data_dir, key, organization)
+                if not path.exists():
+                    continue
+                segment = decoded_object(path, item["checksum"])
+                for event in segment["events"]:
+                    if event.get("event_type") != "telemetry_fragment":
+                        yield item, event
+                        continue
+                    f = event.get("payload", {}).get("fragment", {})
+                    digest, index, count = f.get("sha256"), f.get("index"), f.get("count")
+                    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                            or type(index) is not int or type(count) is not int or not 0 <= index < count <= 128
+                            or f.get("encoding") != "base64-json" or not isinstance(f.get("data"), str)):
+                        raise ValueError("invalid telemetry fragment")
+                    try:
+                        data = base64.b64decode(f["data"], validate=True)
+                    except (binascii.Error, ValueError):
+                        raise ValueError("invalid telemetry fragment encoding") from None
+                    source = item["source_id"]
+                    group = fragments.execute("SELECT count FROM groups WHERE source=? AND digest=?",
+                        (source, digest)).fetchone()
+                    if group is None:
+                        fragments.execute("INSERT INTO groups(source,digest,count) VALUES (?,?,?)",
+                            (source, digest, count))
+                    elif group[0] != count:
+                        fragments.execute("UPDATE groups SET bad=1 WHERE source=? AND digest=?", (source, digest))
+                    if len(data) > MAX_FRAGMENT:
+                        fragments.execute("UPDATE groups SET bad=1 WHERE source=? AND digest=?", (source, digest))
+                        continue
+                    existing = fragments.execute("SELECT data FROM chunks WHERE source=? AND digest=? AND idx=?",
+                        (source, digest, index)).fetchone()
+                    if existing is None:
+                        fragments.execute("INSERT INTO chunks VALUES (?,?,?,?)", (source, digest, index, data))
+                    elif existing[0] != data:
+                        fragments.execute("UPDATE groups SET bad=1 WHERE source=? AND digest=?", (source, digest))
+            for source, digest, count, bad in fragments.execute("SELECT source,digest,count,bad FROM groups ORDER BY source,digest"):
+                parts, size, expected = [], 0, 0
+                for idx, data in fragments.execute("SELECT idx,data FROM chunks WHERE source=? AND digest=? ORDER BY idx",
+                        (source, digest)):
+                    if idx != expected:
+                        bad = 1
+                    expected += 1
+                    size += len(data)
+                    if size > MAX_FRAGMENT:
+                        bad = 1
+                        break
+                    parts.append(data)
+                event = None
+                if not bad and expected == count:
+                    raw = b"".join(parts)
+                    if hashlib.sha256(raw).hexdigest() == digest:
+                        event = json.loads(raw)
+                        if event.get("event_type") == "telemetry_fragment":
+                            event = None
+                yield {"source_id": source, "key": None}, event if event is not None else {"event_type": "broken_fragment"}
+        finally:
+            fragments.close()
 
 
 def connect_db(path):
@@ -272,7 +299,11 @@ def connect_db(path):
 def build_index(manifest, data_dir, organization):
     path = data_dir / "telemetry_compact.sqlite"
     db = connect_db(path)
-    indexed = {key: checksum for key, checksum in db.execute("SELECT object_key,checksum FROM indexed_objects")}
+    indexed_rows = {key: (checksum, source) for key, checksum, source in
+        db.execute("SELECT object_key,checksum,source_id FROM indexed_objects")}
+    indexed = {key: value[0] for key, value in indexed_rows.items()}
+    retained_keys = indexed.keys() - manifest["objects"].keys()
+    retained_cached_count = sum(object_path(data_dir, key, organization).exists() for key in retained_keys)
     prior_path = data_dir / "index_quality.json"
     prior_counts = json.loads(prior_path.read_text()) if prior_path.exists() else {}
     existing_events = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
@@ -301,14 +332,21 @@ def build_index(manifest, data_dir, organization):
     counters = collections.Counter()
     if not new_objects:
         return db, {**prior_counts, "events": existing_events, "new_events": 0, "new_objects": 0,
-            "retained_cached_objects": len(indexed) - len(manifest["objects"])}
+            "retained_cached_objects": retained_cached_count}
     contains_fragment = False
     for key, item in new_objects.items():
         segment = decoded_object(object_path(data_dir, key, organization), item["checksum"])
         if any(event.get("event_type") == "telemetry_fragment" for event in segment["events"]):
             contains_fragment = True
-    scan = {"objects": {key: item for key, item in manifest["objects"].items()
-        if object_path(data_dir, key, organization).exists()}} if contains_fragment else {"objects": new_objects}
+    scan_objects = {key: item for key, item in manifest["objects"].items()
+        if object_path(data_dir, key, organization).exists()}
+    if contains_fragment:
+        for key in retained_keys:
+            if not object_path(data_dir, key, organization).exists():
+                raise ValueError("retained indexed object is unavailable for fragment rescan")
+            checksum, source = indexed_rows[key]
+            scan_objects[key] = {"key": key, "checksum": checksum, "source_id": source}
+    scan = {"objects": scan_objects if contains_fragment else new_objects}
     if contains_fragment:
         db.execute("DELETE FROM source_defects")
     for item, event in iter_archive_events(scan, data_dir, organization):
@@ -351,7 +389,7 @@ def build_index(manifest, data_dir, organization):
         result["broken_fragments"] = counters["broken_fragments"]
         result["malformed_events"] = counters["malformed_events"]
     result.update(events=existing_events + counters["new_events"], new_events=counters["new_events"],
-        new_objects=len(new_objects), retained_cached_objects=len(indexed) + len(new_objects) - len(manifest["objects"]))
+        new_objects=len(new_objects), retained_cached_objects=retained_cached_count)
     return db, result
 
 
@@ -477,9 +515,12 @@ def export_datasets(manifest, db, data_dir, organization, since, until, checker_
         providers = sorted({e.get("provider", "") for e in events if e.get("provider")})
         starts = [e["occurred_at"] for e in events if e["event_type"] == "session_started"]
         ends = [e["occurred_at"] for e in events if e["event_type"] == "session_ended"]
+        chronological = lambda value: dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
         sessions.append({"organization_id": organization, "source_id": source, "session_id": sid,
-            "status": status, "first_event_at": min(times), "last_event_at": max(times),
-            "started_at": min(starts) if starts else None, "ended_at": max(ends) if ends else None,
+            "status": status, "first_event_at": min(times, key=chronological),
+            "last_event_at": max(times, key=chronological),
+            "started_at": min(starts, key=chronological) if starts else None,
+            "ended_at": max(ends, key=chronological) if ends else None,
             "providers": providers, "events": len(events), "missing_sequence_count": gaps,
             "sequence_conflicts": seq_conflicts, "capture_policy": (checkpoint or {}).get("capture_kinds"),
             "source_defects": {"malformed_events": source_defect[0], "broken_fragments": source_defect[1]} if source_defect else None,
@@ -585,6 +626,7 @@ def main(argv=None):
     data_dir = checked_directory(args.data_dir)
     if args.action in ("analyze", "weekly"):
         (data_dir / "analysis_complete.json").unlink(missing_ok=True)
+        (data_dir / "interaction_report.json").unlink(missing_ok=True)
     until = dt.datetime.fromisoformat(args.until.replace("Z", "+00:00")) if args.until else dt.datetime.now(dt.timezone.utc)
     since = dt.datetime.fromisoformat(args.since.replace("Z", "+00:00")) if args.since else until - dt.timedelta(days=30)
     if since.tzinfo is None or until.tzinfo is None or since > until:

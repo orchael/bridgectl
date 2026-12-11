@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import io
 import json
+import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
@@ -144,6 +145,7 @@ class HistoryTests(unittest.TestCase):
             db, counts = h.build_index(manifest, root, ORG)
             self.assertEqual(counts["new_objects"], 0)
             self.assertEqual(counts["events"], 0)
+            self.assertEqual(counts["retained_cached_objects"], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM indexed_objects").fetchone()[0], 0)
             db.close()
 
@@ -171,6 +173,68 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(defect, (1, 1))
             db.close()
 
+    def test_late_fragment_joins_retained_indexed_object_after_manifest_expiry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            original = event("joined", 1)
+            raw = json.dumps(original, separators=(",", ":")).encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            middle = len(raw) // 2
+            def fragment(index, data):
+                value = event(f"part-{index}", index + 2, "telemetry_fragment")
+                value["payload"]["fragment"] = {"sha256": digest, "index": index,
+                    "count": 2, "encoding": "base64-json", "data": base64.b64encode(data).decode()}
+                return value
+            old_key, old_item = make_object(root, [fragment(0, raw[:middle])], "batch-old")
+            manifest = h.empty_manifest(ORG)
+            manifest["scan"]["complete"] = True
+            manifest["objects"] = {old_key: old_item}
+            db, first = h.build_index(manifest, root, ORG)
+            self.assertEqual(first["broken_fragments"], 1)
+            db.close()
+            new_key, new_item = make_object(root, [fragment(1, raw[middle:])], "batch-new")
+            manifest["objects"] = {new_key: new_item}
+            db, second = h.build_index(manifest, root, ORG)
+            self.assertEqual(second["retained_cached_objects"], 1)
+            self.assertEqual(second["broken_fragments"], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE event_id='joined'").fetchone()[0], 1)
+            db.close()
+
+    def test_session_boundaries_parse_fractional_timestamps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            early = event("early", 1, "session_started")
+            early["occurred_at"] = "2026-12-01T00:00:00Z"
+            late = event("late", 2, "session_ended")
+            late["occurred_at"] = "2026-12-01T00:00:00.1Z"
+            key, item = make_object(root, [late, early])
+            manifest = h.empty_manifest(ORG)
+            manifest["scan"]["complete"] = True
+            manifest["objects"] = {key: item}
+            db, _ = h.build_index(manifest, root, ORG)
+            h.export_datasets(manifest, db, root, ORG,
+                dt.datetime.fromisoformat("2026-12-01T00:00:00+00:00"),
+                dt.datetime.fromisoformat("2026-12-01T00:00:01+00:00"))
+            session = json.loads((root / "datasets/sessions.jsonl").read_text().splitlines()[0])
+            self.assertEqual(session["first_event_at"], early["occurred_at"])
+            self.assertEqual(session["last_event_at"], late["occurred_at"])
+            db.close()
+
+    def test_skip_go_analysis_invalidates_previous_report(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            report = root / "interaction_report.json"
+            report.write_text('{"stale":true}')
+            manifest = h.empty_manifest(ORG)
+            manifest["scan"]["complete"] = True
+            with (patch.object(h, "load_manifest", return_value=manifest),
+                    patch.object(h, "build_index", return_value=(sqlite3.connect(":memory:"), {})),
+                    patch.object(h, "export_datasets", return_value={}),
+                    contextlib.redirect_stdout(io.StringIO())):
+                h.main(["analyze", "--organization-id", ORG, "--profile", "synthetic",
+                    "--data-dir", str(root), "--skip-go-analysis"])
+            self.assertFalse(report.exists())
+
     def test_strict_window_preserves_fractional_boundaries(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -193,18 +257,6 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(result["strict_window"]["events"], 2)
             self.assertEqual(result["strict_window"]["event_types"]["question"], 2)
             db.close()
-
-    def test_reassembles_verified_fragment_and_rejects_missing_chunk(self):
-        original = event("original", 1)
-        raw = json.dumps(original, separators=(",", ":")).encode()
-        digest = hashlib.sha256(raw).hexdigest()
-        middle = len(raw) // 2
-        groups = {(SOURCE, digest): {"count": 2, "chunks": {0: raw[:middle], 1: raw[middle:]}, "bad": False}}
-        source, recovered = next(h.fragments_to_events(groups))
-        self.assertEqual(source, SOURCE)
-        self.assertEqual(recovered, original)
-        del groups[(SOURCE, digest)]["chunks"][1]
-        self.assertIsNone(next(h.fragments_to_events(groups))[1])
 
     def test_partial_archive_never_claims_complete_session(self):
         start = event("start", 1, "session_started", "")

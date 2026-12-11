@@ -4,7 +4,7 @@ This pipeline reads only one explicitly supplied Bridge organization prefix. It 
 
 ## Weekly run
 
-Set `ORG_ID` to the authorized Bridge organization UUID, `AWS_PROFILE` to the existing authorized AWS profile, and `DATA_DIR` to a durable private directory outside every Git checkout. Keep it mode `0700`. Prefer `${XDG_DATA_HOME:-$HOME/.local/share}/bridgectl/<private-run-name>`. A cache migrated from a temporary directory retains its manifest, objects, and SQLite checkpoint without re-downloading. Set a fixed UTC window so comparisons can be reproduced. Keep the private reports, review dataset, and database in this directory; do not commit or upload them.
+Set `ORG_ID` to the authorized Bridge organization UUID, `AWS_PROFILE` to the existing authorized AWS profile, and `DATA_DIR` to a durable private directory outside every Git checkout. Keep it mode `0700`. Prefer `${XDG_DATA_HOME:-$HOME/.local/share}/bridgectl/ballast-telemetry-<private-run-name>`. Retention cleanup considers only immediate child directories whose names begin with `ballast-telemetry-`. A cache migrated from a temporary directory retains its manifest, objects, and SQLite checkpoint without re-downloading. Set a fixed UTC window so comparisons can be reproduced. Keep the private reports, review dataset, and database in this directory; do not commit or upload them.
 
 ```sh
 set -e

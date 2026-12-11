@@ -39,6 +39,14 @@ def session_key(row):
 def render(data_dir):
     data_dir = Path(data_dir).resolve()
     (data_dir / "analysis_complete.json").unlink(missing_ok=True)
+    stage_outputs = (data_dir / "quality.json", data_dir / "logical_question_quality.json",
+        data_dir / "github_quality.json", data_dir / "github_outcomes.json")
+    go_report = data_dir / "interaction_report.json"
+    if (not all(path.is_file() for path in (*stage_outputs, go_report))
+            or any(earlier.stat().st_mtime_ns > later.stat().st_mtime_ns
+                for earlier, later in zip(stage_outputs, stage_outputs[1:]))
+            or go_report.stat().st_mtime_ns < stage_outputs[0].stat().st_mtime_ns):
+        raise ValueError("analysis stages are missing or stale; rerun normalization, Go analysis, questions, GitHub enrichment and outcomes")
     output = data_dir / "reports"
     output.mkdir(mode=0o700, exist_ok=True)
     os.chmod(output, 0o700)
@@ -68,7 +76,8 @@ def render(data_dir):
     decisions = collections.Counter(a.get("decision") for a in answers)
     latency = [a["latency_ms"] for a in answers if type(a.get("latency_ms")) is int and 0 <= a["latency_ms"] <= 86400000]
     outlier_latency = sum(type(a.get("latency_ms")) is int and a["latency_ms"] > 86400000 for a in answers)
-    turn_counts = collections.Counter(t.get("direction") for t in rows(dataset / "logical_interaction_turns.jsonl"))
+    turn_counts = collections.Counter(t.get("direction") for t in rows(dataset / "logical_interaction_turns.jsonl")
+        if t.get("chunk_index", 0) == 0)
     commands = collections.Counter(c.get("command_name") for c in rows(dataset / "command_observations.jsonl"))
     provider_sessions = collections.Counter(p for s in sessions for p in s.get("providers", []))
     repeated = sum(n > 1 for n in fp.values())
@@ -80,7 +89,7 @@ def render(data_dir):
     distinct_per_session = [len(question_fingerprints_by_session[session_key(s)]) for s in sessions]
     near_redraw = 0
     last_question = {}
-    for q in sorted(questions, key=lambda row: (*session_key(row), row["occurred_at"])):
+    for q in sorted(questions, key=lambda row: (*session_key(row), dt.datetime.fromisoformat(row["occurred_at"].replace("Z", "+00:00")))):
         key = *session_key(q), q.get("fingerprint")
         when = dt.datetime.fromisoformat(q["occurred_at"].replace("Z", "+00:00"))
         prior = last_question.get(key)
@@ -291,7 +300,9 @@ Candidate: a read-only repository-context preflight hook that emits stable repo/
     for item in outcomes.get("details", []):
         linked = [session_by_key.get(session_key(a)) for a in associations
                   if a.get("repository") == item.get("repository") and a.get("pr_number") == item.get("pr_number")]
-        earlier = bool(item.get("merged_at") and any(s and item["merged_at"] < s["first_event_at"] for s in linked))
+        earlier = bool(item.get("merged_at") and any(s and
+            dt.datetime.fromisoformat(item["merged_at"].replace("Z", "+00:00")) <
+            dt.datetime.fromisoformat(s["first_event_at"].replace("Z", "+00:00")) for s in linked))
         relation = "merged before referenced session; no outcome attribution" if earlier else "probable reference only"
         pr_lines.append(f"| {item.get('repository')} #{item.get('pr_number')} | {relation} | {item.get('commit_count')} | {item.get('workflow_conclusions')} | {item.get('bosun_review_count')} | {item.get('provider_output_mentions')} / {item.get('creation_phrase_hits')} |")
     pr_table = "\n".join(pr_lines) if pr_lines else "| No verified PR candidates | unavailable | — | — | — | — |"
@@ -336,8 +347,6 @@ Weekly rerun: run `scripts/telemetry_history.py weekly` with the same organizati
 """)
     manifest = json.loads((data_dir / "ballast-telemetry-manifest.json").read_text())
     generation = manifest.get("scan", {}).get("generation") or 0
-    stage_outputs = (data_dir / "quality.json", data_dir / "logical_question_quality.json",
-        data_dir / "github_quality.json", data_dir / "github_outcomes.json")
     required_outputs = (*stage_outputs, dataset / "sessions.jsonl",
         dataset / "logical_questions.jsonl", dataset / "github_associations.jsonl",
         data_dir / "interaction_report.json")

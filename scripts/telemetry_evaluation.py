@@ -202,7 +202,7 @@ def sample(data_dir):
 
 Review `items.jsonl` only on this authorized machine. Each record contains a bounded, previously redacted text excerpt, related first-question or answer excerpts where available, and metadata. Do not copy examples into Git, tickets, external LLMs, or shared spreadsheets. Fill a copy of `labels-template.jsonl` named `labels.jsonl` with a human reviewer identity, `review_method: \"human\"`, and applicable labels. Use `null` for evidence that cannot be determined.
 
-For agent output and question records, label `actual_question` true only if the agent genuinely requests a human response; label `true_class` as permission, confirmation, clarification, choice, other, or null. For repeated question records, label `is_duplicate` true only if it is the same unresolved prompt redrawn, not a new request after an answer or submission. For answer records, label `answer_correlates` true only if it answers the referenced question; for input records, distinguish unrelated input in notes. Label `permission_request` true only for an actual approval request, and `approval_decision` as accepted, rejected, changed, none, or null when a decision is visible.
+For agent output and question records, label `actual_question` true only if the agent genuinely requests a human response; label `true_class` as permission, confirmation, clarification, choice, other, or null. For repeated question records, label `is_duplicate` true only if it is the same unresolved prompt redrawn, not a new request after an answer or submission. For answer records, label `answer_correlates` true only if it answers the referenced question; for input records, distinguish unrelated input in notes. Label `permission_request` true only for an actual approval request. Label `approval_decision` accepted, rejected, or changed only when that decision is visible; use none when no decision is observable. The collector's unknown value means no classifiable decision and is excluded from decision accuracy.
 
 Score with `python3 -B scripts/telemetry_evaluation.py score --data-dir "$DATA_DIR"`. Scores are unweighted stratified-sample estimates with explicit denominators, not production-wide rates. Recall and false-positive rate across separate provider-output and question events remain provisional until observation-unit linkage and population weighting are validated. Unreviewed or LLM-generated labels are not ground truth.
 """
@@ -234,7 +234,9 @@ def score_items(items, labels):
     duplicate = [(i, l) for i, l in reviewed if i["stratum"].startswith(("question:", "redraw:")) and type(l.get("is_duplicate")) is bool]
     permission = [(i, l) for i, l in reviewed if type(l.get("permission_request")) is bool and i["stratum"].startswith(("question:", "redraw:"))]
     answer = [(i, l) for i, l in reviewed if i["stratum"].startswith("answer:") and type(l.get("answer_correlates")) is bool]
-    decisions = [(i, l) for i, l in reviewed if i["stratum"].startswith("answer:") and l.get("approval_decision") in {"accepted", "rejected", "changed", "none"}]
+    decisions = [(i, l) for i, l in reviewed if i["stratum"].startswith("answer:") and l.get("approval_decision") in {"accepted", "rejected", "changed"}]
+    decision_unobservable = sum(i["stratum"].startswith("answer:") and l.get("approval_decision") == "none"
+        for i, l in reviewed)
     return {"status": "HUMAN_REVIEW_PARTIAL" if len(reviewed) < len(items) else "HUMAN_REVIEW_COMPLETE",
         "reviewed_items": len(reviewed), "total_items": len(items),
         "question_confusion": {"tp": tp, "fp": fp, "fn": fn, "tn": tn},
@@ -244,6 +246,7 @@ def score_items(items, labels):
         "answer_correlation_accuracy": rate(sum(i["detector_answer_correlates"] == l["answer_correlates"] for i, l in answer), len(answer)),
         "permission_accuracy": rate(sum((i["recorded_class"] == "permission") == l["permission_request"] for i, l in permission), len(permission)),
         "approval_decision_accuracy": rate(sum(i["recorded_decision"] == l["approval_decision"] for i, l in decisions), len(decisions)),
+        "decision_unobservable": decision_unobservable,
         "denominators": {"question": len(positives), "duplicate": len(duplicate), "answer": len(answer),
             "permission": len(permission), "decision": len(decisions)},
         "caveat": "Unweighted stratified sample; production-wide rates require population weighting. Recall/FPR remain provisional until output/question observation units are linked."}

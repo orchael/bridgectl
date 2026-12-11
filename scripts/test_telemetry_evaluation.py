@@ -72,6 +72,18 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate label"):
             score_items(items, [{"item_id": items[0]["item_id"]}] * 2)
 
+    def test_unobservable_decision_is_excluded_from_accuracy(self):
+        answers = [event("answer", "a1"), event("answer", "a2")]
+        answers[0]["payload"]["decision"] = "unknown"
+        items, _ = select_items(answers, set())
+        labels = [{"item_id": item["item_id"], "review_method": "human", "reviewer": "tester",
+            "approval_decision": "none" if item["event_id"] == "a1" else "accepted"}
+            for item in items]
+        result = score_items(items, labels)
+        self.assertEqual(result["decision_unobservable"], 1)
+        self.assertEqual(result["denominators"]["decision"], 1)
+        self.assertEqual(result["approval_decision_accuracy"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
