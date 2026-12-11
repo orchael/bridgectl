@@ -147,6 +147,30 @@ func TestSystemdMaskedPackageUnitUsesDesktopUnit(t *testing.T) {
 	}
 }
 
+func TestSystemdErrorAliasUsesHealthyCanonicalUnit(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return false }
+	started := false
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=error\nActiveState=inactive\nFragmentPath=/home/ubuntu/.config/systemd/user/bridgectl.service\n"), nil
+			}
+			return []byte("LoadState=loaded\nActiveState=inactive\nFragmentPath=/home/ubuntu/.config/systemd/user/bridgectl.service\n"), nil
+		}
+		if strings.Join(args, " ") != "--user start bridgectl.service" {
+			t.Fatalf("unexpected service command: %v", args)
+		}
+		started = true
+		return nil, nil
+	}
+	if handled, err := runSystemdServerAction(newServerStartCmd(), "start"); !handled || err != nil || !started {
+		t.Fatalf("alias start: handled=%v, err=%v, started=%v", handled, err, started)
+	}
+}
+
 func TestSystemdOnlyMaskedUnitExplainsFix(t *testing.T) {
 	oldOS, oldCommand := currentGOOS, serverServiceCommand
 	currentGOOS = "linux"

@@ -1,17 +1,106 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/internal/localserver"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestManagedAutoStartAvailable(t *testing.T) {
+	tests := []struct {
+		name, unitState string
+		want            bool
+	}{
+		{"enabled inactive", "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n", true},
+		{"active disabled", "LoadState=loaded\nActiveState=active\nUnitFileState=disabled\n", true},
+		{"disabled inactive", "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n", false},
+		{"masked", "LoadState=masked\nActiveState=inactive\nUnitFileState=masked\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldOS, oldCommand := currentGOOS, serverServiceCommand
+			currentGOOS = "linux"
+			t.Setenv("BRIDGECTL_STATE_DIR", "")
+			t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+			serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+				if args[2] == "bridgectl.service" {
+					return []byte(tc.unitState), nil
+				}
+				return []byte("LoadState=not-found\nActiveState=inactive\nUnitFileState=\n"), nil
+			}
+			got, err := managedAutoStartAvailable()
+			if err != nil || got != tc.want {
+				t.Fatalf("managedAutoStartAvailable() = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnsureServerStartsEnabledService(t *testing.T) {
+	oldOS, oldCommand, oldDiscover, oldReadPID, oldSleep := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartSleep
+	currentGOOS = "linux"
+	t.Setenv("BRIDGECTL_STATE_DIR", "")
+	t.Cleanup(func() {
+		currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartSleep = oldOS, oldCommand, oldDiscover, oldReadPID, oldSleep
+	})
+	autoStartReadServerPID = func() int { return 0 }
+	autoStartSleep = func(time.Duration) {}
+	probes := 0
+	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) {
+		probes++
+		if probes == 1 {
+			return "", localserver.ModeLocal
+		}
+		return "local-server", localserver.ModeLocal
+	}
+	started := false
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridgectl.service" {
+				return []byte("LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\nFragmentPath=/usr/lib/systemd/user/bridgectl.service\n"), nil
+			}
+			return []byte("LoadState=masked\nActiveState=inactive\nUnitFileState=masked\n"), nil
+		}
+		if strings.Join(args, " ") != "--user start bridgectl.service" {
+			t.Fatalf("unexpected service command: %v", args)
+		}
+		started = true
+		return nil, nil
+	}
+	if err := ensureServer(); err != nil || !started {
+		t.Fatalf("ensureServer() error = %v, started = %v", err, started)
+	}
+}
+
+func TestEnsureServerRejectsDirectServerWhenServiceEnabled(t *testing.T) {
+	oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID
+	currentGOOS = "linux"
+	t.Setenv("BRIDGECTL_STATE_DIR", "")
+	t.Cleanup(func() {
+		currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID = oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID
+	})
+	autoStartReadServerPID = func() int { return 123 }
+	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) { return "local-server", localserver.ModeLocal }
+	autoStartServiceForPID = func(context.Context, int) (serverService, error) { return serverService{}, nil }
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatalf("unexpected service command: %v", args)
+		}
+		return []byte("LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"), nil
+	}
+	if err := ensureServer(); err == nil || !strings.Contains(err.Error(), "direct bridgectl server") {
+		t.Fatalf("ensureServer() error = %v", err)
+	}
+}
 
 func TestLocalServerStartCommandUsesDirectModeAndIsolatedState(t *testing.T) {
 	stateDir := t.TempDir()

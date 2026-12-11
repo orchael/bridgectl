@@ -166,7 +166,7 @@ bridgectl update --force           # update even with active sessions (ends them
    1 is reused only to bring back a server the package manager stopped; a
    running server, including one that replaced the original during the
    install, must be owned by a verified service at restart time. A server no
-   service owns, such as one started by hand or auto-started by a session, is
+   service owns, such as one started by hand or auto-started by a session without an enabled service, is
    not restarted,
    because its original flags cannot be reconstructed; `update` exits with an
    error that says how to restart it. A server that already runs the installed
@@ -293,6 +293,13 @@ starts. The packaged systemd unit and installed launch agent invoke
 The old `bridge.service` package name is an alias of `bridgectl.service` and
 does not start a second server. A masked alias is skipped when the canonical
 unit is loaded; desktopctl hosts may retain that mask during migration.
+
+Local session startup also starts an enabled Linux user unit when its server is
+stopped, allowing the unit to load `agents.env` and its other environment files.
+With no enabled unit, sessions retain direct auto-start. An isolated
+`BRIDGECTL_STATE_DIR` always uses direct auto-start. If a direct server is
+already running while a unit is enabled, session startup reports the conflict;
+finish its sessions before switching to the user service.
 
 Common server flags:
 

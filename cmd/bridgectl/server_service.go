@@ -81,6 +81,7 @@ type systemdUnit struct {
 func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	var loaded []systemdUnit
 	var masked []string
+	var unusable []systemdUnit
 	for _, unit := range []string{"bridge.service", "bridgectl.service"} {
 		out, err := serverServiceCommand(5*time.Second, "systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "FragmentPath")
 		if errors.Is(err, exec.ErrNotFound) {
@@ -95,15 +96,28 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 		}
 		state, activeState, err := parseSystemdUnitState(out)
 		if err != nil {
-			return true, managedServiceError(
-				fmt.Sprintf("cannot %s the bridge server with systemd: user unit %s is unusable: %v", action, unit, err),
-				fmt.Sprintf("Check it with 'systemctl --user status %s'. A masked unit can be restored with 'systemctl --user unmask %s'; after editing a unit file run 'systemctl --user daemon-reload'.", unit, unit))
+			unusable = append(unusable, systemdUnit{name: unit, fragmentPath: systemdFragmentPath(out)})
+			continue
 		}
 		switch state {
 		case "loaded":
 			loaded = append(loaded, systemdUnit{name: unit, activeState: activeState, fragmentPath: systemdFragmentPath(out)})
 		case "masked":
 			masked = append(masked, unit)
+		}
+	}
+	for _, unit := range unusable {
+		aliasOfLoaded := false
+		for _, valid := range loaded {
+			if unit.fragmentPath != "" && valid.fragmentPath == unit.fragmentPath {
+				aliasOfLoaded = true
+				break
+			}
+		}
+		if !aliasOfLoaded {
+			return true, managedServiceError(
+				fmt.Sprintf("cannot %s the bridge server with systemd: user unit %s is unusable", action, unit.name),
+				fmt.Sprintf("Check it with 'systemctl --user status %s' and run 'systemctl --user daemon-reload' after repairing the unit.", unit.name))
 		}
 	}
 	if len(loaded) == 0 {
