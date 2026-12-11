@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,48 @@ func TestClaudeSDKHealthReconciliationRestoresPendingState(t *testing.T) {
 	s.reconcileHealth(context.Background(), "")
 	if update := <-s.updates; update.State != bridge.InteractionIdle || update.Pending != nil {
 		t.Fatalf("idle recovery = %+v", update)
+	}
+}
+
+func TestClaudeSDKWatchWaitsForReadyBeforeControl(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/prompt" {
+			_, _ = w.Write([]byte(`{"turnId":"first-turn","providerAcknowledged":false}`))
+			return
+		}
+		if calls.Add(1) == 1 {
+			_, _ = w.Write([]byte(`{"ready":false}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ready":true}`))
+	}))
+	defer server.Close()
+	p := NewClaudeSDKProvider(StdioConfig{})
+	p.sessions["s"] = &claudeSDKSession{endpoint: server.URL, client: server.Client(), updates: make(chan bridge.Interaction, 4)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := p.WatchInteraction(ctx, "s", bridge.SessionConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() < 2 || !p.AgentControlCapabilities("s").StructuredPromptSupported {
+		t.Fatalf("control returned before readiness: calls=%d", calls.Load())
+	}
+	turn, err := p.StartAgentTurn(ctx, bridge.AgentPrompt{SessionID: "s", PromptID: "first-prompt", TaskID: "task", Content: "hello"})
+	if err != nil || turn.TurnID != "first-turn" {
+		t.Fatalf("immediate prompt after startup = %+v, %v", turn, err)
+	}
+}
+
+func TestClaudeSDKWatchRejectsFailedStartup(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ready":false,"failed":true}`))
+	}))
+	defer server.Close()
+	p := NewClaudeSDKProvider(StdioConfig{})
+	p.sessions["s"] = &claudeSDKSession{endpoint: server.URL, client: server.Client(), updates: make(chan bridge.Interaction, 1)}
+	if _, err := p.WatchInteraction(context.Background(), "s", bridge.SessionConfig{}); err == nil {
+		t.Fatal("failed SDK adapter was reported ready")
 	}
 }
 

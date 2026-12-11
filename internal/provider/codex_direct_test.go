@@ -10,7 +10,7 @@ import (
 func TestStructuredCodexOptionsPreserveRestrictions(t *testing.T) {
 	app := exec.Command("codex", "app-server", "--listen", "ws://127.0.0.1:1")
 	tui := exec.Command("codex", "--sandbox", "read-only", "--ask-for-approval=on-request", "--model", "gpt-test", "-c", "check_for_update_on_startup=false")
-	if err := applyStructuredCodexOptions(app, tui); err != nil {
+	if err := applyStructuredCodexOptions(app, tui, ""); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"codex", "app-server", "--listen", "ws://127.0.0.1:1", "-c", `sandbox_mode="read-only"`, "-c", `approval_policy="on-request"`, "-c", `model="gpt-test"`}
@@ -22,10 +22,30 @@ func TestStructuredCodexOptionsPreserveRestrictions(t *testing.T) {
 func TestStructuredCodexOptionsRejectUnsupportedOrUnsafe(t *testing.T) {
 	for _, args := range [][]string{{"--dangerously-bypass-approvals-and-sandbox"}, {"--ask-for-approval", "never"}, {"--sandbox", "danger-full-access"}, {"--profile", "unsafe"}, {"--model"}, {"--", "prompt"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
-			if err := applyStructuredCodexOptions(exec.Command("codex", "app-server"), exec.Command("codex", args...)); err == nil {
+			if err := applyStructuredCodexOptions(exec.Command("codex", "app-server"), exec.Command("codex", args...), ""); err == nil {
 				t.Fatal("unsupported or unsafe setting was silently dropped")
 			}
 		})
+	}
+}
+
+func TestStructuredCodexOptionsPreservePermissionPreset(t *testing.T) {
+	for _, tc := range []struct {
+		preset string
+		args   []string
+		want   bool
+	}{
+		{"review", []string{"-c", `sandbox_mode="read-only"`, "-c", `approval_policy="never"`}, true},
+		{"review", []string{"-c", `sandbox_mode="read-only"`, "--sandbox", "workspace-write"}, false},
+		{"review", []string{"-c", `approval_policy="never"`, "--ask-for-approval", "on-request"}, false},
+		{"review", []string{"-c", `sandbox_mode="workspace-write"`}, false},
+		{"edit", []string{"--config=sandbox_mode=\"read-only\""}, false},
+		{"edit", []string{"--sandbox", "workspace-write", "--ask-for-approval", "on-request"}, true},
+	} {
+		err := applyStructuredCodexOptions(exec.Command("codex", "app-server"), exec.Command("codex", tc.args...), tc.preset)
+		if (err == nil) != tc.want {
+			t.Fatalf("preset=%q args=%v: err=%v want success=%t", tc.preset, tc.args, err, tc.want)
+		}
 	}
 }
 

@@ -93,3 +93,24 @@ func TestTurnResultDoesNotRemainRunningAfterProviderLoss(t *testing.T) {
 		})
 	}
 }
+
+func TestTurnResultReportsUpstreamGap(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	s := &Supervisor{store: store, sessions: map[string]*managedSession{"s": {info: SessionInfo{SessionID: "s", State: SessionStateRunning}, buf: NewByteBuffer(1024)}}}
+	for _, event := range []AgentEvent{
+		{SessionID: "s", Provider: "claude", Source: "provider", Type: "turn.started", TurnID: "turn"},
+		{SessionID: "s", Provider: "claude", Source: "observation", Type: "agent.error", Payload: map[string]string{"code": "upstream_event_gap"}},
+	} {
+		if _, err := store.AppendAgentEvent(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.GetAgentTurnResult("s", "turn")
+	if err != nil || got.Status != "unknown" || !got.Gap {
+		t.Fatalf("upstream gap result = %+v, %v", got, err)
+	}
+}

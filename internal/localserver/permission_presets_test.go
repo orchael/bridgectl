@@ -3,6 +3,7 @@ package localserver
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/orchael/bridgectl/internal/bridge"
@@ -71,6 +72,17 @@ func TestAgentPermissionPresets(t *testing.T) {
 				t.Fatalf("configured arguments were mutated: %v", sc.DefaultArgs)
 			}
 		})
+	}
+}
+
+func TestStructuredCodexReviewPresetRejectsConflictingLaunchFlag(t *testing.T) {
+	root := t.TempDir()
+	configured := provider.StdioConfig{ProviderID: "codex", Binary: "go", DefaultArgs: []string{"--sandbox", "workspace-write"}}
+	p := presetSessionProvider(configured, "pty", "codex", "review")
+	_, err := p.BuildCommand(context.Background(), bridge.SessionConfig{SessionID: "conflicting-review", RepoPath: root,
+		Options: map[string]string{"execution_mode": "structured"}, Env: []string{"PATH=" + t.TempDir(), "HOME=" + root, "OPENAI_API_KEY=test-only"}})
+	if err == nil || !strings.Contains(err.Error(), "permission preset") {
+		t.Fatalf("structured Codex launch did not reject conflicting review flag: %v", err)
 	}
 }
 

@@ -319,6 +319,8 @@ message HealthResponse {
   string server_version = 4;
   // This daemon validates remote Bridge requirements and named-project selection.
   bool supports_scoped_launch = 5;
+  // True only when this daemon honors execution_mode=structured at launch.
+  bool supports_structured_launch = 6;
 }
 
 message ProviderHealth {

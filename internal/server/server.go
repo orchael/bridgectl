@@ -972,11 +972,12 @@ func (s *BridgeServer) Health(ctx context.Context, req *bridgev1.HealthRequest) 
 		providers = append(providers, item)
 	}
 	return &bridgev1.HealthResponse{
-		Status:               "serving",
-		Providers:            providers,
-		ServerInstanceId:     s.serverInstanceID,
-		ServerVersion:        s.version,
-		SupportsScopedLaunch: true,
+		Status:                   "serving",
+		Providers:                providers,
+		ServerInstanceId:         s.serverInstanceID,
+		ServerVersion:            s.version,
+		SupportsScopedLaunch:     true,
+		SupportsStructuredLaunch: true,
 	}, nil
 }
 

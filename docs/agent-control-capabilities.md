@@ -72,10 +72,11 @@ be unavailable to the account. The session's `model` option overrides it.
 
 ## Provider evidence and limitations
 
-- Real Codex CLI 0.172.0 relay test passed prompt, interrupt, follow-up and
+- Real Codex CLI 0.175.0 relay test passed prompt, interrupt, follow-up and
   bounded result. The direct app-server test observed a real request for a
   read-only `python3 -c 'print("BLUE")'` command requiring escalation, captured
-  its exact command/cwd, and separately verified approve-once and rejection.
+  its exact command/cwd, and separately verified approve-once and rejection
+  on the pinned 0.175.0 CLI.
   The provider acknowledged both decisions; the approved command and turn
   completed. This reproduces the approval class in #361; the issue body did
   not include the exact original command. The initial real direct-session

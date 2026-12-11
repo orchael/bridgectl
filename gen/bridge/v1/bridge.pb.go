@@ -1899,8 +1899,10 @@ type HealthResponse struct {
 	ServerVersion string `protobuf:"bytes,4,opt,name=server_version,json=serverVersion,proto3" json:"server_version,omitempty"`
 	// This daemon validates remote Bridge requirements and named-project selection.
 	SupportsScopedLaunch bool `protobuf:"varint,5,opt,name=supports_scoped_launch,json=supportsScopedLaunch,proto3" json:"supports_scoped_launch,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// True only when this daemon honors execution_mode=structured at launch.
+	SupportsStructuredLaunch bool `protobuf:"varint,6,opt,name=supports_structured_launch,json=supportsStructuredLaunch,proto3" json:"supports_structured_launch,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *HealthResponse) Reset() {
@@ -1964,6 +1966,13 @@ func (x *HealthResponse) GetServerVersion() string {
 func (x *HealthResponse) GetSupportsScopedLaunch() bool {
 	if x != nil {
 		return x.SupportsScopedLaunch
+	}
+	return false
+}
+
+func (x *HealthResponse) GetSupportsStructuredLaunch() bool {
+	if x != nil {
+		return x.SupportsStructuredLaunch
 	}
 	return false
 }
@@ -4250,13 +4259,14 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\tclient_id\x18\x02 \x01(\tR\bclientId\"3\n" +
 	"\x15ReleaseWriterResponse\x12\x1a\n" +
 	"\breleased\x18\x01 \x01(\bR\breleased\"\x0f\n" +
-	"\rHealthRequest\"\xec\x01\n" +
+	"\rHealthRequest\"\xaa\x02\n" +
 	"\x0eHealthResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x127\n" +
 	"\tproviders\x18\x02 \x03(\v2\x19.bridge.v1.ProviderHealthR\tproviders\x12,\n" +
 	"\x12server_instance_id\x18\x03 \x01(\tR\x10serverInstanceId\x12%\n" +
 	"\x0eserver_version\x18\x04 \x01(\tR\rserverVersion\x124\n" +
-	"\x16supports_scoped_launch\x18\x05 \x01(\bR\x14supportsScopedLaunch\"`\n" +
+	"\x16supports_scoped_launch\x18\x05 \x01(\bR\x14supportsScopedLaunch\x12<\n" +
+	"\x1asupports_structured_launch\x18\x06 \x01(\bR\x18supportsStructuredLaunch\"`\n" +
 	"\x0eProviderHealth\x12\x1a\n" +
 	"\bprovider\x18\x01 \x01(\tR\bprovider\x12\x1c\n" +
 	"\tavailable\x18\x02 \x01(\bR\tavailable\x12\x14\n" +

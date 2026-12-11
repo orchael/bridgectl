@@ -288,8 +288,41 @@ func (p *ClaudeSDKProvider) WatchInteraction(ctx context.Context, id string, _ b
 	if err != nil {
 		return nil, err
 	}
+	if err := session.waitReady(ctx); err != nil {
+		return nil, err
+	}
 	go session.watch(ctx, id)
 	return session.updates, nil
+}
+
+func (s *claudeSDKSession) waitReady(ctx context.Context) error {
+	readyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var health struct {
+			Ready  bool `json:"ready"`
+			Failed bool `json:"failed"`
+		}
+		code, err := s.request(readyCtx, http.MethodGet, "/health", nil, &health)
+		if err == nil && code == http.StatusOK {
+			if health.Failed {
+				return errors.New("claude SDK adapter failed during startup")
+			}
+			if health.Ready {
+				s.mu.Lock()
+				s.connected = true
+				s.mu.Unlock()
+				return nil
+			}
+		}
+		select {
+		case <-readyCtx.Done():
+			return fmt.Errorf("claude SDK adapter did not become ready: %w", readyCtx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 type claudeSDKEvent struct {

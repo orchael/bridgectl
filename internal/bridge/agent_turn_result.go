@@ -32,6 +32,12 @@ func (s *Supervisor) GetAgentTurnResult(sessionID, turnID string) (AgentTurnResu
 		result.Gap = result.Gap || page.Gap
 		result.LastSequence = page.LastSequence
 		for _, event := range page.Events {
+			if event.Type == "agent.error" && event.Payload["code"] == "upstream_event_gap" {
+				result.Gap = true
+				if result.Status == "running" {
+					result.Status = "unknown"
+				}
+			}
 			// A provider connection can disappear without a correlated turn
 			// event. Its result is then unknowable until a terminal event arrives.
 			if found && result.Status == "running" && (event.Type == "session.disconnected" || event.Type == "session.stopped") {

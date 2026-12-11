@@ -28,6 +28,9 @@ Codex default mode advertises structured questions only when the execution
 host explicitly enabled `default_mode_request_user_input` or the provider has
 raised a supported typed question in that session. Bridge should refresh
 capabilities after an interaction change.
+Before starting a structured session, clients must require
+`Health.supports_structured_launch=true`. Older daemons do not interpret the
+execution mode option and must be rejected before `StartSession`.
 
 ## Operations
 
@@ -95,9 +98,10 @@ retained oldest sequence sets `gap=true`; Bridge must reconcile state and
 must not assume omitted events. The Claude sidecar also has a 256-event ring;
 if its poller falls behind it records `agent.error` with
 `code=upstream_event_gap`, disables replay capability and blocks further
-structured control. The journal persists after bridgectl restart, but the
-provider callback process is not resumed. Prompt, answer and decision ledgers
-store digests and metadata, never raw prompt or answer text. Per-session
+structured control. `GetAgentTurnResult` reports `gap=true` and `unknown` for
+any affected nonterminal turn. The journal persists after bridgectl restart;
+provider callbacks do not. Prompt, answer and decision ledgers store digests
+and metadata, never raw prompt or answer text. Per-session
 ledgers have a 1024-entry cap and reject further mutations at the cap.
 If the Claude SDK stream ends without an authoritative result, the adapter
 emits an observational `turn.failed` and `agent.error`, clears its pending

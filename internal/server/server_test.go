@@ -209,7 +209,7 @@ func TestBridgeHelpersAndProviderResponses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Health: %v", err)
 	}
-	if health.Status != "serving" || len(health.Providers) != 2 {
+	if health.Status != "serving" || len(health.Providers) != 2 || !health.GetSupportsStructuredLaunch() {
 		t.Fatalf("Health=%+v", health)
 	}
 

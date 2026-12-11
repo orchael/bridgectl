@@ -42,7 +42,7 @@ func (p *CodexDirectProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 	if err != nil {
 		return nil, err
 	}
-	if err := applyStructuredCodexOptions(app, tui); err != nil {
+	if err := applyStructuredCodexOptions(app, tui, cfg.Options["permission_preset"]); err != nil {
 		return nil, err
 	}
 	// This app-server is the PTY child, not a companion. The companion's
@@ -80,7 +80,7 @@ func codexQuestionFeatureEnabled(args []string) bool {
 // The direct app-server has no TUI to receive launch flags. Translate only
 // settings supported by app-server's -c configuration and reject everything
 // else so a configured sandbox or approval policy cannot silently disappear.
-func applyStructuredCodexOptions(app, tui *exec.Cmd) error {
+func applyStructuredCodexOptions(app, tui *exec.Cmd, preset string) error {
 	args := tui.Args[codexLauncherPrefix(tui):]
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -88,8 +88,14 @@ func applyStructuredCodexOptions(app, tui *exec.Cmd) error {
 			if i+1 >= len(args) {
 				return fmt.Errorf("codex %s requires a value", arg)
 			}
+			if (arg == "-c" || arg == "--config") && !codexPresetConfigAllowed(args[i+1], preset) {
+				return fmt.Errorf("codex structured mode rejects config override conflicting with %s permission preset", preset)
+			}
 			i++ // launchCommands already forwarded these.
 			continue
+		}
+		if strings.HasPrefix(arg, "--config=") && !codexPresetConfigAllowed(strings.TrimPrefix(arg, "--config="), preset) {
+			return fmt.Errorf("codex structured mode rejects config override conflicting with %s permission preset", preset)
 		}
 		if arg == "--strict-config" || strings.HasPrefix(arg, "--config=") || strings.HasPrefix(arg, "--enable=") || strings.HasPrefix(arg, "--disable=") {
 			continue
@@ -121,9 +127,37 @@ func applyStructuredCodexOptions(app, tui *exec.Cmd) error {
 		if key == "approval_policy" && value != "on-request" && value != "untrusted" {
 			return fmt.Errorf("codex structured mode rejects approval policy %q", value)
 		}
+		if !codexPresetSettingAllowed(key, value, preset) {
+			return fmt.Errorf("codex structured mode rejects %s=%q conflicting with %s permission preset", key, value, preset)
+		}
 		app.Args = append(app.Args, "-c", key+"="+strconv.Quote(value))
 	}
 	return nil
+}
+
+func codexPresetConfigAllowed(raw, preset string) bool {
+	key, value, ok := strings.Cut(raw, "=")
+	if !ok {
+		return true // The app-server validates malformed configuration.
+	}
+	value = strings.Trim(strings.TrimSpace(value), "\"'")
+	return codexPresetSettingAllowed(strings.TrimSpace(key), value, preset)
+}
+
+func codexPresetSettingAllowed(key, value, preset string) bool {
+	if preset == "" || preset == "inherit" || key != "sandbox_mode" && key != "approval_policy" {
+		return true
+	}
+	sandbox, approval := "workspace-write", "on-request"
+	if preset == "review" {
+		sandbox, approval = "read-only", "never"
+	} else if preset != "edit" && preset != "balanced" {
+		return false
+	}
+	if key == "sandbox_mode" {
+		return value == sandbox
+	}
+	return value == approval
 }
 
 func (p *CodexDirectProvider) session(id string) (*codexDirectSession, error) {
