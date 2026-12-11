@@ -19,6 +19,7 @@ func (c *ResponseClient) captureQuestionLocked(env envelope, p toolRequestUserIn
 	if c.state.pending == nil || len(p.Questions) != 1 || p.Questions[0].IsSecret || c.questionID == "" {
 		return
 	}
+	c.questionSupport = true
 	q := p.Questions[0]
 	detail := &bridge.AgentPendingRequest{ID: c.state.pending.ID, Revision: 1, Digest: requestDigest(env), Type: bridge.PendingRequestInput,
 		SessionID: c.sessionID, TaskID: c.activeTaskID, PromptID: c.activePromptID, TurnID: c.turnID,

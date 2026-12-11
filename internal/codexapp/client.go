@@ -53,6 +53,7 @@ type ResponseClient struct {
 	promptRequestID    string
 	interruptRequestID string
 	instructionResults map[string]rpcResult
+	questionSupport    bool
 	mu                 sync.Mutex
 	conn               *websocket.Conn
 	state              observerState
@@ -105,7 +106,7 @@ func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilit
 		ControlLevel:                   "partial",
 		StructuredPromptSupported:      true,
 		PromptAcknowledgementSupported: true,
-		StructuredQuestionsSupported:   true,
+		StructuredQuestionsSupported:   c.questionSupport,
 		StructuredApprovalSupported:    true,
 		PendingSummarySupported:        true,
 		RemoteResponseSupported:        true,
@@ -113,6 +114,14 @@ func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilit
 		StructuredResultsSupported:     true,
 		EventReplaySupported:           c.eventSink != nil && !c.journalFailed,
 	}
+}
+
+// SetQuestionSupport records an explicitly enabled app-server feature. A
+// question observed from the provider also enables this session capability.
+func (c *ResponseClient) SetQuestionSupport(enabled bool) {
+	c.mu.Lock()
+	c.questionSupport = c.questionSupport || enabled
+	c.mu.Unlock()
 }
 
 func (c *ResponseClient) ControlUnavailable() bool {

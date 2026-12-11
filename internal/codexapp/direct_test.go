@@ -80,6 +80,13 @@ func TestDirectStructuredTurnAndEventCorrelation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if client.AgentControlCapabilities().StructuredQuestionsSupported {
+		t.Fatal("default Codex mode advertised an unavailable question tool")
+	}
+	client.SetQuestionSupport(true)
+	if !client.AgentControlCapabilities().StructuredQuestionsSupported {
+		t.Fatal("explicit question feature was not advertised")
+	}
 	events := make(chan bridge.AgentEvent, 16)
 	client.SetEventSink(func(event bridge.AgentEvent) error { events <- event; return nil })
 	turnID, err := client.StartCorrelatedTurn(ctx, bridge.AgentPrompt{SessionID: "session-1", TaskID: "task-1", PromptID: "prompt-1", Content: "Review this code"})

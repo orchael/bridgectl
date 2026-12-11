@@ -28,3 +28,19 @@ func TestStructuredCodexOptionsRejectUnsupportedOrUnsafe(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexQuestionCapabilityRequiresExplicitDefaultModeFeature(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"codex", "app-server"}, false},
+		{[]string{"codex", "app-server", "--enable", "default_mode_request_user_input"}, true},
+		{[]string{"codex", "app-server", "--enable=default_mode_request_user_input", "--disable=default_mode_request_user_input"}, false},
+		{[]string{"codex", "app-server", "--disable", "default_mode_request_user_input", "--enable", "default_mode_request_user_input"}, true},
+	} {
+		if got := codexQuestionFeatureEnabled(tc.args); got != tc.want {
+			t.Fatalf("args=%v: question capability=%t, want %t", tc.args, got, tc.want)
+		}
+	}
+}

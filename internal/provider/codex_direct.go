@@ -22,9 +22,10 @@ type CodexDirectProvider struct {
 }
 
 type codexDirectSession struct {
-	endpoint string
-	observer *codexapp.ResponseClient
-	sink     func(bridge.AgentEvent) error
+	endpoint         string
+	observer         *codexapp.ResponseClient
+	sink             func(bridge.AgentEvent) error
+	questionsEnabled bool
 }
 
 func NewCodexDirectProvider(cfg StdioConfig) *CodexDirectProvider {
@@ -48,10 +49,32 @@ func (p *CodexDirectProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 	// process-group flags conflict with pty.StartWithSize's controlling TTY.
 	app.SysProcAttr = nil
 	p.mu.Lock()
-	p.sessions[cfg.SessionID] = &codexDirectSession{endpoint: endpoint}
+	p.sessions[cfg.SessionID] = &codexDirectSession{endpoint: endpoint, questionsEnabled: codexQuestionFeatureEnabled(app.Args)}
 	p.mu.Unlock()
 	go func() { <-ctx.Done(); p.mu.Lock(); delete(p.sessions, cfg.SessionID); p.mu.Unlock() }()
 	return app, nil
+}
+
+func codexQuestionFeatureEnabled(args []string) bool {
+	enabled := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--enable" && i+1 < len(args) {
+			i++
+			if args[i] == "default_mode_request_user_input" {
+				enabled = true
+			}
+		} else if args[i] == "--disable" && i+1 < len(args) {
+			i++
+			if args[i] == "default_mode_request_user_input" {
+				enabled = false
+			}
+		} else if strings.HasPrefix(args[i], "--enable=") && strings.TrimPrefix(args[i], "--enable=") == "default_mode_request_user_input" {
+			enabled = true
+		} else if strings.HasPrefix(args[i], "--disable=") && strings.TrimPrefix(args[i], "--disable=") == "default_mode_request_user_input" {
+			enabled = false
+		}
+	}
+	return enabled
 }
 
 // The direct app-server has no TUI to receive launch flags. Translate only
@@ -122,6 +145,7 @@ func (p *CodexDirectProvider) WatchInteraction(ctx context.Context, id string, c
 	if err != nil {
 		return nil, err
 	}
+	client.SetQuestionSupport(s.questionsEnabled)
 	p.mu.Lock()
 	s.observer = client
 	sink := s.sink

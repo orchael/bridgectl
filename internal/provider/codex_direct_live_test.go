@@ -127,3 +127,101 @@ ready:
 		}
 	}
 }
+
+func TestIssue361RealCodexDirectQuestion(t *testing.T) {
+	if os.Getenv("AGENT361_DIRECT_QUESTION_LIVE") != "1" {
+		t.Skip("set AGENT361_DIRECT_QUESTION_LIVE=1 for authenticated Codex question smoke")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	auth, err := resolveCodexAuth(os.Environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	seed := auth.seed
+	if len(seed) == 0 {
+		seed, err = os.ReadFile(filepath.Join(auth.home, "auth.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), seed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", home)
+	p := NewCodexDirectProvider(StdioConfig{ProviderID: "codex", Binary: "codex", StartupProbe: "none", DefaultArgs: []string{"--sandbox", "read-only", "--ask-for-approval", "on-request", "--enable", "default_mode_request_user_input", "-c", "check_for_update_on_startup=false"}})
+	cfg := bridge.SessionConfig{SessionID: "issue361-question-live", RepoPath: t.TempDir(), Options: map[string]string{"provider": "codex", "execution_mode": "structured"}}
+	cmd, err := p.BuildCommand(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = terminal.Close(); cancel(); _ = cmd.Wait() }()
+	go func() { _, _ = io.Copy(io.Discard, terminal) }()
+	updates, err := p.WatchInteraction(ctx, cfg.SessionID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case state := <-updates:
+			if state.State == bridge.InteractionIdle {
+				goto ready
+			}
+		case <-ctx.Done():
+			t.Fatal("Codex direct question thread did not become ready")
+		}
+	}
+ready:
+	if caps := p.AgentControlCapabilities(cfg.SessionID); !caps.StructuredQuestionsSupported {
+		t.Fatalf("explicit question feature not advertised: %+v", caps)
+	}
+	events := make(chan bridge.AgentEvent, 256)
+	p.SetAgentEventSink(cfg.SessionID, func(event bridge.AgentEvent) error { events <- event; return nil })
+	started, err := p.StartAgentTurn(ctx, bridge.AgentPrompt{SessionID: cfg.SessionID, PromptID: "question", TaskID: "task", Content: "Use request_user_input to ask exactly one non-secret single-choice question: Which color should I report, BLUE or GREEN? Wait for my answer, then state the chosen color. Do not run commands or inspect files."})
+	if err != nil || !started.ProviderAcknowledged {
+		t.Fatalf("question turn start = %+v, %v", started, err)
+	}
+	var pending *bridge.AgentPendingRequest
+	for pending == nil {
+		pending, err = p.GetAgentPendingRequest(cfg.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case event := <-events:
+			if event.Type == "turn.completed" || event.Type == "turn.failed" {
+				t.Fatalf("turn ended without question: %+v", event)
+			}
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			t.Fatal("no typed question within deadline")
+		}
+	}
+	if pending.Type != bridge.PendingRequestInput || pending.Digest == "" || len(pending.Choices) == 0 {
+		t.Fatalf("pending question = %+v", pending)
+	}
+	answer := pending.Choices[0]
+	if err := p.AnswerExactQuestion(ctx, cfg.SessionID, pending.ID, pending.Revision, pending.Digest, []string{answer}); err != nil {
+		t.Fatal(err)
+	}
+	acknowledged, completed := false, false
+	for !acknowledged || !completed {
+		select {
+		case event := <-events:
+			if event.Type == "response.acknowledged" && event.RequestID == pending.ID {
+				acknowledged = true
+			}
+			if event.Type == "turn.completed" && event.TurnID == started.TurnID {
+				completed = true
+			}
+		case <-ctx.Done():
+			t.Fatalf("question result missing: acknowledged=%t completed=%t", acknowledged, completed)
+		}
+	}
+	t.Logf("real Codex question answered and acknowledged: choice=%q turn=%s", answer, started.TurnID)
+}

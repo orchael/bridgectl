@@ -24,6 +24,10 @@ A client calls `GetAgentCapabilities` on each session, checks
 informational (`observation_only`, `partial`, `full`); a false flag or a missing
 pending decision always wins. The current structured providers are partial.
 Do not infer structured control from an interactive terminal's waiting state.
+Codex default mode advertises structured questions only when the execution
+host explicitly enabled `default_mode_request_user_input` or the provider has
+raised a supported typed question in that session. Bridge should refresh
+capabilities after an interaction change.
 
 ## Operations
 

@@ -10,7 +10,7 @@ request's `available_decisions` before presenting an operation.
 | Claude Code interactive PTY | Terminal only | No | No v1 exact approval; optional legacy Bash hook | No | No | No |
 | Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | `Bash` callback only, exact input digest, allow once or deny | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
 | Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question | Supported command approvals only | Exact active turn | Conditional 1024-event journal when durable storage and event sink are active; relay process owns live responses | No |
-| Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |
+| Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question when `default_mode_request_user_input` is explicitly enabled or a question has been observed | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |
 | OpenCode | Existing observation | No adapter | No adapter | No remote control adapter | No | No |
 
 Both structured adapters support a first-class prompt ledger, typed pending
@@ -26,7 +26,7 @@ preset cannot be weakened by a conflicting mode flag. Provider health checks
 evaluate the selected execution mode; credentials are checked for a configured
 API-billed mechanism, while actual account/model access is established by a
 live provider call.
-the Claude SDK adapter only acknowledges a prompt after model output or a tool
+The Claude SDK adapter only acknowledges a prompt after model output or a tool
 callback proves the SDK consumed it. An HTTP response from its local adapter
 only means delivered. Claude's callback resolution does not prove that a tool
 was executed, so no provider acknowledgement is reported for that response.
@@ -46,6 +46,15 @@ unless configured otherwise:
 bridgectl session start --provider codex --mode structured /path/to/repo
 bridgectl session start --provider claude --mode structured /path/to/repo
 ```
+
+Codex 0.175.0 exposes `request_user_input` in default mode only when the
+under-development feature is explicitly enabled. Add
+`"--enable", "default_mode_request_user_input"` to the Codex provider's
+`args` in the execution host's server configuration (after any Node launcher
+script), then use the same structured CLI command above. Without that flag,
+structured question capability is false until the provider actually raises
+a supported question. This opt-in does not change the sandbox or approval
+preset.
 
 `agent.mode: structured` in user or repository `.bridgectl.yaml` selects the
 same mode. The interactive commands retain their existing behavior. Claude
@@ -68,10 +77,13 @@ be unavailable to the account. The session's `model` option overrides it.
   its exact command/cwd, and separately verified approve-once and rejection.
   The provider acknowledged both decisions; the approved command and turn
   completed. This reproduces the approval class in #361; the issue body did
-  not include the exact original command. A separate real direct-session
-  question probe received provider prompt acknowledgement but no typed
-  question within 150 seconds, so live question handling remains unverified.
-  Real direct-session disconnect and restart remain unverified.
+  not include the exact original command. The initial real direct-session
+  question probe used Codex's default mode, where this installation did not
+  expose `request_user_input`. A second real Codex CLI 0.175.0 test launched
+  with `--enable default_mode_request_user_input`; it received a typed
+  single-choice question, delivered the chosen answer, received provider
+  acknowledgement, and completed the turn. Real direct-session disconnect
+  and restart remain unverified.
 - The Claude SDK adapter has deterministic mocked streaming tests. A real
   Bedrock session completed two prompts with structured output and results.
   A separate real run reached an `AskUserQuestion` callback, delivered a
