@@ -476,8 +476,11 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			mu.Lock()
 			delete(s.confirms, confirmToken)
 			if delivered && result.Decision == "cancel" {
-				s.resolveRejected(id)
-				publish(s.current())
+				if s.resolveRejected(id) {
+					next := s.current()
+					next.Evidence.Signal = "RemoteRejected"
+					publish(next)
+				}
 			}
 			mu.Unlock()
 			wt.ack <- delivered
@@ -674,7 +677,9 @@ func waitForRemoteDecision(ctx context.Context, cfg clientConfig, req permission
 		Answers  []string `json:"answers"`
 		Confirm  string   `json:"confirm"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&reply); err != nil {
+	// A free-text answer may be 16 KiB, and JSON escaping can expand it.
+	// The hook supports at most eight answers; retain a bounded allowance.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&reply); err != nil {
 		return errors.New("invalid observer reply")
 	}
 	var decision map[string]any

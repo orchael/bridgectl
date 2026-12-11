@@ -208,6 +208,36 @@ func TestInterruptCommandIsIdempotentAndRejectsPayload(t *testing.T) {
 	}
 }
 
+func TestInterruptReceiptDistinguishesTerminalDeliveryFromProviderAck(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		receipt bridge.InterruptReceipt
+	}{
+		{"terminal", bridge.InterruptReceipt{TerminalInputDelivered: true, Verification: "terminal_write"}},
+		{"native", bridge.InterruptReceipt{ProviderAccepted: true, Verification: "native_provider"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			cfg := Config{Credential: "key", CommandPath: t.TempDir(), InterruptWithReceiptFunc: func(context.Context, string, string, string) (bridge.InterruptReceipt, error) {
+				calls++
+				return tc.receipt, nil
+			}}
+			c := New(cfg)
+			c.organizationID, c.installationID = "o", "i"
+			cmd := Command{ID: uuid.NewString(), OrganizationID: "o", InstallationID: "i", SessionID: "s", UserID: "u", Action: "interrupt", TurnID: "turn-1", ExpiresAt: time.Now().Add(20 * time.Second)}
+			for range 2 {
+				got := c.executeCommand(context.Background(), cmd)
+				if got.Status != "accepted" || got.ProviderAcknowledged != tc.receipt.ProviderAccepted || got.TerminalInputDelivered != tc.receipt.TerminalInputDelivered || got.Verification != tc.receipt.Verification {
+					t.Fatalf("receipt was misreported: %+v", got)
+				}
+			}
+			if calls != 1 {
+				t.Fatalf("interrupt dispatched %d times", calls)
+			}
+		})
+	}
+}
+
 // TestSetStatusDoesNotBlockOnInFlightCommand reproduces a Copilot review
 // finding on PR #268: setStatus previously shared executeCommand's
 // commandMu, which executeCommand holds for the full dispatch deadline (up

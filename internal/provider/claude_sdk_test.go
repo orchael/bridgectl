@@ -105,6 +105,18 @@ func TestClaudeSDKBedrockCredentialsDoNotMixChildAndHostIdentities(t *testing.T)
 	}
 }
 
+func TestClaudeSDKRestoresFilteredInheritedBedrockKey(t *testing.T) {
+	host := []string{"CLAUDE_CODE_USE_BEDROCK=1", "AWS_ACCESS_KEY_ID=host-key", "AWS_SECRET_ACCESS_KEY=host-secret", "AWS_SESSION_TOKEN=host-token", "AWS_REGION=us-east-1"}
+	child := FilterEnv(host)
+	if envValue(child, "AWS_ACCESS_KEY_ID") == "" || envValue(child, "AWS_SECRET_ACCESS_KEY") != "" {
+		t.Fatal("fixture does not reproduce the filtered inherited key")
+	}
+	got := claudeBedrockCredentials(child, host)
+	if envValue(got, "AWS_ACCESS_KEY_ID") != "host-key" || envValue(got, "AWS_SECRET_ACCESS_KEY") != "host-secret" || envValue(got, "AWS_SESSION_TOKEN") != "host-token" {
+		t.Fatal("matching inherited Bedrock identity was not restored atomically")
+	}
+}
+
 func TestClaudeSDKControlTransport(t *testing.T) {
 	var mu sync.Mutex
 	status := 200

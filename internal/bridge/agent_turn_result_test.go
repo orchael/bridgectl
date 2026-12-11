@@ -114,3 +114,25 @@ func TestTurnResultReportsUpstreamGap(t *testing.T) {
 		t.Fatalf("upstream gap result = %+v, %v", got, err)
 	}
 }
+
+func TestTurnResultLocalTakeoverIsUnknown(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	s := &Supervisor{store: store, sessions: map[string]*managedSession{"s": {info: SessionInfo{SessionID: "s", State: SessionStateRunning}}}}
+	for _, event := range []AgentEvent{
+		{SessionID: "s", Provider: "claude", Source: "observation", Type: "turn.started", TurnID: "remote"},
+		{SessionID: "s", Provider: "claude", Source: "bridgectl", Type: "agent.error", TurnID: "remote", Payload: map[string]string{"code": "local_takeover"}},
+		{SessionID: "s", Provider: "claude", Source: "provider", Type: "turn.completed", TurnID: "local"},
+	} {
+		if _, err := store.AppendAgentEvent(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.GetAgentTurnResult("s", "remote")
+	if err != nil || got.Status != "unknown" {
+		t.Fatalf("taken-over turn = %+v, %v", got, err)
+	}
+}

@@ -60,6 +60,9 @@ type Config struct {
 	InstructionAcknowledgesProvider bool
 	InterruptFunc                   func(context.Context, string, string, string) error
 	InterruptAcknowledgesProvider   bool
+	// Prefer this for adapters that can distinguish a provider RPC result
+	// from delivery of an interactive terminal stop key.
+	InterruptWithReceiptFunc func(context.Context, string, string, string) (bridge.InterruptReceipt, error)
 	// ScopedInstructionFunc must hold independently verified current lease and
 	// rollback-resistant authority across input. No production implementation
 	// is registered; a reservation or status check is insufficient.
@@ -793,7 +796,7 @@ func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
 	if len(version) > maxBridgectlVersion {
 		version = version[:maxBridgectlVersion]
 	}
-	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "interrupt_turn": c.cfg.InterruptFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.canStop(), "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
+	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "interrupt_turn": c.cfg.InterruptFunc != nil || c.cfg.InterruptWithReceiptFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.canStop(), "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
 	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{BridgectlVersion: version, Capabilities: caps})
 }
 

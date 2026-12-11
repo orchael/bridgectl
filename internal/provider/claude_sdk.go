@@ -208,8 +208,13 @@ func claudeBedrockCredentials(child, host []string) []string {
 		"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": true,
 	}
 	childIdentity := false
+	// FilterEnv intentionally removes the secret and token before setup, but
+	// leaves an inherited access-key ID. Matching the host ID by itself is
+	// evidence of that filtered identity, not an explicit child override.
+	filteredInheritedKey := envValue(child, "AWS_ACCESS_KEY_ID") != "" &&
+		envValue(child, "AWS_ACCESS_KEY_ID") == envValue(host, "AWS_ACCESS_KEY_ID")
 	for key := range identity {
-		if envValue(child, key) != "" {
+		if envValue(child, key) != "" && (key != "AWS_ACCESS_KEY_ID" || !filteredInheritedKey) {
 			childIdentity = true
 			break
 		}

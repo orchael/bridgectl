@@ -1,9 +1,36 @@
 package bridge
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
+
+type terminalCapabilityProbe struct{ testProvider }
+
+func (*terminalCapabilityProbe) AgentControlCapabilities(string) AgentControlCapabilities {
+	return AgentControlCapabilities{ControlLevel: "partial", StructuredPromptSupported: true, TurnInterruptionSupported: true}
+}
+func (*terminalCapabilityProbe) TerminalControlEnabled(string) bool { return true }
+func (*terminalCapabilityProbe) ObserveTerminal(TerminalSnapshot) TerminalObservation {
+	return TerminalObservation{}
+}
+func (*terminalCapabilityProbe) TerminalInterruptSequence(string) []byte { return []byte{0x1b} }
+
+func TestTerminalCapabilitiesNeedDurablePromptLedger(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	s := &Supervisor{sessions: map[string]*managedSession{"s": {provider: &terminalCapabilityProbe{}, ptmx: write,
+		info: SessionInfo{State: SessionStateRunning}}}}
+	got, err := s.GetAgentControlCapabilities("s")
+	if err != nil || got.StructuredPromptSupported || got.TurnInterruptionSupported || got.ControlLevel != "observation_only" {
+		t.Fatalf("unsupported control was advertised: %+v, %v", got, err)
+	}
+}
 
 type capabilityTestProvider struct {
 	testProvider

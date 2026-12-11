@@ -44,10 +44,12 @@ type Command struct {
 	Execution        *ExecutionInput `json:"execution,omitempty"`
 }
 type CommandResult struct {
-	ID                   string `json:"command_id"`
-	Status               string `json:"status"`
-	Code                 string `json:"code,omitempty"`
-	ProviderAcknowledged bool   `json:"provider_acknowledged"`
+	ID                     string `json:"command_id"`
+	Status                 string `json:"status"`
+	Code                   string `json:"code,omitempty"`
+	ProviderAcknowledged   bool   `json:"provider_acknowledged"`
+	TerminalInputDelivered bool   `json:"terminal_input_delivered,omitempty"`
+	Verification           string `json:"verification,omitempty"`
 }
 type commandRecord struct {
 	Fingerprint string        `json:"fingerprint"`
@@ -141,7 +143,7 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		dispatch = c.cfg.InterruptFunc
 		value = cmd.TurnID
 	}
-	if dispatch == nil && cmd.Execution == nil {
+	if dispatch == nil && cmd.Execution == nil && (cmd.Action != "interrupt" || c.cfg.InterruptWithReceiptFunc == nil) {
 		result.Code = "unsupported"
 		return result
 	}
@@ -184,10 +186,13 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		}
 	}
 	deadline, cancel := context.WithDeadline(ctx, cmd.ExpiresAt)
+	var interruptReceipt bridge.InterruptReceipt
 	if deadline.Err() != nil {
 		err = deadline.Err()
 	} else if cmd.Execution != nil {
 		err = c.cfg.ScopedInstructionFunc(deadline, cmd)
+	} else if cmd.Action == "interrupt" && c.cfg.InterruptWithReceiptFunc != nil {
+		interruptReceipt, err = c.cfg.InterruptWithReceiptFunc(deadline, cmd.SessionID, cmd.PendingRequestID, value)
 	} else {
 		err = dispatch(deadline, cmd.SessionID, cmd.PendingRequestID, value)
 	}
@@ -203,7 +208,11 @@ func (c *Client) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		// to return an actual turn ID. Interrupt waits for its exact-turn RPC
 		// result. Pending answers/approvals only establish delivery; their
 		// subsequent provider resolution remains separately observable.
-		result.ProviderAcknowledged = cmd.Execution == nil && (cmd.Action == "instruct" && c.cfg.InstructionAcknowledgesProvider || cmd.Action == "interrupt" && c.cfg.InterruptAcknowledgesProvider)
+		result.ProviderAcknowledged = cmd.Execution == nil && (cmd.Action == "instruct" && c.cfg.InstructionAcknowledgesProvider || cmd.Action == "interrupt" && (c.cfg.InterruptWithReceiptFunc != nil && interruptReceipt.ProviderAccepted || c.cfg.InterruptWithReceiptFunc == nil && c.cfg.InterruptAcknowledgesProvider))
+		if cmd.Action == "interrupt" && c.cfg.InterruptWithReceiptFunc != nil {
+			result.TerminalInputDelivered = interruptReceipt.TerminalInputDelivered
+			result.Verification = interruptReceipt.Verification
+		}
 	case cmd.Execution != nil:
 		// An error or loss of authority can occur after delivery; do not infer rejection.
 		result = record.Result

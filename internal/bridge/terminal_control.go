@@ -125,7 +125,11 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 				view = observer.ObserveTerminal(snapshot)
 			}
 			ready := err == nil && ok && snapshot.Sequence > turn.interruptSequence && terminalPromptReadyLocked(ms, observer) && !view.WorkingIndicator
-			hookIdle := ms.info.Interaction.EffectiveState() == InteractionIdle && ms.info.Interaction.Evidence.Source == "claude-hooks"
+			// RemoteRejected is a local hook reconciliation signal, not a
+			// provider-confirmed idle turn. It must take the stable-screen path.
+			hookIdle := ms.info.Interaction.EffectiveState() == InteractionIdle &&
+				ms.info.Interaction.Evidence.Source == "claude-hooks" &&
+				(ms.info.Interaction.Evidence.Signal == "Stop" || ms.info.Interaction.Evidence.Signal == "Notification")
 			if ready && !hookIdle {
 				if quietSequence != snapshot.Sequence {
 					quietSequence, quietSince = snapshot.Sequence, time.Now()

@@ -47,7 +47,7 @@ session-local hook, with no persistent permission grant. The local Claude
 dialog remains available and can win the race. Unsupported menus, multiple
 simultaneous questions, ambiguous terminal states, and missing hook signals
 fail closed. A local writer owns the PTY and blocks new remote prompts;
-subsequent local input invalidates remote turn correlation. Terminal Ctrl+C
+subsequent local input invalidates remote turn correlation. Terminal Esc
 delivery is not reported as provider acceptance.
 
 ## Launch

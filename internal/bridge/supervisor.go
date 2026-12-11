@@ -1677,6 +1677,7 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 		}
 	}
 	ms.info.Interaction = next
+	observeRejectedTurn := ""
 	if next.Evidence.Source == "claude-hooks" && next.Evidence.Signal == "SessionStart" {
 		ms.terminalInputDirty = false
 	}
@@ -1684,6 +1685,15 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 		event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
 			PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition"}
 		switch next.Evidence.Signal {
+		case "RemoteRejected":
+			// Claude's hook returned deny with interrupt=true, but that only
+			// proves delivery to its hook helper. Reconcile a fresh idle UI
+			// before settling the correlated turn.
+			if snapshot, err := terminalSnapshotLocked(ms); err == nil {
+				turn.interruptRequested = true
+				turn.interruptSequence = snapshot.Sequence
+				observeRejectedTurn = turn.turnID
+			}
 		case "UserPromptSubmit":
 			if !turn.acked {
 				// UserPromptSubmit runs before prompt policy checks finish;
@@ -1732,6 +1742,9 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 	ms.refreshActiveTurnLocked()
 	info := ms.info
 	ms.mu.Unlock()
+	if observeRejectedTurn != "" {
+		go s.awaitTerminalInterrupt(sessionID, observeRejectedTurn)
+	}
 	s.notifyControl(info)
 	return nil
 }

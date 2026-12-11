@@ -91,6 +91,31 @@ func TestTerminalPromptDeliveryAndHookLifecycle(t *testing.T) {
 	if err != nil || got.Status != "completed" {
 		t.Fatalf("complete = %+v, %v", got, err)
 	}
+	ms.mu.Lock()
+	ms.terminalInputDirty = true // a local writer has typed a draft
+	ms.screen = newLiveScreen()
+	ms.screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯ human draft"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	second := AgentPrompt{SessionID: "s", PromptID: "p2", TaskID: "task", IdempotencyKey: "key2", Content: "Continue"}
+	if _, err := sup.SendAgentPrompt(context.Background(), second); err != ErrTerminalStateUnknown {
+		t.Fatalf("local draft was overwritten: %v", err)
+	}
+	ms.mu.Lock()
+	ms.screen = newLiveScreen()
+	ms.screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	go func() {
+		buf := make([]byte, 100)
+		_, _ = read.Read(buf)
+		ms.mu.Lock()
+		ms.screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯ Continue"), Cols: 80, Rows: 24})
+		ms.mu.Unlock()
+		_, _ = read.Read(buf[:1])
+	}()
+	got, err = sup.SendAgentPrompt(context.Background(), second)
+	if err != nil || got.Status != "delivered" {
+		t.Fatalf("remote prompt after cleared local draft = %+v, %v", got, err)
+	}
 }
 
 func TestTerminalSnapshotRejectsIncompleteEscape(t *testing.T) {
@@ -161,5 +186,75 @@ func TestTerminalInterruptReportsDeliveryThenObservedOutcome(t *testing.T) {
 	}
 	if _, err := sup.InterruptTurnWithReceipt(context.Background(), "s", "p"); err != ErrPendingRequestMismatch {
 		t.Fatalf("duplicate interrupt = %v", err)
+	}
+}
+
+func TestTerminalRejectionReconcilesBeforeNextPrompt(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	first := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "work"}
+	claimed, _, err := store.ClaimAgentPrompt(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed.Status, claimed.TurnID = "delivered", "p"
+	if err := store.UpdateAgentPrompt(claimed); err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Working\r\n❯"), Cols: 80, Rows: 24})
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning,
+		Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionWaitingForApproval, Evidence: InteractionEvidence{Source: "claude-hooks"}}},
+		provider: &terminalControlProbe{testProvider{id: "claude"}}, ptmx: write, screen: screen,
+		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p"}}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "RemoteRejected"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sup.SendAgentPrompt(context.Background(), AgentPrompt{SessionID: "s", PromptID: "too-early", TaskID: "task", IdempotencyKey: "early", Content: "next"}); err != ErrPendingRequestMismatch {
+		t.Fatalf("next prompt entered before rejection settled: %v", err)
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	deadline := time.After(4 * time.Second)
+	for {
+		state, err := sup.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.Status == "cancelled" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("rejected turn never settled: %+v", state)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	ms.mu.Lock()
+	ms.screen = newLiveScreen()
+	ms.screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	go func() {
+		buf := make([]byte, 100)
+		_, _ = read.Read(buf)
+		ms.mu.Lock()
+		ms.screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯ next"), Cols: 80, Rows: 24})
+		ms.mu.Unlock()
+		_, _ = read.Read(buf[:1])
+	}()
+	next, err := sup.SendAgentPrompt(context.Background(), AgentPrompt{SessionID: "s", PromptID: "p2", TaskID: "task", IdempotencyKey: "next", Content: "next"})
+	if err != nil || next.Status != "delivered" {
+		t.Fatalf("prompt after settled rejection = %+v, %v", next, err)
 	}
 }

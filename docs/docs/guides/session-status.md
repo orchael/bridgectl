@@ -106,8 +106,9 @@ tools, and anything longer, stay terminal-only.
    `pending_request_mismatch`.
 5. Bridge **Approve once** returns `allow` with no `updatedPermissions`.
    **Reject and stop turn** returns `deny` with `interrupt: true`. Claude fires
-   no hook for an interrupted turn, so the observer clears the request and marks
-   the session idle itself.
+   no hook for an interrupted turn, so the hook observer clears the request.
+   Agent control accepts a new prompt only after a fresh idle terminal state
+   confirms that the rejected turn has ended.
 6. After about 285 s without a decision, the hook returns nothing and the local
    dialog stays in charge.
 

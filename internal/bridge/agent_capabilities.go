@@ -58,6 +58,12 @@ func (s *Supervisor) GetAgentControlCapabilities(sessionID string) (AgentControl
 	}
 	if _, ok := s.store.(AgentPromptStore); !ok {
 		caps.StructuredPromptSupported = false
+		// A translated PTY turn exists only after its prompt has been
+		// durably claimed. Without that ledger there is no exact remote
+		// turn ID to interrupt.
+		if terminal, ok := ms.provider.(TerminalInteractionProvider); ok && terminal.TerminalControlEnabled(sessionID) && ms.ptmx != nil {
+			caps.TurnInterruptionSupported = false
+		}
 	}
 	if terminal, ok := ms.provider.(TerminalInteractionProvider); ok && terminal.TerminalControlEnabled(sessionID) && ms.ptmx != nil {
 		interrupter, supported := ms.provider.(TerminalTurnInterrupter)

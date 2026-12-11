@@ -244,6 +244,16 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 		if ms.info.Interaction.EffectiveState() != InteractionIdle || ms.info.Interaction.Evidence.Source == "" {
 			return AgentPrompt{}, ErrTerminalStateUnknown
 		}
+		// Local input can leave a draft in Claude's composer. Only the
+		// provider-owned empty composer can prove that a later remote paste
+		// will not overwrite or append to that draft.
+		if ms.terminalInputDirty {
+			snapshot, snapshotErr := terminalSnapshotLocked(ms)
+			if snapshotErr != nil || !terminal.ObserveTerminal(snapshot).ReadyForPrompt {
+				return AgentPrompt{}, ErrTerminalStateUnknown
+			}
+			ms.terminalInputDirty = false
+		}
 		if !terminalPromptReadyLocked(ms, terminal) {
 			return AgentPrompt{}, ErrTerminalStateUnknown
 		}

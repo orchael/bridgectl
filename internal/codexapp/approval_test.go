@@ -46,6 +46,10 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			events := make(chan bridge.AgentEvent, 16)
+			if kind == "accept" {
+				client.SetEventSink(func(event bridge.AgentEvent) error { events <- event; return nil })
+			}
 			tui, _, err := websocket.Dial(ctx, endpoint, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -62,6 +66,8 @@ func TestProxyStructuredApproval(t *testing.T) {
 			<-client.Updates
 			p := map[string]any{"threadId": "owner", "turnId": "turn", "itemId": "item", "command": "printf BLUE", "cwd": "/tmp"}
 			switch kind {
+			case "accept":
+				p["command"] = "curl -u alice:password https://example.invalid"
 			case "foreign":
 				p["threadId"] = "other"
 			case "network":
@@ -91,6 +97,21 @@ func TestProxyStructuredApproval(t *testing.T) {
 			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network"
 			if update.Pending == nil || update.Evidence.Capability.StructuredApprovalSupported != capable {
 				t.Fatalf("bad capability: %+v", update)
+			}
+			if kind == "accept" {
+				found := false
+				for len(events) > 0 {
+					event := <-events
+					if event.Type == "approval.requested" {
+						found = true
+						if len(event.Payload) != 0 {
+							t.Fatalf("pending command persisted in event: %+v", event)
+						}
+					}
+				}
+				if !found {
+					t.Fatal("missing approval event")
+				}
 			}
 			id := update.Pending.ID
 			if err := client.Decide(ctx, "stale", "accept"); err == nil {

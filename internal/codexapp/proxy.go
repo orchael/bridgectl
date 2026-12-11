@@ -384,11 +384,11 @@ func Proxy(ctx context.Context, upstream string, sessionIDs ...string) (string, 
 						client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.ready"})
 					case bridge.InteractionWaitingForInput:
 						if interaction.Pending != nil {
-							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.requested", TurnID: client.turnID, RequestID: interaction.Pending.ID, Payload: map[string]string{"summary": interaction.Pending.Summary}})
+							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.requested", TurnID: client.turnID, RequestID: interaction.Pending.ID})
 						}
 					case bridge.InteractionWaitingForApproval:
 						if interaction.Pending != nil {
-							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "approval.requested", TurnID: client.turnID, RequestID: interaction.Pending.ID, Payload: map[string]string{"summary": interaction.Pending.Summary}})
+							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "approval.requested", TurnID: client.turnID, RequestID: interaction.Pending.ID})
 						}
 					}
 					client.publishInteractionLocked(updates, interaction)

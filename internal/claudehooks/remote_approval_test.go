@@ -77,6 +77,42 @@ func TestRemoteQuestionUsesOriginalToolInput(t *testing.T) {
 	}
 }
 
+func TestRemoteQuestionDeliversLongEscapedAnswer(t *testing.T) {
+	o, cancel := remoteObserver(t)
+	defer cancel()
+	input := `{"session_id":"s","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_use_id":"tool-q","tool_input":{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":false}]}}`
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- ReportTo(context.Background(), o.ConfigPath, strings.NewReader(input), &out) }()
+	_ = nextUpdate(t, o)
+	request := o.PendingQuestion("session")
+	if request == nil {
+		t.Fatal("question missing")
+	}
+	answer := strings.Repeat("<blue&>", 1000) // JSON escaping exceeds the old 4 KiB decoder cap.
+	if err := o.AnswerQuestion(request.ID, []string{answer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), answer) {
+		// Encoding may escape HTML characters; compare the decoded answer.
+		var result struct {
+			Output struct {
+				Decision struct {
+					Input struct {
+						Answers map[string]string `json:"answers"`
+					} `json:"updatedInput"`
+				} `json:"decision"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Output.Decision.Input.Answers["Which color?"] != answer {
+			t.Fatalf("long answer was not delivered: %v", err)
+		}
+	}
+}
+
 func nextUpdate(t *testing.T, o *Observer) bridge.Interaction {
 	t.Helper()
 	select {

@@ -223,6 +223,17 @@ indicator for two seconds. Without those signals, the outcome remains unknown an
 remote prompt is refused. Native Codex and SDK responses continue to use
 `provider_accepted` where supported.
 
+The legacy Bridge control-command interrupt path also carries
+`terminal_input_delivered` and `verification` in its command result. Its
+`provider_acknowledged` flag follows the exact operation receipt; a terminal
+write leaves it false. A locally attached writer can take over a remote
+Claude turn. Bridgectl records `agent.error` with `code=local_takeover` and
+reports that turn's result as `unknown`. After a remote Bash rejection, the
+hook's deny response only establishes delivery. A new prompt is blocked until
+a fresh empty composer confirms the interrupted turn has settled. Pending
+Codex relay events retain request identity without command or question text;
+Bridge retrieves those details from the live pending-request operation.
+
 Bridge #93 should expose the same MCP tools for native and translated
 sessions, use `verification` and delivery state in its UI and supervisor,
 and never treat a terminal write as a provider acknowledgement. It should
