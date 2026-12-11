@@ -1,0 +1,193 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+)
+
+// TerminalSnapshot is a bounded view of the current emulated PTY screen. The
+// provider interpreter receives rendered cells, never raw ANSI bytes.
+type TerminalSnapshot struct {
+	Text      string
+	Sequence  uint64
+	Cols      uint32
+	Rows      uint32
+	CursorRow int
+	CursorCol int
+	AltScreen bool
+}
+
+// TerminalObservation contains only UI states the interpreter can identify
+// from provider-owned chrome. Unknown output must produce the zero value.
+type TerminalObservation struct {
+	ReadyForPrompt     bool
+	ComposerRecognized bool
+	WorkingIndicator   bool
+	Evidence           string
+}
+
+func terminalPromptReadyLocked(ms *managedSession, observer TerminalInteractionProvider) bool {
+	snapshot, err := terminalSnapshotLocked(ms)
+	if err != nil {
+		return false
+	}
+	view := observer.ObserveTerminal(snapshot)
+	return view.ReadyForPrompt || view.ComposerRecognized && snapshot.CursorCol == 2 && !ms.terminalInputDirty
+}
+
+// deliverTerminalPromptLocked keeps the input fence while allowing the PTY
+// reader to update the emulated screen between paste and Enter. It returns
+// with managedSession.mu held on every path. After any paste write error the
+// caller must retain delivery_unknown: the provider may have partial input.
+func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observer TerminalInteractionProvider, content string) error {
+	before, err := terminalSnapshotLocked(ms)
+	if err != nil || !terminalPromptReadyLocked(ms, observer) {
+		return ErrTerminalStateUnknown
+	}
+	paste := []byte("\x1b[200~" + content + "\x1b[201~")
+	n, err := ms.ptmx.Write(paste)
+	if err != nil || n != len(paste) {
+		return ErrTerminalStateUnknown
+	}
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for {
+		ms.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			ms.mu.Lock()
+			return ctx.Err()
+		case <-deadline.C:
+			ms.mu.Lock()
+			return ErrTerminalStateUnknown
+		case <-time.After(25 * time.Millisecond):
+		}
+		ms.mu.Lock()
+		if ms.info.ActiveWriterClientID != "" || ms.info.Interaction.EffectiveState() != InteractionIdle || ms.terminalInputDirty {
+			return ErrTerminalStateUnknown
+		}
+		snapshot, err := terminalSnapshotLocked(ms)
+		if err != nil || snapshot.Sequence <= before.Sequence {
+			continue
+		}
+		view := observer.ObserveTerminal(snapshot)
+		if !view.ComposerRecognized || snapshot.CursorCol <= 2 {
+			continue
+		}
+		n, err := ms.ptmx.Write([]byte{'\r'})
+		if err != nil || n != 1 {
+			return ErrTerminalStateUnknown
+		}
+		return nil
+	}
+}
+
+type terminalTurnCorrelation struct {
+	taskID             string
+	promptID           string
+	turnID             string
+	acked              bool
+	interruptRequested bool
+	interruptSequence  uint64
+}
+
+// awaitTerminalInterrupt only confirms an interrupt after fresh PTY output
+// redraws a recognized empty composer. If that never happens, the operation
+// remains delivery-only and Bridge must treat its outcome as unknown.
+func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(15 * time.Second)
+	defer timeout.Stop()
+	var quietSequence uint64
+	var quietSince time.Time
+	for {
+		select {
+		case <-ticker.C:
+			s.mu.RLock()
+			ms := s.sessions[sessionID]
+			s.mu.RUnlock()
+			if ms == nil {
+				return
+			}
+			ms.mu.Lock()
+			turn := ms.terminalTurn
+			if turn == nil || turn.turnID != turnID || !turn.interruptRequested {
+				ms.mu.Unlock()
+				return
+			}
+			snapshot, err := terminalSnapshotLocked(ms)
+			observer, ok := ms.provider.(TerminalInteractionProvider)
+			view := TerminalObservation{}
+			if err == nil && ok {
+				view = observer.ObserveTerminal(snapshot)
+			}
+			ready := err == nil && ok && snapshot.Sequence > turn.interruptSequence && terminalPromptReadyLocked(ms, observer) && !view.WorkingIndicator
+			hookIdle := ms.info.Interaction.EffectiveState() == InteractionIdle && ms.info.Interaction.Evidence.Source == "claude-hooks"
+			if ready && !hookIdle {
+				if quietSequence != snapshot.Sequence {
+					quietSequence, quietSince = snapshot.Sequence, time.Now()
+				}
+				ready = time.Since(quietSince) >= 2*time.Second && view.ReadyForPrompt
+			} else if !ready {
+				quietSequence, quietSince = 0, time.Time{}
+			}
+			ms.mu.Unlock()
+			if ready {
+				_ = s.UpdateInteraction(sessionID, Interaction{State: InteractionIdle,
+					Evidence: InteractionEvidence{Source: "claude-terminal", Signal: "InterruptObserved"}})
+				return
+			}
+		case <-timeout.C:
+			return
+		}
+	}
+}
+
+// TerminalInteractionProvider interprets an ordinary provider terminal. It
+// does not own the PTY and cannot bypass Supervisor's writer fence.
+type TerminalInteractionProvider interface {
+	TerminalControlEnabled(sessionID string) bool
+	ObserveTerminal(TerminalSnapshot) TerminalObservation
+}
+
+// TerminalTurnInterrupter supplies a documented, provider-specific stop key.
+// An observer without one cannot advertise PTY interruption.
+type TerminalTurnInterrupter interface {
+	TerminalInterruptSequence(sessionID string) []byte
+}
+
+var ErrTerminalStateUnknown = errors.New("terminal interaction state is unknown")
+
+// terminalSnapshotLocked refuses stale, incomplete, or unusable emulation.
+// managedSession.mu must be held by the caller.
+func terminalSnapshotLocked(ms *managedSession) (TerminalSnapshot, error) {
+	if ms.screen == nil || ms.screen.disabled || ms.screen.closed || ms.screen.emu == nil || ms.screen.seq == 0 ||
+		ms.screen.pending.state != pendGround || ms.screen.pending.overflow || ms.screen.pending.executed {
+		return TerminalSnapshot{}, ErrTerminalStateUnknown
+	}
+	text := ms.screen.emu.String()
+	if strings.TrimSpace(text) == "" {
+		return TerminalSnapshot{}, ErrTerminalStateUnknown
+	}
+	cursor := ms.screen.emu.CursorPosition()
+	return TerminalSnapshot{Text: text, Sequence: ms.screen.seq, Cols: ms.info.Cols, Rows: ms.info.Rows,
+		CursorRow: cursor.Y, CursorCol: cursor.X,
+		AltScreen: ms.screen.emu.IsAltScreen()}, nil
+}
+
+// GetTerminalSnapshot is an in-process read-only view used by interaction
+// adapters and diagnostics. Transport authorization remains with Attach.
+func (s *Supervisor) GetTerminalSnapshot(sessionID string) (TerminalSnapshot, error) {
+	s.mu.RLock()
+	ms := s.sessions[sessionID]
+	s.mu.RUnlock()
+	if ms == nil {
+		return TerminalSnapshot{}, ErrSessionNotFound
+	}
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	return terminalSnapshotLocked(ms)
+}

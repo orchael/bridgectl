@@ -26,6 +26,7 @@ func TestAgentControlV1ContractFixture(t *testing.T) {
 		target proto.Message
 	}{
 		{"prompt", &bridgev1.AgentPromptState{}},
+		{"terminalInterrupt", &bridgev1.InterruptTurnResponse{}},
 		{"turnResult", &bridgev1.AgentTurnResult{}},
 		{"pending", &bridgev1.GetAgentPendingRequestResponse{}},
 		{"events", &bridgev1.GetAgentEventsResponse{}},

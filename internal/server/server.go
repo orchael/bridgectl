@@ -374,10 +374,12 @@ func (s *BridgeServer) InterruptTurn(ctx context.Context, req *bridgev1.Interrup
 	if err := s.authorizeSession(claims, req.SessionId); err != nil {
 		return nil, err
 	}
-	if err := s.supervisor.InterruptTurn(ctx, req.SessionId, req.TurnId); err != nil {
+	receipt, err := s.supervisor.InterruptTurnWithReceipt(ctx, req.SessionId, req.TurnId)
+	if err != nil {
 		return nil, mapBridgeError(err, "interrupt turn")
 	}
-	return &bridgev1.InterruptTurnResponse{ProviderAccepted: true}, nil
+	return &bridgev1.InterruptTurnResponse{ProviderAccepted: receipt.ProviderAccepted,
+		TerminalInputDelivered: receipt.TerminalInputDelivered, Verification: receipt.Verification}, nil
 }
 
 func (s *BridgeServer) GetAgentEvents(ctx context.Context, req *bridgev1.GetAgentEventsRequest) (*bridgev1.GetAgentEventsResponse, error) {
@@ -405,7 +407,8 @@ func (s *BridgeServer) GetAgentEvents(ctx context.Context, req *bridgev1.GetAgen
 			SessionId: event.SessionID, Provider: event.Provider, TaskId: event.TaskID,
 			PromptId: event.PromptID, TurnId: event.TurnID, RequestId: event.RequestID,
 			Timestamp: timestamppb.New(event.Timestamp), Source: event.Source, Type: event.Type,
-			Payload: event.Payload,
+			Verification: event.Verification,
+			Payload:      event.Payload,
 		})
 	}
 	return response, nil

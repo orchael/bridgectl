@@ -2,7 +2,7 @@
 
 This document describes the implemented bridgectl gRPC contract in
 `proto/bridge/v1/bridge.proto`. Bridge has not yet implemented matching MCP
-tools. The provider-specific execution modes and their limits are in
+tools. The provider-specific communication mechanisms and their limits are in
 `agent-control-capabilities.md`.
 The protobuf JSON examples in `internal/server/testdata/agent-control-v1.json`
 are parsed by the contract test and can be consumed by Bridge tests.
@@ -18,12 +18,17 @@ lease per session/task before it forwards mutations and must audit each
 approval. Bridgectl serializes competing mutations under its session lock and
 atomic ledger claim. A local terminal writer blocks prompt and question
 submission. It never loses an existing local writer to a remote controller.
+Local input during a remotely submitted interactive turn invalidates remote
+turn correlation and emits `agent.error` with `code=local_takeover`; Bridge
+must treat the earlier turn's result as unknown until reconciled.
 
 A client calls `GetAgentCapabilities` on each session, checks
 `protocol_version == "1.0"`, and consults each boolean. `control_level` is
 informational (`observation_only`, `partial`, `full`); a false flag or a missing
-pending decision always wins. The current structured providers are partial.
-Do not infer structured control from an interactive terminal's waiting state.
+pending decision always wins. The current providers are partial. Ordinary
+Claude Code PTY sessions also advertise translated capabilities when their
+session-local hooks and bounded terminal emulator are active. A waiting
+indicator alone does not authorize a remote response.
 Codex default mode advertises structured questions only when the execution
 host explicitly enabled `default_mode_request_user_input` or the provider has
 raised a supported typed question in that session. Bridge should refresh
@@ -168,3 +173,60 @@ issuing another mutation. On `gap` or `delivery_unknown` it reconciles with
 snapshots or escalates. The existing Bridge `instruct` command must not be
 used as a substitute for `SendAgentPrompt`. Bridge may add a persistent
 supervisor separately; none runs inside bridgectl.
+
+## Interactive translation and evidence (2026-12-11 revision)
+
+Native structured execution is optional. The ordinary Claude Code session
+uses the existing PTY, bounded `x/vt` emulator, and session-local Claude
+hooks. The ordinary Codex TUI uses its existing app-server relay. Bridge
+calls the same gRPC operations for each session and uses capabilities and
+request details to decide which operations are available.
+
+For Claude PTY prompt delivery, bridgectl requires an unowned writer slot, an
+idle Claude hook report, a complete VT parser state, and a recognized empty
+composer at the cursor between Claude's separator rows. It durably claims
+the prompt before writing bracketed paste plus Enter. A successful write
+produces `prompt.delivered` with `source=bridgectl` and
+`verification=terminal_write`. The `UserPromptSubmit` hook fires before
+all prompt checks finish, so it produces an observational `turn.started`,
+never native prompt acknowledgement. The `Stop` hook supplies a bounded
+final assistant message and turn completion. The interactive turn ID equals
+the prompt ID as a local correlation key; it is not a provider ID. Unknown
+terminal state fails closed. A second prompt is refused while the correlated
+turn is active.
+
+`GetAgentPendingRequest` exposes one exact Claude Bash permission request or
+one `AskUserQuestion` request at a time. Bash requests include command,
+working directory, description, a one-command scope, revision, digest,
+creation and expiration, and only `approve_once` or `reject`. The hook
+decision never includes `updatedPermissions`. Question requests include
+the original question, options, multi-select flag and free-text support.
+The hook helper confirms that a response was written to its stdout; this is
+delivery, not proof that Claude consumed it. Claude's local dialog remains
+usable and may answer first. Multiple simultaneous questions and ambiguous
+requests fail closed. The ordinary Claude subscription login is sufficient;
+the Agent SDK and its API-billed credential are optional for structured mode.
+The session-local response hook is enabled by default and can be disabled with
+`BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` in the bridgectl server environment.
+
+`AgentEvent.verification` is `native_provider`, `terminal_write`,
+`observed_transition`, or `local`. Its meaning is independent of event type:
+terminal input delivery must never be promoted to native provider
+acknowledgement. `InterruptTurnResponse` adds `terminal_input_delivered` and
+`verification`. A translated Claude `Esc` (the documented interactive
+stop-turn key) returns
+`provider_accepted=false`, `terminal_input_delivered=true`, and
+`verification=terminal_write`. A later observational `turn.interrupted`
+requires fresh PTY output and a recognized empty composer. It is confirmed
+by an idle Claude hook state or a stable empty composer without a working
+indicator for two seconds. Without those signals, the outcome remains unknown and another
+remote prompt is refused. Native Codex and SDK responses continue to use
+`provider_accepted` where supported.
+
+Bridge #93 should expose the same MCP tools for native and translated
+sessions, use `verification` and delivery state in its UI and supervisor,
+and never treat a terminal write as a provider acknowledgement. It should
+check `GetAgentCapabilities` after reconnect, reconcile `delivery_unknown`
+and event gaps before any retry, and require a human when an interactive
+request or interrupt cannot be verified. The contract fixture includes a
+terminal interrupt response and a native provider event.

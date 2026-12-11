@@ -6,6 +6,11 @@
     "status": "provider_acknowledged",
     "turnId": "turn-3"
   },
+  "terminalInterrupt": {
+    "providerAccepted": false,
+    "terminalInputDelivered": true,
+    "verification": "terminal_write"
+  },
   "turnResult": {
     "sessionId": "a9c0b3e2-833f-4357-b514-7bf4fcdfda51",
     "turnId": "turn-3",
@@ -43,6 +48,7 @@
       "promptId": "c8d2f0e8-15b7-4b59-a0be-8be1f4014695",
       "turnId": "turn-3",
       "source": "provider",
+      "verification": "native_provider",
       "type": "turn.completed",
       "payload": {"status": "completed"}
     }],

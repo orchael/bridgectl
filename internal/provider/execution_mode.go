@@ -125,6 +125,26 @@ func (p *ExecutionModeProvider) AgentControlCapabilities(id string) bridge.Agent
 	}
 	return bridge.AgentControlCapabilities{}
 }
+func (p *ExecutionModeProvider) ObserveTerminal(snapshot bridge.TerminalSnapshot) bridge.TerminalObservation {
+	// This method is only used for PTY sessions. Structured modes have no PTY;
+	// a session ID is unnecessary because the selected interactive adapter is
+	// fixed for this provider instance.
+	if observer, ok := p.interactive.(bridge.TerminalInteractionProvider); ok {
+		return observer.ObserveTerminal(snapshot)
+	}
+	return bridge.TerminalObservation{}
+}
+func (p *ExecutionModeProvider) TerminalControlEnabled(id string) bool {
+	observer, ok := p.selected(id).(bridge.TerminalInteractionProvider)
+	return ok && observer.TerminalControlEnabled(id)
+}
+func (p *ExecutionModeProvider) TerminalInterruptSequence(id string) []byte {
+	interrupter, ok := p.selected(id).(bridge.TerminalTurnInterrupter)
+	if !ok {
+		return nil
+	}
+	return interrupter.TerminalInterruptSequence(id)
+}
 func (p *ExecutionModeProvider) SetAgentEventSink(id string, sink func(bridge.AgentEvent) error) {
 	if provider, ok := p.selected(id).(bridge.AgentEventSinkProvider); ok {
 		provider.SetAgentEventSink(id, sink)

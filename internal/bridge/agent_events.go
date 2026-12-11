@@ -18,19 +18,22 @@ import (
 // AgentEvent is a bounded, user-visible control event. Provider frames must be
 // normalized before appending; raw transcripts and model reasoning are excluded.
 type AgentEvent struct {
-	ProtocolVersion string            `json:"protocolVersion"`
-	EventID         string            `json:"eventId"`
-	Sequence        uint64            `json:"sequence"`
-	SessionID       string            `json:"sessionId"`
-	Provider        string            `json:"provider"`
-	TaskID          string            `json:"taskId,omitempty"`
-	PromptID        string            `json:"promptId,omitempty"`
-	TurnID          string            `json:"turnId,omitempty"`
-	RequestID       string            `json:"requestId,omitempty"`
-	Timestamp       time.Time         `json:"timestamp"`
-	Source          string            `json:"source"`
-	Type            string            `json:"type"`
-	Payload         map[string]string `json:"payload,omitempty"`
+	ProtocolVersion string    `json:"protocolVersion"`
+	EventID         string    `json:"eventId"`
+	Sequence        uint64    `json:"sequence"`
+	SessionID       string    `json:"sessionId"`
+	Provider        string    `json:"provider"`
+	TaskID          string    `json:"taskId,omitempty"`
+	PromptID        string    `json:"promptId,omitempty"`
+	TurnID          string    `json:"turnId,omitempty"`
+	RequestID       string    `json:"requestId,omitempty"`
+	Timestamp       time.Time `json:"timestamp"`
+	Source          string    `json:"source"`
+	// Verification states what was actually established by this event. A PTY
+	// write is never treated as native provider acknowledgement.
+	Verification string            `json:"verification"`
+	Type         string            `json:"type"`
+	Payload      map[string]string `json:"payload,omitempty"`
 }
 
 type AgentEventPage struct {
@@ -90,9 +93,10 @@ func (s *Supervisor) AppendAgentEvent(event AgentEvent) (AgentEvent, error) {
 		}
 	}
 	providerTerminal := event.Source == "provider"
+	observedInterruption := event.Source == "observation" && event.Verification == "observed_transition" && event.Type == "turn.interrupted"
 	streamFailure := event.Source == "observation" && event.Type == "turn.failed" &&
 		(event.Payload["code"] == "sdk_stream_ended" || event.Payload["code"] == "sdk_stream_failed")
-	if (providerTerminal || streamFailure) && event.PromptID != "" {
+	if (providerTerminal || streamFailure || observedInterruption) && event.PromptID != "" {
 		outcome := ""
 		switch event.Type {
 		case "prompt.acknowledged":
@@ -153,7 +157,23 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 	if event.SessionID == "" || len(event.SessionID) > 256 || event.Provider == "" || len(event.Provider) > 64 ||
 		len(event.Type) == 0 || len(event.Type) > 64 || len(event.TaskID) > 256 || len(event.PromptID) > 256 ||
 		len(event.TurnID) > 256 || len(event.RequestID) > 256 ||
-		(event.Source != "provider" && event.Source != "bridgectl" && event.Source != "observation") || len(event.Payload) > 16 {
+		(event.Source != "provider" && event.Source != "bridgectl" && event.Source != "observation") || len(event.Payload) > 16 ||
+		(event.Verification != "" && event.Verification != "native_provider" && event.Verification != "terminal_write" && event.Verification != "observed_transition" && event.Verification != "local") {
+		return AgentEvent{}, ErrAgentEventInvalid
+	}
+	if event.Verification == "" {
+		switch event.Source {
+		case "provider":
+			event.Verification = "native_provider"
+		case "observation":
+			event.Verification = "observed_transition"
+		default:
+			event.Verification = "local"
+		}
+	}
+	if event.Source == "provider" && event.Verification != "native_provider" ||
+		event.Source == "observation" && event.Verification != "observed_transition" ||
+		event.Source == "bridgectl" && event.Verification != "local" && event.Verification != "terminal_write" {
 		return AgentEvent{}, ErrAgentEventInvalid
 	}
 	if event.EventID == "" {

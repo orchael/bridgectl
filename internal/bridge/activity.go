@@ -102,6 +102,12 @@ type TurnInterrupter interface {
 	InterruptTurn(context.Context, string, string) error
 }
 
+type InterruptReceipt struct {
+	ProviderAccepted       bool
+	TerminalInputDelivered bool
+	Verification           string
+}
+
 func (s *Supervisor) ObserveActivity(sessionID string, after uint64, events, bytes int) (ActivityWindow, error) {
 	s.mu.RLock()
 	ms, ok := s.sessions[sessionID]
@@ -152,31 +158,67 @@ func (s *Supervisor) SendInstruction(ctx context.Context, sessionID, text string
 // only provider acceptance of the cancellation request; callers must observe
 // the subsequent turn result before submitting another prompt.
 func (s *Supervisor) InterruptTurn(ctx context.Context, sessionID, turnID string) error {
+	_, err := s.InterruptTurnWithReceipt(ctx, sessionID, turnID)
+	return err
+}
+
+func (s *Supervisor) InterruptTurnWithReceipt(ctx context.Context, sessionID, turnID string) (InterruptReceipt, error) {
 	if turnID == "" || len(turnID) > 256 {
-		return ErrPendingRequestMismatch
+		return InterruptReceipt{}, ErrPendingRequestMismatch
 	}
 	s.mu.RLock()
 	ms, ok := s.sessions[sessionID]
 	s.mu.RUnlock()
 	if !ok {
-		return ErrSessionNotFound
+		return InterruptReceipt{}, ErrSessionNotFound
 	}
+	ms.inputMu.Lock()
+	defer ms.inputMu.Unlock()
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	if ms.recovered {
-		return ErrSessionRecoveryUnavailable
+		return InterruptReceipt{}, ErrSessionRecoveryUnavailable
 	}
 	if ms.info.State != SessionStateRunning && ms.info.State != SessionStateAttached {
-		return ErrSessionNotRunning
+		return InterruptReceipt{}, ErrSessionNotRunning
 	}
 	if ms.info.ActiveWriterClientID != "" {
-		return ErrWriterConflict
+		return InterruptReceipt{}, ErrWriterConflict
+	}
+	if terminal, ok := ms.provider.(TerminalInteractionProvider); ok && terminal.TerminalControlEnabled(sessionID) && ms.ptmx != nil && !ms.streamJSON {
+		interrupter, ok := ms.provider.(TerminalTurnInterrupter)
+		if !ok || len(interrupter.TerminalInterruptSequence(sessionID)) == 0 {
+			return InterruptReceipt{}, ErrRemoteResponseUnsupported
+		}
+		turn := ms.terminalTurn
+		if turn == nil || turn.turnID != turnID || turn.interruptRequested || ms.info.Interaction.EffectiveState() != InteractionWorking {
+			return InterruptReceipt{}, ErrPendingRequestMismatch
+		}
+		snapshot, err := terminalSnapshotLocked(ms)
+		if err != nil {
+			return InterruptReceipt{}, err
+		}
+		if !terminal.ObserveTerminal(snapshot).WorkingIndicator {
+			return InterruptReceipt{}, ErrTerminalStateUnknown
+		}
+		sequence := interrupter.TerminalInterruptSequence(sessionID)
+		n, err := ms.ptmx.Write(sequence)
+		if err != nil || n != len(sequence) {
+			return InterruptReceipt{}, ErrTerminalStateUnknown
+		}
+		turn.interruptRequested = true
+		turn.interruptSequence = snapshot.Sequence
+		go s.awaitTerminalInterrupt(sessionID, turnID)
+		return InterruptReceipt{TerminalInputDelivered: true, Verification: "terminal_write"}, nil
 	}
 	p, ok := ms.provider.(TurnInterrupter)
 	if !ok {
-		return ErrRemoteResponseUnsupported
+		return InterruptReceipt{}, ErrRemoteResponseUnsupported
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return p.InterruptTurn(ctx, sessionID, turnID)
+	if err := p.InterruptTurn(ctx, sessionID, turnID); err != nil {
+		return InterruptReceipt{}, err
+	}
+	return InterruptReceipt{ProviderAccepted: true, Verification: "native_provider"}, nil
 }

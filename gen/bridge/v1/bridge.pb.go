@@ -2842,8 +2842,13 @@ type InterruptTurnResponse struct {
 	// True means the provider accepted an interrupt request. The subsequent
 	// turn result is authoritative for whether it actually interrupted.
 	ProviderAccepted bool `protobuf:"varint,1,opt,name=provider_accepted,json=providerAccepted,proto3" json:"provider_accepted,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// PTY interrupt input reached the child terminal; outcome remains pending.
+	TerminalInputDelivered bool `protobuf:"varint,2,opt,name=terminal_input_delivered,json=terminalInputDelivered,proto3" json:"terminal_input_delivered,omitempty"`
+	// native_provider or terminal_write. Do not infer provider acceptance from
+	// terminal_input_delivered.
+	Verification  string `protobuf:"bytes,3,opt,name=verification,proto3" json:"verification,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InterruptTurnResponse) Reset() {
@@ -2881,6 +2886,20 @@ func (x *InterruptTurnResponse) GetProviderAccepted() bool {
 		return x.ProviderAccepted
 	}
 	return false
+}
+
+func (x *InterruptTurnResponse) GetTerminalInputDelivered() bool {
+	if x != nil {
+		return x.TerminalInputDelivered
+	}
+	return false
+}
+
+func (x *InterruptTurnResponse) GetVerification() string {
+	if x != nil {
+		return x.Verification
+	}
+	return ""
 }
 
 type GetAgentEventsRequest struct {
@@ -2958,8 +2977,11 @@ type AgentEvent struct {
 	Source          string                 `protobuf:"bytes,11,opt,name=source,proto3" json:"source,omitempty"`
 	Type            string                 `protobuf:"bytes,12,opt,name=type,proto3" json:"type,omitempty"`
 	Payload         map[string]string      `protobuf:"bytes,13,rep,name=payload,proto3" json:"payload,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// native_provider, terminal_write, observed_transition, or local.
+	// Terminal delivery is never native acknowledgement.
+	Verification  string `protobuf:"bytes,14,opt,name=verification,proto3" json:"verification,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AgentEvent) Reset() {
@@ -3081,6 +3103,13 @@ func (x *AgentEvent) GetPayload() map[string]string {
 		return x.Payload
 	}
 	return nil
+}
+
+func (x *AgentEvent) GetVerification() string {
+	if x != nil {
+		return x.Verification
+	}
+	return ""
 }
 
 type GetAgentEventsResponse struct {
@@ -4327,14 +4356,16 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\x14InterruptTurnRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
-	"\aturn_id\x18\x02 \x01(\tR\x06turnId\"D\n" +
+	"\aturn_id\x18\x02 \x01(\tR\x06turnId\"\xa2\x01\n" +
 	"\x15InterruptTurnResponse\x12+\n" +
-	"\x11provider_accepted\x18\x01 \x01(\bR\x10providerAccepted\"s\n" +
+	"\x11provider_accepted\x18\x01 \x01(\bR\x10providerAccepted\x128\n" +
+	"\x18terminal_input_delivered\x18\x02 \x01(\bR\x16terminalInputDelivered\x12\"\n" +
+	"\fverification\x18\x03 \x01(\tR\fverification\"s\n" +
 	"\x15GetAgentEventsRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
 	"\x0eafter_sequence\x18\x02 \x01(\x04R\rafterSequence\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\rR\x05limit\"\xf7\x03\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\"\x9b\x04\n" +
 	"\n" +
 	"AgentEvent\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x12\x19\n" +
@@ -4352,7 +4383,8 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x16\n" +
 	"\x06source\x18\v \x01(\tR\x06source\x12\x12\n" +
 	"\x04type\x18\f \x01(\tR\x04type\x12<\n" +
-	"\apayload\x18\r \x03(\v2\".bridge.v1.AgentEvent.PayloadEntryR\apayload\x1a:\n" +
+	"\apayload\x18\r \x03(\v2\".bridge.v1.AgentEvent.PayloadEntryR\apayload\x12\"\n" +
+	"\fverification\x18\x0e \x01(\tR\fverification\x1a:\n" +
 	"\fPayloadEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcc\x01\n" +

@@ -1,19 +1,19 @@
 # Agent control capability matrix (#361)
 
-Checked against bridgectl's adapters on 2026-12-10. Upstream support alone does
+Checked against bridgectl's adapters on 2026-12-11. Upstream support alone does
 not make a capability available to Bridge. Every session reports its own
 `GetAgentCapabilities` flags; Bridge must use those flags and the exact pending
 request's `available_decisions` before presenting an operation.
 
 | Execution mode | Prompt and messages | Questions | Exact approval | Turn interrupt | Durable replay | Restart resume |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code interactive PTY | Terminal only | No | No v1 exact approval; optional legacy Bash hook | No | No | No |
+| Claude Code interactive PTY + hooks | Bounded terminal prompt delivery; final assistant message from `Stop` | One `AskUserQuestion` via exact hook callback (choice, multi-choice, free text) | Bash `PermissionRequest` only; exact command/cwd digest, approve once or reject | Documented Esc stop key delivered to PTY; outcome is observational and may remain unknown | 1024-event bridgectl journal when durable store is active | No: PTY and hook listener cannot be reattached after bridgectl restart |
 | Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | `Bash` callback only, exact input digest, allow once or deny | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
 | Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question | Supported command approvals only | Exact active turn | Conditional 1024-event journal when durable storage and event sink are active; relay process owns live responses | No |
 | Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question when `default_mode_request_user_input` is explicitly enabled or a question has been observed | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |
 | OpenCode | Existing observation | No adapter | No adapter | No remote control adapter | No | No |
 
-Both structured adapters support a first-class prompt ledger, typed pending
+The interactive Claude adapter and both structured adapters support a first-class prompt ledger, typed pending
 request API, request-bound answer and approval, and separate stop-session API.
 The Codex direct adapter receives an authoritative `turn/start` RPC result;
 structured Codex launch flags for model, sandbox and approval policy are
@@ -36,16 +36,40 @@ restart recovery and some provider operations are limited. Unsupported
 operations fail closed. No adapter emits hidden model reasoning. A command
 approval is never inferred from executable name.
 
+The ordinary Claude Code session is also `partial`. Bridgectl uses its existing
+bounded VT emulator to recognize the empty composer, while Claude's
+`UserPromptSubmit`, `PermissionRequest`, and `Stop` hooks supply separate
+provider signals. The prompt is recorded as `delivered` after the PTY write;
+`UserPromptSubmit` is only an observed start because a later hook can still
+block the prompt. `Stop` supplies the final user-visible message and turn
+completion. Exact Bash decisions and one-question answers are delivered by a
+session-local hook, with no persistent permission grant. The local Claude
+dialog remains available and can win the race. Unsupported menus, multiple
+simultaneous questions, ambiguous terminal states, and missing hook signals
+fail closed. A local writer owns the PTY and blocks new remote prompts;
+subsequent local input invalidates remote turn correlation. Terminal Ctrl+C
+delivery is not reported as provider acceptance.
+
 ## Launch
 
-Use a running bridgectl server and the normal provider name. Structured mode
-is separate from the existing permission preset and defaults to interactive
-unless configured otherwise:
+Use a running bridgectl server and the normal provider name. Interactive mode
+remains the default and supports the translated operations above. Structured
+mode is an optional alternative, separate from the existing permission preset:
 
 ```sh
+bridgectl session start --provider claude /path/to/repo
+bridgectl session start --provider codex /path/to/repo
 bridgectl session start --provider codex --mode structured /path/to/repo
 bridgectl session start --provider claude --mode structured /path/to/repo
 ```
+
+For ordinary Claude sessions, the session-local permission hook is enabled by
+default. Set `BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` in the bridgectl server
+environment to disable remote Bash approvals and remote question answers. The
+normal Claude Code subscription login remains valid; Node.js, the Claude Agent
+SDK, and an API-billed credential are required only for optional structured
+mode. The hook never writes `updatedPermissions` or changes the permission
+preset. The existing local permission dialog remains active.
 
 The repository pins Codex 0.175.0. This version exposes `request_user_input`
 in default mode only when the
@@ -93,9 +117,19 @@ be unavailable to the account. The session's `model` option overrides it.
   because the selected Bedrock model was unavailable to this account. Real
   Claude approval, rejection and interruption remain unverified. The mock
   test does not establish those provider outcomes.
-- The original Claude Code hook failure is consistent with an interactive
-  session without the optional Bash permission hook. A waiting indicator alone
-  does not grant structured approval control.
+- Real Claude Code 2.1.126 with subscription login passed an interactive
+  `AskUserQuestion` hook answer, exact Bash approve-once and rejection, and
+  the Bosun read-only `python3 -c 'print("BLUE")'` approval reproduction.
+  The Python command ran and Claude reported BLUE. The final assistant message
+  comes from Claude's `Stop` hook. A real Supervisor session completed two
+  remotely submitted prompts and returned two structured final results.
+  Terminal interruption is delivery-only until the adapter observes a safe
+  state transition. In a live 2.1.126 run, bridgectl delivered Claude's
+  documented `Esc` stop key while the active-turn hint was visible, but the
+  UI kept showing the turn as working and no completion or idle hook arrived.
+  The outcome remained unknown and bridgectl refused a follow-up prompt.
+  This is a current blocker for guaranteed remote interruption and continuation
+  in ordinary interactive Claude sessions.
 - Bridgectl restart preserves prompt, decision, answer and event records but
   cannot reattach to either provider's old callback connection. Bridge can
   replay saved events and see `delivery_unknown`; it must start a new session

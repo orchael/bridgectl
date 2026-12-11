@@ -53,5 +53,26 @@ func (s *Supervisor) GetAgentControlCapabilities(sessionID string) (AgentControl
 			caps.ControlLevel = "observation_only"
 		}
 	}
+	if _, ok := s.store.(AgentEventStore); !ok {
+		caps.EventReplaySupported = false
+	}
+	if _, ok := s.store.(AgentPromptStore); !ok {
+		caps.StructuredPromptSupported = false
+	}
+	if terminal, ok := ms.provider.(TerminalInteractionProvider); ok && terminal.TerminalControlEnabled(sessionID) && ms.ptmx != nil {
+		interrupter, supported := ms.provider.(TerminalTurnInterrupter)
+		if !supported || len(interrupter.TerminalInterruptSequence(sessionID)) == 0 {
+			caps.TurnInterruptionSupported = false
+		}
+	}
+	if ms.screen != nil && ms.screen.disabled {
+		if terminal, ok := ms.provider.(TerminalInteractionProvider); ok && terminal.TerminalControlEnabled(sessionID) {
+			caps.StructuredPromptSupported = false
+			caps.TurnInterruptionSupported = false
+		}
+	}
+	if !caps.StructuredPromptSupported && !caps.StructuredQuestionsSupported && !caps.StructuredApprovalSupported && !caps.TurnInterruptionSupported {
+		caps.ControlLevel = "observation_only"
+	}
 	return caps, nil
 }

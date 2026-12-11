@@ -431,6 +431,11 @@ message InterruptTurnResponse {
   // True means the provider accepted an interrupt request. The subsequent
   // turn result is authoritative for whether it actually interrupted.
   bool provider_accepted = 1;
+  // PTY interrupt input reached the child terminal; outcome remains pending.
+  bool terminal_input_delivered = 2;
+  // native_provider or terminal_write. Do not infer provider acceptance from
+  // terminal_input_delivered.
+  string verification = 3;
 }
 
 message GetAgentEventsRequest {
@@ -453,6 +458,9 @@ message AgentEvent {
   string source = 11;
   string type = 12;
   map<string, string> payload = 13;
+  // native_provider, terminal_write, observed_transition, or local.
+  // Terminal delivery is never native acknowledgement.
+  string verification = 14;
 }
 
 message GetAgentEventsResponse {

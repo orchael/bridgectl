@@ -215,6 +215,8 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	if ms == nil {
 		return AgentPrompt{}, ErrSessionNotFound
 	}
+	ms.inputMu.Lock()
+	defer ms.inputMu.Unlock()
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	if previous, found, err := existingAgentPrompt(store, request); err != nil || found {
@@ -229,9 +231,22 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	if ms.info.ActiveWriterClientID != "" {
 		return AgentPrompt{}, ErrWriterConflict
 	}
+	if ms.terminalTurn != nil {
+		return AgentPrompt{}, ErrPendingRequestMismatch
+	}
 	provider, ok := ms.provider.(AgentTurnStarter)
-	if !ok {
+	terminal, terminalProvider := ms.provider.(TerminalInteractionProvider)
+	terminalProvider = terminalProvider && terminal.TerminalControlEnabled(request.SessionID)
+	if !ok && !terminalProvider {
 		return AgentPrompt{}, ErrRemoteResponseUnsupported
+	}
+	if terminalProvider && ms.ptmx != nil && !ms.streamJSON {
+		if ms.info.Interaction.EffectiveState() != InteractionIdle || ms.info.Interaction.Evidence.Source == "" {
+			return AgentPrompt{}, ErrTerminalStateUnknown
+		}
+		if !terminalPromptReadyLocked(ms, terminal) {
+			return AgentPrompt{}, ErrTerminalStateUnknown
+		}
 	}
 	prompt, claimed, err := store.ClaimAgentPrompt(request)
 	if err != nil || !claimed {
@@ -260,11 +275,32 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	}
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	started, err := provider.StartAgentTurn(callCtx, request)
+	var started AgentTurnStartResult
+	if terminalProvider && ms.ptmx != nil && !ms.streamJSON {
+		// Recheck after the durable claim and before touching the terminal.
+		// A local writer or redraw cannot slip between this check and the write:
+		// the input fence is held through the entire paste-and-submit sequence.
+		if ms.info.Interaction.EffectiveState() != InteractionIdle || !terminalPromptReadyLocked(ms, terminal) {
+			err = ErrPendingRequestMismatch
+		} else {
+			err = deliverTerminalPromptLocked(callCtx, ms, terminal, request.Content)
+			if err == nil {
+				started.TurnID = prompt.PromptID // local correlation, never a provider ID
+				ms.terminalTurn = &terminalTurnCorrelation{taskID: prompt.TaskID, promptID: prompt.PromptID, turnID: started.TurnID}
+				ms.info.ActiveTurnID = started.TurnID
+			}
+		}
+	} else {
+		started, err = provider.StartAgentTurn(callCtx, request)
+	}
 	if err == nil && started.TurnID != "" {
 		prompt.TurnID = started.TurnID
 		prompt.Status, prompt.Code = "delivered", ""
-		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, TurnID: started.TurnID, Source: "bridgectl", Type: "prompt.delivered"})
+		verification := "local"
+		if terminalProvider && ms.ptmx != nil && !ms.streamJSON {
+			verification = "terminal_write"
+		}
+		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, TurnID: started.TurnID, Source: "bridgectl", Verification: verification, Type: "prompt.delivered"})
 		if started.ProviderAcknowledged {
 			prompt.Status = "provider_acknowledged"
 		}

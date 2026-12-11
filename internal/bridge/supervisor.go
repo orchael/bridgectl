@@ -169,6 +169,7 @@ func (s *Supervisor) acquireReuse(ctx context.Context, key string) (func(), erro
 
 type managedSession struct {
 	mu           sync.Mutex
+	inputMu      sync.Mutex // serializes local and remote PTY writes
 	persistMu    sync.Mutex // orders initial and terminal store writes without blocking session state
 	telemetryMu  sync.Mutex
 	info         SessionInfo
@@ -201,7 +202,9 @@ type managedSession struct {
 
 	// screen tracks the current PTY screen for gap checkpoints. Nil for
 	// stream-JSON, recovered and history sessions. Protected by ms.mu.
-	screen *liveScreen
+	screen             *liveScreen
+	terminalTurn       *terminalTurnCorrelation
+	terminalInputDirty bool // local input may have left an unsubmitted draft
 }
 
 func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTimeout time.Duration, opts ...SupervisorOption) *Supervisor {
@@ -1579,6 +1582,8 @@ func (s *Supervisor) WriteInput(sessionID, clientID string, data []byte) (int, e
 	if !ok {
 		return 0, fmt.Errorf("%w: %q", ErrSessionNotFound, sessionID)
 	}
+	ms.inputMu.Lock()
+	defer ms.inputMu.Unlock()
 	ms.mu.Lock()
 	if ms.recovered {
 		ms.mu.Unlock()
@@ -1596,6 +1601,16 @@ func (s *Supervisor) WriteInput(sessionID, clientID string, data []byte) (int, e
 		ms.mu.Unlock()
 		return 0, ErrClientMismatch
 	}
+	if turn := ms.terminalTurn; turn != nil {
+		// A human now owns the terminal. Keep the remote prompt's durable
+		// delivery record, but stop attributing subsequent hooks to it.
+		ms.terminalTurn = nil
+		ms.refreshActiveTurnLocked()
+		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: sessionID, Provider: ms.info.Provider,
+			TaskID: turn.taskID, PromptID: turn.promptID, TurnID: turn.turnID,
+			Source: "bridgectl", Type: "agent.error", Payload: map[string]string{"code": "local_takeover"}})
+	}
+	ms.terminalInputDirty = true
 	ms.lastActivity = time.Now()
 	streamJSON := ms.streamJSON
 	stdin := ms.stdin
@@ -1662,6 +1677,58 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 		}
 	}
 	ms.info.Interaction = next
+	if next.Evidence.Source == "claude-hooks" && next.Evidence.Signal == "SessionStart" {
+		ms.terminalInputDirty = false
+	}
+	if turn := ms.terminalTurn; turn != nil && next.Evidence.Source == "claude-hooks" {
+		event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+			PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition"}
+		switch next.Evidence.Signal {
+		case "UserPromptSubmit":
+			if !turn.acked {
+				// UserPromptSubmit runs before prompt policy checks finish;
+				// Claude may still block the prompt. This is progress evidence,
+				// never native prompt acknowledgement.
+				event.Type = "turn.started"
+				turn.acked = true
+			}
+		case "Stop":
+			if next.EffectiveState() == InteractionIdle {
+				if next.Evidence.FinalMessage != "" {
+					message := event
+					message.Type = "assistant.message"
+					message.Payload = map[string]string{"text": next.Evidence.FinalMessage, "phase": "final_answer"}
+					message.Source, message.Verification = "provider", "native_provider"
+					if _, err := s.AppendAgentEvent(message); err != nil {
+						ms.mu.Unlock()
+						return err
+					}
+				}
+				event.Type = "turn.completed"
+				event.Source, event.Verification = "provider", "native_provider"
+				ms.terminalTurn = nil
+			}
+		case "StopFailure":
+			event.Type = "turn.failed"
+			event.Source, event.Verification = "provider", "native_provider"
+			ms.terminalTurn = nil
+		}
+		if event.Type != "" {
+			if _, err := s.AppendAgentEvent(event); err != nil {
+				ms.mu.Unlock()
+				return err
+			}
+		}
+	}
+	if turn := ms.terminalTurn; turn != nil && turn.interruptRequested && next.Evidence.Source == "claude-terminal" && next.Evidence.Signal == "InterruptObserved" {
+		event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+			PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition", Type: "turn.interrupted"}
+		if _, err := s.AppendAgentEvent(event); err != nil {
+			ms.mu.Unlock()
+			return err
+		}
+		ms.terminalTurn = nil
+	}
 	ms.refreshActiveTurnLocked()
 	info := ms.info
 	ms.mu.Unlock()
@@ -2231,5 +2298,8 @@ func (ms *managedSession) refreshActiveTurnLocked() {
 	}
 	if p, ok := ms.provider.(interface{ ActiveTurnID(string) string }); ok {
 		ms.info.ActiveTurnID = p.ActiveTurnID(ms.info.SessionID)
+	}
+	if ms.info.ActiveTurnID == "" && ms.terminalTurn != nil {
+		ms.info.ActiveTurnID = ms.terminalTurn.turnID
 	}
 }

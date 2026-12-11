@@ -116,6 +116,10 @@ type InteractionEvidence struct {
 	// "claude-stream-json", "opencode-sse". Empty Source is only valid for
 	// the zero-value/Unknown Interaction that a session starts with.
 	Source string
+	// Signal is the concrete provider callback for this update, when one is
+	// available. It is local metadata and is never inferred from PTY text.
+	Signal       string
+	FinalMessage string `json:"-"`
 	// Capability is the reporting provider's declared capability at the time
 	// of this report.
 	Capability InteractionCapabilities

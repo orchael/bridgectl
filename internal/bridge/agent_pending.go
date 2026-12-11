@@ -52,5 +52,12 @@ func (s *Supervisor) GetAgentPendingRequest(sessionID string) (*AgentPendingRequ
 	if !ok {
 		return nil, ErrRemoteResponseUnsupported
 	}
-	return provider.GetAgentPendingRequest(sessionID)
+	pending, err := provider.GetAgentPendingRequest(sessionID)
+	if err != nil || pending == nil {
+		return pending, err
+	}
+	if turn := ms.terminalTurn; turn != nil {
+		pending.TaskID, pending.PromptID, pending.TurnID = turn.taskID, turn.promptID, turn.turnID
+	}
+	return pending, nil
 }
