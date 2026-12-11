@@ -37,6 +37,87 @@ func (c *Client) GetSession(ctx context.Context, req *bridgev1.GetSessionRequest
 	return resp, err
 }
 
+func (c *Client) GetAgentCapabilities(ctx context.Context, req *bridgev1.GetAgentCapabilitiesRequest) (*bridgev1.GetAgentCapabilitiesResponse, error) {
+	var resp *bridgev1.GetAgentCapabilitiesResponse
+	err := c.invoke(ctx, func(callCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.rpc.GetAgentCapabilities(callCtx, req)
+		return callErr
+	})
+	return resp, err
+}
+
+func (c *Client) GetAgentEvents(ctx context.Context, req *bridgev1.GetAgentEventsRequest) (*bridgev1.GetAgentEventsResponse, error) {
+	var resp *bridgev1.GetAgentEventsResponse
+	err := c.invoke(ctx, func(callCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.rpc.GetAgentEvents(callCtx, req)
+		return callErr
+	})
+	return resp, err
+}
+
+func (c *Client) GetAgentTurnResult(ctx context.Context, req *bridgev1.GetAgentTurnResultRequest) (*bridgev1.AgentTurnResult, error) {
+	var resp *bridgev1.AgentTurnResult
+	err := c.invoke(ctx, func(callCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.rpc.GetAgentTurnResult(callCtx, req)
+		return callErr
+	})
+	return resp, err
+}
+
+func (c *Client) SendAgentPrompt(ctx context.Context, req *bridgev1.SendAgentPromptRequest) (*bridgev1.AgentPromptState, error) {
+	callCtx, cancel := c.ctx(ctx)
+	defer cancel()
+	resp, err := c.rpc.SendAgentPrompt(callCtx, req)
+	return resp, mapError(err)
+}
+
+func (c *Client) GetAgentPrompt(ctx context.Context, req *bridgev1.GetAgentPromptRequest) (*bridgev1.AgentPromptState, error) {
+	var resp *bridgev1.AgentPromptState
+	err := c.invoke(ctx, func(callCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.rpc.GetAgentPrompt(callCtx, req)
+		return callErr
+	})
+	return resp, err
+}
+
+func (c *Client) GetAgentPendingRequest(ctx context.Context, req *bridgev1.GetAgentPendingRequestRequest) (*bridgev1.GetAgentPendingRequestResponse, error) {
+	var resp *bridgev1.GetAgentPendingRequestResponse
+	err := c.invoke(ctx, func(callCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.rpc.GetAgentPendingRequest(callCtx, req)
+		return callErr
+	})
+	return resp, err
+}
+
+func (c *Client) DecideAgentApproval(ctx context.Context, req *bridgev1.DecideAgentApprovalRequest) (*bridgev1.DecideAgentApprovalResponse, error) {
+	callCtx, cancel := c.ctx(ctx)
+	defer cancel()
+	resp, err := c.rpc.DecideAgentApproval(callCtx, req)
+	return resp, mapError(err)
+}
+
+func (c *Client) AnswerAgentQuestion(ctx context.Context, req *bridgev1.AnswerAgentQuestionRequest) (*bridgev1.AnswerAgentQuestionResponse, error) {
+	callCtx, cancel := c.ctx(ctx)
+	defer cancel()
+	resp, err := c.rpc.AnswerAgentQuestion(callCtx, req)
+	return resp, mapError(err)
+}
+
+// InterruptTurn is intentionally a single RPC attempt: on transport failure
+// the provider might already have accepted cancellation. The caller observes
+// the turn state before deciding what to do next.
+func (c *Client) InterruptTurn(ctx context.Context, req *bridgev1.InterruptTurnRequest) (*bridgev1.InterruptTurnResponse, error) {
+	callCtx, cancel := c.ctx(ctx)
+	defer cancel()
+	resp, err := c.rpc.InterruptTurn(callCtx, req)
+	return resp, mapError(err)
+}
+
 // DiagnoseSession returns the daemon-built, schema-versioned diagnostic
 // snapshot of a session as a single JSON document.
 func (c *Client) DiagnoseSession(ctx context.Context, req *bridgev1.DiagnoseSessionRequest) (*bridgev1.DiagnoseSessionResponse, error) {

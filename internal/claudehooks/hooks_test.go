@@ -3,6 +3,7 @@ package claudehooks
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,32 @@ import (
 
 	"github.com/orchael/bridgectl/internal/bridge"
 )
+
+func TestStopFinalMessageOmissionBoundary(t *testing.T) {
+	for _, size := range []int{2048, 2049} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			o, err := New(ctx, "/bin/bridgectl")
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := strings.Repeat("a", size)
+			raw, _ := json.Marshal(map[string]string{"session_id": "s", "hook_event_name": "Stop", "last_assistant_message": original})
+			if err := ReportTo(ctx, o.ConfigPath, strings.NewReader(string(raw)), io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			got := nextUpdate(t, o).Evidence.FinalMessage
+			want := original
+			if size > 2048 {
+				want = "[final answer omitted: exceeds size limit]"
+			}
+			if got != want {
+				t.Fatalf("final message size %d = %q", size, got)
+			}
+		})
+	}
+}
 
 // Session reporting must work locally without enrollment or telemetry.
 func TestHookReportingLifecycle(t *testing.T) {

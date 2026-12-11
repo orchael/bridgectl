@@ -1,0 +1,249 @@
+# Agent control protocol 1.0 for bridgectl #361 and Bridge #93
+
+This document describes the implemented bridgectl gRPC contract in
+`proto/bridge/v1/bridge.proto`. Bridge has not yet implemented matching MCP
+tools. The provider-specific communication mechanisms and their limits are in
+`agent-control-capabilities.md`.
+The protobuf JSON examples in `internal/server/testdata/agent-control-v1.json`
+are parsed by the contract test and can be consumed by Bridge tests.
+
+## Ownership and authorization
+
+Bridgectl owns the agent process, normalized events, exact pending requests,
+and at-most-once command ledgers. Bridge owns tenant authorization, delegated
+scope, controller leases, the external task lifecycle, audit, persistent
+supervision and MCP tool exposure. Existing gRPC authentication and session
+authorization protect every new operation. Bridge must grant one controller
+lease per session/task before it forwards mutations and must audit each
+approval. Bridgectl serializes competing mutations under its session lock and
+atomic ledger claim. A local terminal writer blocks prompt and question
+submission. It never loses an existing local writer to a remote controller.
+Local input during a remotely submitted interactive turn invalidates remote
+turn correlation and emits `agent.error` with `code=local_takeover`; Bridge
+must treat the earlier turn's result as unknown until reconciled.
+
+A client calls `GetAgentCapabilities` on each session, checks
+`protocol_version == "1.0"`, and consults each boolean. `control_level` is
+informational (`observation_only`, `partial`, `full`); a false flag or a missing
+pending decision always wins. The current providers are partial. Ordinary
+Claude Code PTY sessions also advertise translated capabilities when their
+session-local hooks and bounded terminal emulator are active. A waiting
+indicator alone does not authorize a remote response.
+Codex default mode advertises structured questions only when the execution
+host explicitly enabled `default_mode_request_user_input` or the provider has
+raised a supported typed question in that session. Bridge should refresh
+capabilities after an interaction change.
+Before starting a structured session, clients must require
+`Health.supports_structured_launch=true`. Older daemons do not interpret the
+execution mode option and must be rejected before `StartSession`.
+
+## Operations
+
+| gRPC operation | Contract |
+| --- | --- |
+| `GetAgentCapabilities` | Actual adapter, execution mode and session capability flags. Unknown versions fail closed. |
+| `GetSession` | Existing session state plus active turn ID. Turn completion is distinct from Bridge task completion. |
+| `SendAgentPrompt` | Requires session ID, unique prompt ID, task ID, idempotency key, UTF-8 content, optional deadline. Only accepted while ready and unowned by a terminal writer. Busy turns are never silently steered. |
+| `GetAgentPrompt` | Persistent status lookup after a lost RPC response; excludes prompt text. |
+| `GetAgentPendingRequest` | Live provider request with ID, revision, digest, type, choices or exact command, cwd, scope, reason and decisions. Raw details are not persisted. |
+| `AnswerAgentQuestion` | Request ID, revision, digest, typed repeated answers and idempotency key. Validates choice/free-text/multiple-choice shape. |
+| `DecideAgentApproval` | Exact request binding plus `approve_once` or `reject`; no persistent grant. |
+| `GetAgentEvents` | Bounded replay after a session-local cursor, with oldest/last/next and explicit gap. |
+| `GetAgentTurnResult` | Exact-turn status and bounded redacted user-visible final text reconstructed from retained events. Reports an event gap; returns `unknown` when provider ownership is lost before a terminal turn event; does not imply external task completion. |
+| `InterruptTurn` | Exact active turn ID; does not stop the process. |
+| `StopSession` | Existing stop operation, separate from turn interruption. |
+
+The session's provider execution mode is selected with `execution_mode` in
+`StartSession.agent_opts`; the CLI exposes `--mode structured`. The public
+provider name stays `codex` or `claude`. Permission presets are independent.
+
+## Example requests
+
+```json
+{"sessionId":"a9c0b3e2-833f-4357-b514-7bf4fcdfda51","promptId":"c8d2f0e8-15b7-4b59-a0be-8be1f4014695","taskId":"bridge-task-17","idempotencyKey":"bridge-command-33","content":"Review the tests and propose a fix."}
+```
+
+`SendAgentPrompt` returns `status`, `turnId`, `code` and `submittedAt` in
+`AgentPromptState`. The first durable claim is `accepted`. Before provider I/O
+it becomes `delivery_unknown`; a successful local handoff becomes `delivered`.
+A matching Codex `turn/start` result or evidenced SDK consumption becomes
+`provider_acknowledged`; provider turn events advance to `completed`,
+`failed` or `cancelled`. A network timeout can leave `delivery_unknown`. Never
+blindly resubmit: `GetAgentPrompt` or `GetAgentEvents` may reconcile it, and an
+identical retry returns the prior ledger entry without a new provider call.
+A changed payload or reused idempotency key is a conflict.
+
+```json
+{"sessionId":"a9c0b3e2-833f-4357-b514-7bf4fcdfda51","requestId":"request-8","revision":1,"digest":"646d...64-hex-characters...","decision":"approve_once","idempotencyKey":"bridge-decision-99"}
+```
+
+`DecideAgentApproval` and `AnswerAgentQuestion` return `accepted`,
+`delivery_unknown`, `delivered`, `provider_acknowledged` or `rejected`, a code,
+and `providerAcknowledged`. The digest is SHA-256 over the adapter's exact
+provider request, including command and scope; request revision begins at 1.
+Only one decision/answer can claim a request. A duplicate with identical
+content returns its saved outcome. A different controller's response conflicts.
+A successful transport write is delivery, not provider acknowledgement.
+Codex's `serverRequest/resolved` is authoritative acknowledgement. Claude
+SDK's callback handoff is only delivery unless later SDK evidence is available.
+
+## Event envelope and retention
+
+```json
+{"protocolVersion":"1.0","eventId":"018f0000-0000-7000-8000-000000000001","sequence":42,"sessionId":"a9c0b3e2-833f-4357-b514-7bf4fcdfda51","provider":"codex","taskId":"bridge-task-17","promptId":"c8d2f0e8-15b7-4b59-a0be-8be1f4014695","turnId":"turn-3","requestId":"","timestamp":"2026-12-10T00:00:00Z","source":"provider","type":"turn.completed","payload":{"status":"completed"}}
+```
+
+`source=provider` means an authoritative provider frame; `bridgectl` means
+local acceptance or lifecycle; `observation` is an inferred signal. Consumers
+must not promote local or observational events into provider acknowledgement.
+The Bolt journal assigns a monotonic sequence within each session, deduplicates
+by event ID, redacts string payloads, and stores at most 1024 events per
+session. `GetAgentEvents` returns at most 128 per call. A cursor below the
+retained oldest sequence sets `gap=true`; Bridge must reconcile state and
+must not assume omitted events. The Claude sidecar also has a 256-event ring;
+if its poller falls behind it records `agent.error` with
+`code=upstream_event_gap`, disables replay capability and blocks further
+structured control. `GetAgentTurnResult` reports `gap=true` and `unknown` for
+any affected nonterminal turn. The journal persists after bridgectl restart;
+provider callbacks do not. Prompt, answer and decision ledgers store digests
+and metadata, never raw prompt or answer text. Per-session
+ledgers have a 1024-entry cap and reject further mutations at the cap.
+If the Claude SDK stream ends without an authoritative result, the adapter
+emits an observational `turn.failed` and `agent.error`, clears its pending
+request, and exits after allowing the poller to persist those events. The
+prompt ledger records failure caused by process loss without claiming the
+provider completed the turn. A deterministic local HTTP 400 rejection is
+reported as an invalid prompt; transport uncertainty remains
+`delivery_unknown` and is never retried automatically.
+
+The event vocabulary is `session.started`, `session.ready`,
+`session.disconnected`, `session.reconnected`, `session.stopped`,
+`prompt.accepted`, `prompt.delivered`, `prompt.acknowledged`, `prompt.failed`, `turn.started`,
+`turn.completed`, `turn.failed`, `turn.interrupted`, `assistant.message`,
+`assistant.message.delta`, `tool.started`, `tool.completed`, `tool.failed`,
+`question.requested`, `question.answered`, `question.expired`,
+`approval.requested`, `approval.approved`, `approval.rejected`,
+`approval.expired`, `response.delivered`, `response.acknowledged`,
+`response.failed`, `agent.error`, `agent.stalled`, and
+`capabilities.updated`. Adapters emit only events for which they have
+provider evidence; not every adapter emits every vocabulary member. Hidden
+reasoning and unlimited raw transcripts are excluded.
+The Claude SDK adapter emits complete bounded assistant messages after the
+SDK assembles them. It does not persist text deltas: a credential split across
+delta frames cannot be redacted reliably one frame at a time. Text exceeding
+2048 UTF-8 bytes is replaced with an omission marker before it enters the
+journal. Bridge must treat `assistant.message.delta` as optional.
+The SDK adapter binds the first top-level assistant reply and terminal result
+to the submitted user message UUID. Later top-level reply frames inherit
+that turn binding; tool results require a recorded tool-use ID. Subagent
+frames and unrelated results cannot complete the active prompt. It uses
+the SDK's `terminal_reason` for interrupted results. Codex turn results use
+only messages marked `final_answer`; an oversized final answer is reported
+with an explicit omission marker instead of substituting commentary text.
+
+## State and recovery
+
+Session: `starting -> ready <-> working`, with `waiting_for_answer`,
+`waiting_for_approval`, `interrupting`, `disconnected`, `stalled`, `failed`,
+`stopping` and `stopped` as distinct states. Turn: `starting -> running ->
+completed|failed|interrupted`. Pending request: `open -> delivered ->
+acknowledged|rejected|expired`. External task: Bridge-owned; a completed turn
+does not close it. A turn may accept another prompt only after the provider
+reports ready. Network disconnection from Bridge is recoverable with journal
+replay while bridgectl and agent keep running. Bridgectl restart preserves
+ledgers and events but currently cannot reattach to the provider process; it
+fails closed on further control and reports recovery unavailable. Uncertain
+prompt or response delivery requires state reconciliation or human action.
+
+Stable error concepts are `unsupported`, `busy`, `writer_conflict`,
+`stale_request`, `idempotency_conflict`, `invalid_answer`,
+`session_unavailable`, `delivery_unknown`, `event_gap`, and
+`ledger_unavailable`. The gRPC API maps these to appropriate status codes;
+`status`/`code` fields carry nonterminal delivery uncertainty. A provider
+process termination is a session failure, not a Bridge network disconnect.
+
+## Bridge #93 handoff
+
+Bridge should expose MCP operations for capabilities, session state, send
+prompt, pending request, answer question, decide approval, interrupt turn,
+get events, get turn result and stop session. It should own task-scoped
+controller leases, delegated authorization, audit and event checkpoints. On
+reconnect, it reads the latest cursor and prompt/response ledgers before
+issuing another mutation. On `gap` or `delivery_unknown` it reconciles with
+snapshots or escalates. The existing Bridge `instruct` command must not be
+used as a substitute for `SendAgentPrompt`. Bridge may add a persistent
+supervisor separately; none runs inside bridgectl.
+
+## Interactive translation and evidence (2026-12-11 revision)
+
+Native structured execution is optional. The ordinary Claude Code session
+uses the existing PTY, bounded `x/vt` emulator, and session-local Claude
+hooks. The ordinary Codex TUI uses its existing app-server relay. Bridge
+calls the same gRPC operations for each session and uses capabilities and
+request details to decide which operations are available.
+
+For Claude PTY prompt delivery, bridgectl requires an unowned writer slot, an
+idle Claude hook report, a complete VT parser state, and a recognized empty
+composer at the cursor between Claude's separator rows. A provider-rendered
+ghost suggestion at the empty cursor is allowed only when bridgectl has no
+local draft. It durably claims the prompt before writing
+bracketed paste, waits for the complete visible prompt to appear, and then sends Enter.
+If the composer cannot be verified, delivery remains unknown and no Enter is
+sent. A successful write
+produces `prompt.delivered` with `source=bridgectl` and
+`verification=terminal_write`. The `UserPromptSubmit` hook fires before
+all prompt checks finish, so it produces an observational `turn.started`,
+never native prompt acknowledgement. The `Stop` hook supplies a bounded
+final assistant message as a completion candidate. Bridgectl waits for a
+stable idle composer observed after the hook before emitting observational `turn.completed`;
+another hook can still block the Stop and resume work. The interactive turn ID equals
+the prompt ID as a local correlation key; it is not a provider ID. Unknown
+terminal state fails closed. A second prompt is refused while the correlated
+turn is active.
+
+`GetAgentPendingRequest` exposes one exact Claude Bash permission request or
+one `AskUserQuestion` request at a time. Bash requests include command,
+working directory, description, a one-command scope, revision, digest,
+creation and expiration, and only `approve_once` or `reject`. The hook
+decision never includes `updatedPermissions`. Question requests include
+the original question, options, multi-select flag and free-text support.
+The hook helper confirms that a response was written to its stdout; this is
+delivery, not proof that Claude consumed it. Claude's local dialog remains
+usable and may answer first. Multiple simultaneous questions and ambiguous
+requests fail closed. The ordinary Claude subscription login is sufficient;
+the Agent SDK and its API-billed credential are optional for structured mode.
+The session-local response hook is enabled by default and can be disabled with
+`BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` in the bridgectl server environment.
+
+`AgentEvent.verification` is `native_provider`, `terminal_write`,
+`observed_transition`, or `local`. Its meaning is independent of event type:
+terminal input delivery must never be promoted to native provider
+acknowledgement. `InterruptTurnResponse` adds `terminal_input_delivered` and
+`verification`. A translated Claude `Esc` (the documented interactive
+stop-turn key) returns
+`provider_accepted=false`, `terminal_input_delivered=true`, and
+`verification=terminal_write`. A later observational `turn.interrupted`
+requires fresh PTY output and a recognized empty composer. It is confirmed
+by an idle Claude hook state or a stable empty composer without a working
+indicator for two seconds. Without those signals, the outcome remains unknown and another
+remote prompt is refused. Native Codex and SDK responses continue to use
+`provider_accepted` where supported.
+
+The legacy Bridge control-command interrupt path also carries
+`terminal_input_delivered` and `verification` in its command result. Its
+`provider_acknowledged` flag follows the exact operation receipt; a terminal
+write leaves it false. A locally attached writer can take over a remote
+Claude turn. Bridgectl records `agent.error` with `code=local_takeover` and
+reports that turn's result as `unknown`. After a remote Bash rejection, the
+hook's deny response only establishes delivery. A new prompt is blocked until
+a fresh empty composer confirms the interrupted turn has settled. Pending
+Codex relay events retain request identity without command or question text;
+Bridge retrieves those details from the live pending-request operation.
+
+Bridge #93 should expose the same MCP tools for native and translated
+sessions, use `verification` and delivery state in its UI and supervisor,
+and never treat a terminal write as a provider acknowledgement. It should
+check `GetAgentCapabilities` after reconnect, reconcile `delivery_unknown`
+and event gaps before any retry, and require a human when an interactive
+request or interrupt cannot be verified. The contract fixture includes a
+terminal interrupt response and a native provider event.

@@ -74,25 +74,29 @@ It is installed automatically; you normally do not invoke it yourself.
 Subagent completions cannot clear a parent's pending request. Native tool IDs
 correlate tool events; the preceding tool event supplies the identity omitted by
 Claude's `PermissionRequest` hook. A per-session keyed fingerprint of structured
-tool arguments distinguishes concurrent calls of the same tool; argument values
-never leave the helper. Pending IDs exposed to clients are opaque.
+tool arguments distinguishes concurrent calls of the same tool. For a remotely
+answerable Bash request, the exact command and working directory are sent over
+the authenticated loopback listener and held in memory for the current request;
+they are not added to the durable event journal. Pending IDs are opaque.
 
-By default the helper never reads transcripts or returns a permission decision.
-Questions and approvals are answered in the attached Claude terminal, and the
-remote response and structured approval capabilities stay false.
+The helper never reads transcripts. In an ordinary Claude session it can
+translate a single `AskUserQuestion` or eligible Bash permission request into
+the v1 exact-request protocol. The attached Claude terminal remains usable.
 
-### Experimental: approve Bash commands from Bridge
+### Remote Bash approval and question answering
 
-Set `BRIDGECTL_CLAUDE_REMOTE_APPROVAL=1` in the daemon's environment, then start
-new Claude sessions. Only Bash permission requests are eligible, and only when
+The session-local response hook is enabled by default for new Claude sessions.
+Set `BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` in the daemon environment to disable it.
+Only Bash permission requests are eligible for approval, and only when
 `Run once in <cwd>: <command>` fits 200 bytes with no control characters (including newlines and tabs). Other
 tools, and anything longer, stay terminal-only.
 
 1. The `PermissionRequest` hook (timeout 300 s) asks the local observer to wait.
-   The observer advertises `structured_approval_supported` with that summary.
-   This is the only case where the helper sends a command to the observer.
+   The observer advertises `structured_approval_supported` and an exact v1
+   request with command, cwd, digest and revision. The helper sends those
+   details only to its authenticated local listener.
 2. Claude Code shows its own dialog at the same time, so the hook never delays
-   the local prompt (verified with Claude Code 2.1.319).
+   the local prompt (verified with Claude Code 2.1.126 and 2.1.319).
 3. Each request can be answered remotely at most once. Two identical
    concurrent Bash requests, or a repeat arriving before the first finishes,
    are ambiguous: only the first is remotely answerable, and the others use
@@ -102,10 +106,16 @@ tools, and anything longer, stay terminal-only.
    `pending_request_mismatch`.
 5. Bridge **Approve once** returns `allow` with no `updatedPermissions`.
    **Reject and stop turn** returns `deny` with `interrupt: true`. Claude fires
-   no hook for an interrupted turn, so the observer clears the request and marks
-   the session idle itself.
+   no hook for an interrupted turn, so the hook observer clears the request.
+   Agent control accepts a new prompt only after a fresh idle terminal state
+   confirms that the rejected turn has ended.
 6. After about 285 s without a decision, the hook returns nothing and the local
    dialog stays in charge.
+
+For a single `AskUserQuestion`, the hook exposes the original text and choices
+with a digest. A remote answer returns Claude's original `questions` array
+plus the selected answer in `updatedInput`. Several simultaneous questions
+are not remotely answerable and remain in Claude's local UI.
 
 Acceptance: `BRIDGECTL_HOOK_TEST_BINARY=<built bridgectl> go test
 ./internal/claudehooks -run TestClaudeRealTUIRemoteApproval` drives the real

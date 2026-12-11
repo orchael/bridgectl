@@ -32,17 +32,38 @@ const dialTimeout = 10 * time.Second
 // Pending responses are JSON-RPC answers to an outstanding request. Instruct is
 // a separate explicit operation; no remote operation writes terminal bytes.
 type ResponseClient struct {
-	lastActivityState  bridge.InteractionStateValue
-	activity           bridge.ActivityBuffer
-	turnID             string
-	instructionResults map[string]chan error
+	sessionID           string
+	eventSink           func(bridge.AgentEvent) error
+	journalFailed       bool
+	rejectDecision      string
+	everConnected       bool
+	pendingTaskID       string
+	pendingPromptID     string
+	activeTaskID        string
+	activePromptID      string
+	lastActivityState   bridge.InteractionStateValue
+	activity            bridge.ActivityBuffer
+	turnID              string
+	turnGeneration      uint64
+	lastCompletedTurnID string
+	// promptInFlight fences another turn/start until Codex has reported a
+	// turn boundary. Ambiguous delivery must never be retried blindly.
+	promptInFlight     bool
+	interruptInFlight  bool
+	promptRequestID    string
+	interruptRequestID string
+	instructionResults map[string]rpcResult
+	questionSupport    bool
 	mu                 sync.Mutex
 	conn               *websocket.Conn
 	state              observerState
 	requestID          json.RawMessage
 	questionID         string
+	pendingDetail      *bridge.AgentPendingRequest
 	approval           bool
 	submitted          bool
+	remoteSubmitted    bool
+	remoteDecision     string
 	// answered records, per live relay connection, the RPC ids Bridge (not
 	// the attached TUI) answered, so a delayed TUI answer to any of them is
 	// dropped instead of reaching Codex as a second response, even after the
@@ -53,10 +74,141 @@ type ResponseClient struct {
 	Updates  <-chan bridge.Interaction
 }
 
+type rpcResult struct {
+	method     string
+	owner      *websocket.Conn
+	threadID   string
+	taskID     string
+	promptID   string
+	generation uint64
+	ch         chan rpcOutcome
+}
+
+type rpcOutcome struct {
+	turnID string
+	err    error
+}
+
+// AgentControlCapabilities describes the subset this TUI relay can support
+// while its owning structured connection is live. Durable replay and process
+// restart recovery require a direct app-server owner and remain false here.
+func (c *ResponseClient) AgentControlCapabilities() bridge.AgentControlCapabilities {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.conn == nil || c.state.threadID == "" {
+		return bridge.AgentControlCapabilities{}
+	}
+	if c.journalFailed {
+		return bridge.AgentControlCapabilities{ControlLevel: "observation_only"}
+	}
+	interruptSupported := c.state.status.Type != threadStatusActive || c.turnID != ""
+	return bridge.AgentControlCapabilities{
+		ControlLevel:                   "partial",
+		StructuredPromptSupported:      true,
+		PromptAcknowledgementSupported: true,
+		StructuredQuestionsSupported:   c.questionSupport,
+		StructuredApprovalSupported:    true,
+		PendingSummarySupported:        true,
+		RemoteResponseSupported:        true,
+		TurnInterruptionSupported:      interruptSupported,
+		StructuredResultsSupported:     true,
+		EventReplaySupported:           c.eventSink != nil && !c.journalFailed,
+	}
+}
+
+// SetQuestionSupport records an explicitly enabled app-server feature. A
+// question observed from the provider also enables this session capability.
+func (c *ResponseClient) SetQuestionSupport(enabled bool) {
+	c.mu.Lock()
+	c.questionSupport = c.questionSupport || enabled
+	c.mu.Unlock()
+}
+
+func (c *ResponseClient) ControlUnavailable() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed || c.conn == nil || c.journalFailed
+}
+
+func (c *ResponseClient) SetEventSink(sink func(bridge.AgentEvent) error) {
+	c.mu.Lock()
+	c.eventSink = sink
+	c.mu.Unlock()
+}
+
+// emitEventLocked is called only with c.mu held, after provider frames have
+// been allowlisted. A failed durable append disables replay capability.
+func (c *ResponseClient) emitEventLocked(event bridge.AgentEvent) {
+	if c.eventSink == nil || c.journalFailed {
+		return
+	}
+	event.SessionID, event.Provider = c.sessionID, "codex"
+	if event.TaskID == "" {
+		event.TaskID = c.activeTaskID
+	}
+	if event.PromptID == "" {
+		event.PromptID = c.activePromptID
+	}
+	if err := c.eventSink(event); err != nil {
+		c.journalFailed = true
+	}
+}
+
+func (c *ResponseClient) ActiveTurnID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.conn == nil {
+		return ""
+	}
+	return c.turnID
+}
+
+// abandonRPCsLocked invalidates requests when the owning channel or turn
+// disappears. A late reply is swallowed but cannot change the new owner.
+func (c *ResponseClient) abandonRPCsLocked() {
+	for id, pending := range c.instructionResults {
+		select {
+		case pending.ch <- rpcOutcome{err: bridge.ErrProviderDeliveryUnknown}:
+		default:
+		}
+		delete(c.instructionResults, id)
+	}
+}
+
+// retireTurnRPCsLocked bounds unresolved requests after the provider has
+// authoritatively ended their turn. Late replies remain hidden from the TUI.
+func (c *ResponseClient) retireTurnRPCsLocked(generation uint64) {
+	for id, pending := range c.instructionResults {
+		if pending.generation > generation || pending.ch != nil {
+			continue
+		}
+		delete(c.instructionResults, id)
+	}
+}
+
+// markRPCUnobservedLocked retains in-flight state until a provider response
+// or turn boundary, while allowing completed generations to be reclaimed.
+func (c *ResponseClient) markRPCUnobservedLocked(id string) {
+	pending, ok := c.instructionResults[id]
+	if !ok {
+		return
+	}
+	if pending.generation < c.turnGeneration {
+		delete(c.instructionResults, id)
+		return
+	}
+	pending.ch = nil
+	c.instructionResults[id] = pending
+}
+
 func (c *ResponseClient) Respond(ctx context.Context, pendingID, text string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.state.pending == nil || c.state.pending.ID != pendingID || c.questionID == "" || len(c.requestID) == 0 || c.submitted {
+	return c.respondLocked(ctx, pendingID, text)
+}
+
+func (c *ResponseClient) respondLocked(ctx context.Context, pendingID, text string) error {
+	if c.closed || c.journalFailed || c.state.pending == nil || c.state.pending.ID != pendingID || c.questionID == "" || len(c.requestID) == 0 || c.submitted {
 		return bridge.ErrPendingRequestMismatch
 	}
 	// Burn the request before I/O: an ambiguous network failure is not safe
@@ -65,6 +217,7 @@ func (c *ResponseClient) Respond(ctx context.Context, pendingID, text string) er
 		return bridge.ErrPendingRequestMismatch
 	}
 	c.submitted = true
+	c.remoteSubmitted = true
 	b := mustJSON(envelope{JSONRPC: "2.0", ID: c.requestID, Result: mustJSON(map[string]any{"answers": map[string]any{c.questionID: map[string]any{"answers": []string{text}}}})})
 	return c.conn.Write(ctx, websocket.MessageText, b)
 }
@@ -94,18 +247,20 @@ func (c *ResponseClient) markRemoteAnswered() bool {
 
 // Decide answers only an explicitly supported command approval, once.
 func (c *ResponseClient) Decide(ctx context.Context, pendingID, decision string) error {
-	if decision != "accept" && decision != "cancel" {
+	if decision != "accept" && decision != "cancel" && decision != "decline" {
 		return bridge.ErrInvalidResponse
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || !c.approval || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
+	if c.closed || c.journalFailed || !c.approval || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
 		return bridge.ErrPendingRequestMismatch
 	}
 	if !c.markRemoteAnswered() {
 		return bridge.ErrPendingRequestMismatch
 	}
 	c.submitted = true
+	c.remoteSubmitted = true
+	c.remoteDecision = decision
 	return c.conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: c.requestID, Result: mustJSON(map[string]string{"decision": decision})}))
 }
 

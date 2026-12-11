@@ -143,6 +143,20 @@ carry no command, keep the generic label. This exposes no new data: actionable
 approval summaries and the legacy v1 path already include the full command.
 Covered by `TestApprovalSummaryAlwaysNamesTheCommand`.
 
+Issue #361 hardens the public approval identity to include a SHA-256 digest
+of the complete provider request body and method, as well as the owning thread,
+turn, item and RPC ID. If Codex revises a command or scope while reusing those
+IDs, a decision for the previous version is rejected as stale. The digest is
+only an identity binding; the full command remains available only in the live
+provider request, subject to the existing bounded summary rules.
+
+New instructions now use `turn/start` only when Codex reports the thread idle.
+An active turn returns `pending_request_mismatch` instead of implicitly using
+`turn/steer`. The provider adapter also exposes `turn/interrupt` for the exact
+active turn. Its RPC response confirms cancellation was requested; the later
+`turn/completed` event with status `interrupted` confirms the outcome. Bridge
+#93 still needs an MCP tool and session capability gate for interruption.
+
 Run a real development approval cycle with `MAR66_BRIDGE_LIVE=1`,
 `MAR66_APPROVAL_LIVE=1` and the existing `MAR66_CREDENTIAL_FILE`, then use the Bridge
 approval Playwright test. Set `MAR66_APPROVAL_DECISION=cancel` for the rejection

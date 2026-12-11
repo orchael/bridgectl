@@ -196,6 +196,8 @@ func TestGeneratedPresetsUseConfiguredAgent(t *testing.T) {
 	defer srv.Stop()
 	p, err := srv.registry.Get("codex-review")
 	require.NoError(t, err)
-	_, ok := p.(*provider.ClaudeHooksProvider)
+	wrapper, ok := p.(*provider.ExecutionModeProvider)
+	require.True(t, ok)
+	_, ok = wrapper.InteractiveProvider().(*provider.ClaudeHooksProvider)
 	assert.True(t, ok, "generated preset should use the configured Claude launcher")
 }

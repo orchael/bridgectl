@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/orchael/bridgectl/internal/bridge"
 	"github.com/orchael/bridgectl/internal/claudehooks"
@@ -18,8 +19,9 @@ import (
 // hooks. Observation works without a telemetry collector or remote service.
 type ClaudeHooksProvider struct {
 	*ClaudeProvider
-	mu       sync.Mutex
-	sessions map[string]*claudehooks.Observer
+	mu             sync.Mutex
+	sessions       map[string]*claudehooks.Observer
+	hookExecutable string // test override; production uses the running binary
 }
 
 // NewClaudeHooksProvider builds on ClaudeProvider so hooks mode accepts the
@@ -35,12 +37,15 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 	if err != nil {
 		return nil, err
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return nil, err
+	executable := p.hookExecutable
+	if executable == "" {
+		executable, err = os.Executable()
+		if err != nil {
+			return nil, err
+		}
 	}
 	observerCtx, cancel := context.WithCancel(ctx)
-	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled()})
+	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled(), DisableSuggestions: true})
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("claude session hooks: %w", err)
@@ -69,11 +74,12 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 	return cmd, nil
 }
 
-// ClaudeRemoteApprovalEnv opts Claude sessions into remote (Bridge) approval
-// of Bash permission requests. Experimental; off unless set to "1".
+// ClaudeRemoteApprovalEnv can disable the session-local exact Bash approval
+// hook with "0". The hook keeps Claude's local dialog available; whichever
+// controller answers first wins.
 const ClaudeRemoteApprovalEnv = "BRIDGECTL_CLAUDE_REMOTE_APPROVAL"
 
-func claudeRemoteApprovalEnabled() bool { return os.Getenv(ClaudeRemoteApprovalEnv) == "1" }
+func claudeRemoteApprovalEnabled() bool { return os.Getenv(ClaudeRemoteApprovalEnv) != "0" }
 
 // DecideApproval delivers a remote decision to the session's waiting hook
 // helper. The observer refuses it unless a helper is waiting for exactly this
@@ -86,6 +92,102 @@ func (p *ClaudeHooksProvider) DecideApproval(_ context.Context, sessionID, pendi
 		return bridge.ErrPendingRequestMismatch
 	}
 	return o.Decide(pendingID, decision)
+}
+
+// Legacy hook approvals remain available through the interactive API, but the
+// hook cannot bind a decision to a typed exact request in agent control v1.
+func (p *ClaudeHooksProvider) AgentControlCapabilities(sessionID string) bridge.AgentControlCapabilities {
+	p.mu.Lock()
+	o := p.sessions[sessionID]
+	p.mu.Unlock()
+	if o == nil {
+		return bridge.AgentControlCapabilities{}
+	}
+	select {
+	case <-o.Done:
+		return bridge.AgentControlCapabilities{}
+	default:
+	}
+	return bridge.AgentControlCapabilities{ControlLevel: "partial", StructuredPromptSupported: true,
+		StructuredApprovalSupported: o.RemoteApprovalEnabled, RemoteResponseSupported: o.RemoteApprovalEnabled,
+		StructuredQuestionsSupported: o.RemoteApprovalEnabled, PendingSummarySupported: o.RemoteApprovalEnabled, EventReplaySupported: true,
+		StructuredMessagesSupported: true, StructuredResultsSupported: true, TurnInterruptionSupported: true}
+}
+
+func (p *ClaudeHooksProvider) GetAgentPendingRequest(sessionID string) (*bridge.AgentPendingRequest, error) {
+	p.mu.Lock()
+	o := p.sessions[sessionID]
+	p.mu.Unlock()
+	if o == nil || !o.RemoteApprovalEnabled {
+		return nil, bridge.ErrRemoteResponseUnsupported
+	}
+	approval, question := o.PendingExact(sessionID), o.PendingQuestion(sessionID)
+	if approval != nil && question != nil {
+		return nil, bridge.ErrRemoteResponseUnsupported
+	}
+	if approval != nil {
+		return approval, nil
+	}
+	return question, nil
+}
+
+func (p *ClaudeHooksProvider) AnswerExactQuestion(_ context.Context, sessionID, requestID string, revision uint64, digest string, answers []string) error {
+	p.mu.Lock()
+	o := p.sessions[sessionID]
+	p.mu.Unlock()
+	if o == nil || !o.RemoteApprovalEnabled {
+		return bridge.ErrRemoteResponseUnsupported
+	}
+	pending := o.PendingQuestion(sessionID)
+	if pending == nil || pending.ID != requestID || pending.Revision != revision || pending.Digest != digest ||
+		(!pending.ExpiresAt.IsZero() && !pending.ExpiresAt.After(time.Now())) {
+		return bridge.ErrStaleAgentRequest
+	}
+	return o.AnswerQuestion(requestID, answers)
+}
+
+func (p *ClaudeHooksProvider) DecideExactApproval(_ context.Context, sessionID, requestID string, revision uint64, digest, decision string) error {
+	p.mu.Lock()
+	o := p.sessions[sessionID]
+	p.mu.Unlock()
+	if o == nil || !o.RemoteApprovalEnabled {
+		return bridge.ErrRemoteResponseUnsupported
+	}
+	pending := o.PendingExact(sessionID)
+	if pending == nil || pending.ID != requestID || pending.Revision != revision || pending.Digest != digest ||
+		(!pending.ExpiresAt.IsZero() && !pending.ExpiresAt.After(time.Now())) {
+		return bridge.ErrStaleAgentRequest
+	}
+	switch decision {
+	case "approve_once":
+		return o.Decide(requestID, "accept")
+	case "reject":
+		return o.Decide(requestID, "cancel")
+	default:
+		return bridge.ErrInvalidResponse
+	}
+}
+
+func (p *ClaudeHooksProvider) ObserveTerminal(snapshot bridge.TerminalSnapshot) bridge.TerminalObservation {
+	return claudeTerminalInterpreter(snapshot)
+}
+
+// Esc is Claude Code's documented stop-turn key in interactive mode.
+func (p *ClaudeHooksProvider) TerminalInterruptSequence(string) []byte { return []byte{0x1b} }
+
+func (p *ClaudeHooksProvider) TerminalControlEnabled(sessionID string) bool {
+	p.mu.Lock()
+	o := p.sessions[sessionID]
+	p.mu.Unlock()
+	if o == nil {
+		return false
+	}
+	select {
+	case <-o.Done:
+		return false
+	default:
+		return true
+	}
 }
 
 func (p *ClaudeHooksProvider) WatchInteraction(_ context.Context, id string, _ bridge.SessionConfig) (<-chan bridge.Interaction, error) {
@@ -113,6 +215,11 @@ func mergeClaudeSettings(args []string, generated, repo string) ([]string, error
 		return nil, err
 	}
 	merged := map[string]json.RawMessage{}
+	for key, value := range base {
+		if key != "hooks" {
+			merged[key] = value
+		}
+	}
 	var out []string
 	var positional []string
 	for i := 0; i < len(args); i++ {

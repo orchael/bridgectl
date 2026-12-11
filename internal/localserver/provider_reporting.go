@@ -13,9 +13,9 @@ func sessionProvider(sc provider.StdioConfig, transport string) bridge.Provider 
 	if transport != "stdio" && !sc.StreamJSON {
 		switch sc.ProviderID {
 		case "claude":
-			return provider.NewClaudeHooksProvider(sc)
+			return provider.NewExecutionModeProvider(provider.NewClaudeHooksProvider(sc), provider.NewClaudeSDKProvider(sc))
 		case "codex", "codex-app-server":
-			return provider.NewCodexAppServerProvider(sc)
+			return provider.NewExecutionModeProvider(provider.NewCodexAppServerProvider(sc), provider.NewCodexDirectProvider(sc))
 		}
 	}
 	if sc.ProviderID == "codex" || sc.ProviderID == "codex-app-server" {
@@ -58,10 +58,10 @@ func presetSessionProvider(sc provider.StdioConfig, transport, agent, preset str
 		if transport == "stdio" {
 			return provider.NewClaudeProvider(sc)
 		}
-		return provider.NewClaudeHooksProvider(sc)
+		return provider.NewPresetExecutionModeProvider(provider.NewClaudeHooksProvider(sc), provider.NewClaudeSDKProvider(sc), preset)
 	}
 	if transport == "stdio" {
 		return provider.NewCodexProvider(sc)
 	}
-	return provider.NewCodexAppServerProvider(sc)
+	return provider.NewPresetExecutionModeProvider(provider.NewCodexAppServerProvider(sc), provider.NewCodexDirectProvider(sc), preset)
 }

@@ -94,12 +94,14 @@ type helloAckPayload struct {
 // docs/control-plane-v1.md) must treat as "no update", never as an implicit
 // Unknown/cleared state.
 type sessionPayload struct {
-	SessionID  string    `json:"session_id"`
-	Provider   string    `json:"provider,omitempty"`
-	ProjectID  string    `json:"project_id,omitempty"`
-	Status     string    `json:"status"`
-	Revision   int64     `json:"revision"`
-	OccurredAt time.Time `json:"occurred_at"`
+	SessionID string `json:"session_id"`
+	Provider  string `json:"provider,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	Status    string `json:"status"`
+	// ActiveTurnID is always present; empty clears the previous live turn.
+	ActiveTurnID string    `json:"active_turn_id"`
+	Revision     int64     `json:"revision"`
+	OccurredAt   time.Time `json:"occurred_at"`
 	// Interaction is nil when this message carries no interaction-state
 	// update (e.g. a pure lifecycle event, or a snapshot for a session whose
 	// interaction state has never actually changed since it was last

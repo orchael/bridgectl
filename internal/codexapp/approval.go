@@ -17,6 +17,9 @@ type commandApprovalParams struct {
 	ItemID             string            `json:"itemId"`
 	Command            string            `json:"command"`
 	Cwd                string            `json:"cwd"`
+	Reason             string            `json:"reason"`
+	CommandActions     json.RawMessage   `json:"commandActions"`
+	ProposedAmendment  json.RawMessage   `json:"proposedExecpolicyAmendment"`
 	AvailableDecisions []json.RawMessage `json:"availableDecisions"`
 	Network            json.RawMessage   `json:"networkApprovalContext"`
 	Permissions        json.RawMessage   `json:"additionalPermissions"`
@@ -146,9 +149,11 @@ func approvalPending(env envelope, p commandApprovalParams) *bridge.PendingReque
 	if len(env.ID) == 0 || p.ItemID == "" || p.TurnID == "" {
 		return nil
 	}
-	// An item can ask more than once; use the RPC identity as well as the thread,
-	// turn and item. Raw provider IDs never become filesystem paths.
-	sum := sha256.Sum256(mustJSON([]string{p.ThreadID, p.TurnID, p.ItemID, string(env.ID)}))
+	// Bind the public request identity to the complete provider request body.
+	// An item can ask more than once or revise its command/scope while keeping
+	// thread, turn and item identifiers. A decision for the old request must
+	// not apply to the revised one. Raw provider IDs never become paths.
+	sum := sha256.Sum256(mustJSON([]string{p.ThreadID, p.TurnID, p.ItemID, string(env.ID), env.Method, string(env.Params)}))
 	summary := "Approval required in Codex"
 	if approvalSupported(env, p) {
 		summary = approvalSummary(p)
@@ -190,12 +195,12 @@ func approvalSupported(env envelope, p commandApprovalParams) bool {
 		return false
 	}
 	if p.AvailableDecisions != nil {
-		accept, cancelled := false, false
+		accept, rejected := false, false
 		for _, raw := range p.AvailableDecisions {
 			accept = accept || string(raw) == `"accept"`
-			cancelled = cancelled || string(raw) == `"cancel"`
+			rejected = rejected || string(raw) == `"cancel"` || string(raw) == `"decline"`
 		}
-		if !accept || !cancelled {
+		if !accept || !rejected {
 			return false
 		}
 	}

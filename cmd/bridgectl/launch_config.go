@@ -30,6 +30,7 @@ type launchSettings struct {
 	} `yaml:"project"`
 	Agent struct {
 		Provider string `yaml:"provider"`
+		Mode     string `yaml:"mode"`
 	} `yaml:"agent"`
 	Bridge struct {
 		Required *bool  `yaml:"required"`
@@ -213,6 +214,7 @@ type userLaunchConfig struct {
 type resolvedLaunch struct {
 	Directory      string
 	Provider       string
+	Mode           string
 	Project        string
 	ProjectAlias   string
 	BridgeRequired bool
@@ -312,6 +314,9 @@ func (s *launchSettings) apply(override launchSettings) {
 	}
 	if override.Agent.Provider != "" {
 		s.Agent.Provider = override.Agent.Provider
+	}
+	if override.Agent.Mode != "" {
+		s.Agent.Mode = override.Agent.Mode
 	}
 	if override.Bridge.Required != nil {
 		s.Bridge.Required = override.Bridge.Required
@@ -481,9 +486,15 @@ func resolveLaunchFor(user *userLaunchConfig, dirArg, projectFlag, providerFlag 
 	if repo != nil {
 		settings.apply(repo.launchSettings)
 	}
-	result := resolvedLaunch{Directory: absDir, Provider: "claude", Project: "local"}
+	result := resolvedLaunch{Directory: absDir, Provider: "claude", Mode: "interactive", Project: "local"}
 	if settings.Agent.Provider != "" {
 		result.Provider = settings.Agent.Provider
+	}
+	if settings.Agent.Mode != "" {
+		result.Mode = settings.Agent.Mode
+	}
+	if result.Mode != "interactive" && result.Mode != "structured" {
+		return resolvedLaunch{}, fmt.Errorf("agent.mode must be interactive or structured, got %q", result.Mode)
 	}
 	if settings.Project.ID != "" {
 		result.Project = settings.Project.ID

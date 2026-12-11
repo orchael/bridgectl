@@ -96,6 +96,39 @@ func (p *responseTestProvider) SendInstruction(context.Context, string, string) 
 	p.calls++
 	return nil
 }
+func (p *responseTestProvider) InterruptTurn(context.Context, string, string) error {
+	p.calls++
+	return nil
+}
+
+func TestInterruptTurnKeepsSessionAndWriterOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state SessionState
+		write string
+		want  error
+	}{
+		{"active", SessionStateRunning, "", nil},
+		{"local writer", SessionStateAttached, "local", ErrWriterConflict},
+		{"stopped", SessionStateStopped, "", ErrSessionNotRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &responseTestProvider{}
+			m := &managedSession{provider: p, info: SessionInfo{State: tc.state, ActiveWriterClientID: tc.write}}
+			s := &Supervisor{sessions: map[string]*managedSession{"s": m}}
+			err := s.InterruptTurn(context.Background(), "s", "turn-1")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v want %v", err, tc.want)
+			}
+			if tc.want == nil && (p.calls != 1 || m.info.State != tc.state) {
+				t.Fatal("interrupt must not stop session")
+			}
+			if tc.want != nil && p.calls != 0 {
+				t.Fatal("rejected interrupt reached provider")
+			}
+		})
+	}
+}
 func TestMAR95InstructionWriterOwnership(t *testing.T) {
 	for _, writer := range []string{"", "local"} {
 		p := &responseTestProvider{}

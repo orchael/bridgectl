@@ -33,6 +33,86 @@ func permissionInput(command string) string {
 	return string(b)
 }
 
+func TestRemoteQuestionUsesOriginalToolInput(t *testing.T) {
+	o, cancel := remoteObserver(t)
+	defer cancel()
+	input := `{"session_id":"s","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_use_id":"tool-q","tool_input":{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Blue","description":"Blue color"},{"label":"Green","description":"Green color"}],"multiSelect":false}]}}`
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- ReportTo(context.Background(), o.ConfigPath, strings.NewReader(input), &out) }()
+	u := nextUpdate(t, o)
+	if u.Pending == nil || u.State != bridge.InteractionWaitingForInput {
+		t.Fatalf("pending = %+v", u)
+	}
+	request := o.PendingQuestion("session")
+	if request == nil || request.Question != "Which color?" || request.ID != u.Pending.ID || len(request.Choices) != 2 || request.Choices[0] != "Blue" {
+		t.Fatalf("question = %+v", request)
+	}
+	if err := o.AnswerQuestion(request.ID, []string{"Unknown"}); err != nil {
+		t.Fatalf("free text answer: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Output struct {
+			Event    string `json:"hookEventName"`
+			Decision struct {
+				Behavior string `json:"behavior"`
+				Input    struct {
+					Questions []hookQuestion    `json:"questions"`
+					Answers   map[string]string `json:"answers"`
+				} `json:"updatedInput"`
+			} `json:"decision"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Output.Event != "PermissionRequest" || result.Output.Decision.Behavior != "allow" || result.Output.Decision.Input.Answers["Which color?"] != "Unknown" || len(result.Output.Decision.Input.Questions) != 1 {
+		t.Fatalf("hook output = %+v", result)
+	}
+	if err := o.AnswerQuestion(request.ID, []string{"Blue"}); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
+		t.Fatalf("duplicate answer = %v", err)
+	}
+}
+
+func TestRemoteQuestionDeliversLongEscapedAnswer(t *testing.T) {
+	o, cancel := remoteObserver(t)
+	defer cancel()
+	input := `{"session_id":"s","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_use_id":"tool-q","tool_input":{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":false}]}}`
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- ReportTo(context.Background(), o.ConfigPath, strings.NewReader(input), &out) }()
+	_ = nextUpdate(t, o)
+	request := o.PendingQuestion("session")
+	if request == nil {
+		t.Fatal("question missing")
+	}
+	answer := strings.Repeat("<blue&>", 1000) // JSON escaping exceeds the old 4 KiB decoder cap.
+	if err := o.AnswerQuestion(request.ID, []string{answer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), answer) {
+		// Encoding may escape HTML characters; compare the decoded answer.
+		var result struct {
+			Output struct {
+				Decision struct {
+					Input struct {
+						Answers map[string]string `json:"answers"`
+					} `json:"updatedInput"`
+				} `json:"decision"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Output.Decision.Input.Answers["Which color?"] != answer {
+			t.Fatalf("long answer was not delivered: %v", err)
+		}
+	}
+}
+
 func nextUpdate(t *testing.T, o *Observer) bridge.Interaction {
 	t.Helper()
 	select {
@@ -364,7 +444,7 @@ func TestDecisionAfterCancellationIsNotAcknowledged(t *testing.T) {
 		o.mu.Unlock()
 		t.Fatal("waiter missing")
 	}
-	w.decision <- "cancel"
+	w.decision <- remoteDecision{Decision: "cancel"}
 	o.mu.Unlock()
 	select {
 	case delivered := <-w.ack:

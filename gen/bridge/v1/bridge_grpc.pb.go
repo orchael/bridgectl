@@ -19,20 +19,29 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	BridgeService_StartSession_FullMethodName    = "/bridge.v1.BridgeService/StartSession"
-	BridgeService_StopSession_FullMethodName     = "/bridge.v1.BridgeService/StopSession"
-	BridgeService_GetSession_FullMethodName      = "/bridge.v1.BridgeService/GetSession"
-	BridgeService_ListSessions_FullMethodName    = "/bridge.v1.BridgeService/ListSessions"
-	BridgeService_DiagnoseSession_FullMethodName = "/bridge.v1.BridgeService/DiagnoseSession"
-	BridgeService_AttachSession_FullMethodName   = "/bridge.v1.BridgeService/AttachSession"
-	BridgeService_WriteInput_FullMethodName      = "/bridge.v1.BridgeService/WriteInput"
-	BridgeService_ResizeSession_FullMethodName   = "/bridge.v1.BridgeService/ResizeSession"
-	BridgeService_ClaimWriter_FullMethodName     = "/bridge.v1.BridgeService/ClaimWriter"
-	BridgeService_ReleaseWriter_FullMethodName   = "/bridge.v1.BridgeService/ReleaseWriter"
-	BridgeService_Health_FullMethodName          = "/bridge.v1.BridgeService/Health"
-	BridgeService_ListProviders_FullMethodName   = "/bridge.v1.BridgeService/ListProviders"
-	BridgeService_RegisterJWTKey_FullMethodName  = "/bridge.v1.BridgeService/RegisterJWTKey"
-	BridgeService_EnrollClient_FullMethodName    = "/bridge.v1.BridgeService/EnrollClient"
+	BridgeService_StartSession_FullMethodName           = "/bridge.v1.BridgeService/StartSession"
+	BridgeService_StopSession_FullMethodName            = "/bridge.v1.BridgeService/StopSession"
+	BridgeService_GetSession_FullMethodName             = "/bridge.v1.BridgeService/GetSession"
+	BridgeService_GetAgentCapabilities_FullMethodName   = "/bridge.v1.BridgeService/GetAgentCapabilities"
+	BridgeService_InterruptTurn_FullMethodName          = "/bridge.v1.BridgeService/InterruptTurn"
+	BridgeService_GetAgentEvents_FullMethodName         = "/bridge.v1.BridgeService/GetAgentEvents"
+	BridgeService_GetAgentTurnResult_FullMethodName     = "/bridge.v1.BridgeService/GetAgentTurnResult"
+	BridgeService_SendAgentPrompt_FullMethodName        = "/bridge.v1.BridgeService/SendAgentPrompt"
+	BridgeService_GetAgentPrompt_FullMethodName         = "/bridge.v1.BridgeService/GetAgentPrompt"
+	BridgeService_GetAgentPendingRequest_FullMethodName = "/bridge.v1.BridgeService/GetAgentPendingRequest"
+	BridgeService_DecideAgentApproval_FullMethodName    = "/bridge.v1.BridgeService/DecideAgentApproval"
+	BridgeService_AnswerAgentQuestion_FullMethodName    = "/bridge.v1.BridgeService/AnswerAgentQuestion"
+	BridgeService_ListSessions_FullMethodName           = "/bridge.v1.BridgeService/ListSessions"
+	BridgeService_DiagnoseSession_FullMethodName        = "/bridge.v1.BridgeService/DiagnoseSession"
+	BridgeService_AttachSession_FullMethodName          = "/bridge.v1.BridgeService/AttachSession"
+	BridgeService_WriteInput_FullMethodName             = "/bridge.v1.BridgeService/WriteInput"
+	BridgeService_ResizeSession_FullMethodName          = "/bridge.v1.BridgeService/ResizeSession"
+	BridgeService_ClaimWriter_FullMethodName            = "/bridge.v1.BridgeService/ClaimWriter"
+	BridgeService_ReleaseWriter_FullMethodName          = "/bridge.v1.BridgeService/ReleaseWriter"
+	BridgeService_Health_FullMethodName                 = "/bridge.v1.BridgeService/Health"
+	BridgeService_ListProviders_FullMethodName          = "/bridge.v1.BridgeService/ListProviders"
+	BridgeService_RegisterJWTKey_FullMethodName         = "/bridge.v1.BridgeService/RegisterJWTKey"
+	BridgeService_EnrollClient_FullMethodName           = "/bridge.v1.BridgeService/EnrollClient"
 )
 
 // BridgeServiceClient is the client API for BridgeService service.
@@ -42,6 +51,17 @@ type BridgeServiceClient interface {
 	StartSession(ctx context.Context, in *StartSessionRequest, opts ...grpc.CallOption) (*StartSessionResponse, error)
 	StopSession(ctx context.Context, in *StopSessionRequest, opts ...grpc.CallOption) (*StopSessionResponse, error)
 	GetSession(ctx context.Context, in *GetSessionRequest, opts ...grpc.CallOption) (*GetSessionResponse, error)
+	// Structured control is separate from PTY input. Capabilities are scoped to
+	// the running provider instance and fail closed after disconnection.
+	GetAgentCapabilities(ctx context.Context, in *GetAgentCapabilitiesRequest, opts ...grpc.CallOption) (*GetAgentCapabilitiesResponse, error)
+	InterruptTurn(ctx context.Context, in *InterruptTurnRequest, opts ...grpc.CallOption) (*InterruptTurnResponse, error)
+	GetAgentEvents(ctx context.Context, in *GetAgentEventsRequest, opts ...grpc.CallOption) (*GetAgentEventsResponse, error)
+	GetAgentTurnResult(ctx context.Context, in *GetAgentTurnResultRequest, opts ...grpc.CallOption) (*AgentTurnResult, error)
+	SendAgentPrompt(ctx context.Context, in *SendAgentPromptRequest, opts ...grpc.CallOption) (*AgentPromptState, error)
+	GetAgentPrompt(ctx context.Context, in *GetAgentPromptRequest, opts ...grpc.CallOption) (*AgentPromptState, error)
+	GetAgentPendingRequest(ctx context.Context, in *GetAgentPendingRequestRequest, opts ...grpc.CallOption) (*GetAgentPendingRequestResponse, error)
+	DecideAgentApproval(ctx context.Context, in *DecideAgentApprovalRequest, opts ...grpc.CallOption) (*DecideAgentApprovalResponse, error)
+	AnswerAgentQuestion(ctx context.Context, in *AnswerAgentQuestionRequest, opts ...grpc.CallOption) (*AnswerAgentQuestionResponse, error)
 	ListSessions(ctx context.Context, in *ListSessionsRequest, opts ...grpc.CallOption) (*ListSessionsResponse, error)
 	// DiagnoseSession returns the bounded, versioned diagnostic snapshot of a
 	// session (see docs/agent-diagnostics.md). The daemon builds it from its own
@@ -105,6 +125,96 @@ func (c *bridgeServiceClient) GetSession(ctx context.Context, in *GetSessionRequ
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSessionResponse)
 	err := c.cc.Invoke(ctx, BridgeService_GetSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) GetAgentCapabilities(ctx context.Context, in *GetAgentCapabilitiesRequest, opts ...grpc.CallOption) (*GetAgentCapabilitiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAgentCapabilitiesResponse)
+	err := c.cc.Invoke(ctx, BridgeService_GetAgentCapabilities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) InterruptTurn(ctx context.Context, in *InterruptTurnRequest, opts ...grpc.CallOption) (*InterruptTurnResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InterruptTurnResponse)
+	err := c.cc.Invoke(ctx, BridgeService_InterruptTurn_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) GetAgentEvents(ctx context.Context, in *GetAgentEventsRequest, opts ...grpc.CallOption) (*GetAgentEventsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAgentEventsResponse)
+	err := c.cc.Invoke(ctx, BridgeService_GetAgentEvents_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) GetAgentTurnResult(ctx context.Context, in *GetAgentTurnResultRequest, opts ...grpc.CallOption) (*AgentTurnResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AgentTurnResult)
+	err := c.cc.Invoke(ctx, BridgeService_GetAgentTurnResult_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) SendAgentPrompt(ctx context.Context, in *SendAgentPromptRequest, opts ...grpc.CallOption) (*AgentPromptState, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AgentPromptState)
+	err := c.cc.Invoke(ctx, BridgeService_SendAgentPrompt_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) GetAgentPrompt(ctx context.Context, in *GetAgentPromptRequest, opts ...grpc.CallOption) (*AgentPromptState, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AgentPromptState)
+	err := c.cc.Invoke(ctx, BridgeService_GetAgentPrompt_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) GetAgentPendingRequest(ctx context.Context, in *GetAgentPendingRequestRequest, opts ...grpc.CallOption) (*GetAgentPendingRequestResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAgentPendingRequestResponse)
+	err := c.cc.Invoke(ctx, BridgeService_GetAgentPendingRequest_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) DecideAgentApproval(ctx context.Context, in *DecideAgentApprovalRequest, opts ...grpc.CallOption) (*DecideAgentApprovalResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DecideAgentApprovalResponse)
+	err := c.cc.Invoke(ctx, BridgeService_DecideAgentApproval_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bridgeServiceClient) AnswerAgentQuestion(ctx context.Context, in *AnswerAgentQuestionRequest, opts ...grpc.CallOption) (*AnswerAgentQuestionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AnswerAgentQuestionResponse)
+	err := c.cc.Invoke(ctx, BridgeService_AnswerAgentQuestion_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +347,17 @@ type BridgeServiceServer interface {
 	StartSession(context.Context, *StartSessionRequest) (*StartSessionResponse, error)
 	StopSession(context.Context, *StopSessionRequest) (*StopSessionResponse, error)
 	GetSession(context.Context, *GetSessionRequest) (*GetSessionResponse, error)
+	// Structured control is separate from PTY input. Capabilities are scoped to
+	// the running provider instance and fail closed after disconnection.
+	GetAgentCapabilities(context.Context, *GetAgentCapabilitiesRequest) (*GetAgentCapabilitiesResponse, error)
+	InterruptTurn(context.Context, *InterruptTurnRequest) (*InterruptTurnResponse, error)
+	GetAgentEvents(context.Context, *GetAgentEventsRequest) (*GetAgentEventsResponse, error)
+	GetAgentTurnResult(context.Context, *GetAgentTurnResultRequest) (*AgentTurnResult, error)
+	SendAgentPrompt(context.Context, *SendAgentPromptRequest) (*AgentPromptState, error)
+	GetAgentPrompt(context.Context, *GetAgentPromptRequest) (*AgentPromptState, error)
+	GetAgentPendingRequest(context.Context, *GetAgentPendingRequestRequest) (*GetAgentPendingRequestResponse, error)
+	DecideAgentApproval(context.Context, *DecideAgentApprovalRequest) (*DecideAgentApprovalResponse, error)
+	AnswerAgentQuestion(context.Context, *AnswerAgentQuestionRequest) (*AnswerAgentQuestionResponse, error)
 	ListSessions(context.Context, *ListSessionsRequest) (*ListSessionsResponse, error)
 	// DiagnoseSession returns the bounded, versioned diagnostic snapshot of a
 	// session (see docs/agent-diagnostics.md). The daemon builds it from its own
@@ -284,6 +405,33 @@ func (UnimplementedBridgeServiceServer) StopSession(context.Context, *StopSessio
 }
 func (UnimplementedBridgeServiceServer) GetSession(context.Context, *GetSessionRequest) (*GetSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetSession not implemented")
+}
+func (UnimplementedBridgeServiceServer) GetAgentCapabilities(context.Context, *GetAgentCapabilitiesRequest) (*GetAgentCapabilitiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAgentCapabilities not implemented")
+}
+func (UnimplementedBridgeServiceServer) InterruptTurn(context.Context, *InterruptTurnRequest) (*InterruptTurnResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InterruptTurn not implemented")
+}
+func (UnimplementedBridgeServiceServer) GetAgentEvents(context.Context, *GetAgentEventsRequest) (*GetAgentEventsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAgentEvents not implemented")
+}
+func (UnimplementedBridgeServiceServer) GetAgentTurnResult(context.Context, *GetAgentTurnResultRequest) (*AgentTurnResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAgentTurnResult not implemented")
+}
+func (UnimplementedBridgeServiceServer) SendAgentPrompt(context.Context, *SendAgentPromptRequest) (*AgentPromptState, error) {
+	return nil, status.Error(codes.Unimplemented, "method SendAgentPrompt not implemented")
+}
+func (UnimplementedBridgeServiceServer) GetAgentPrompt(context.Context, *GetAgentPromptRequest) (*AgentPromptState, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAgentPrompt not implemented")
+}
+func (UnimplementedBridgeServiceServer) GetAgentPendingRequest(context.Context, *GetAgentPendingRequestRequest) (*GetAgentPendingRequestResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAgentPendingRequest not implemented")
+}
+func (UnimplementedBridgeServiceServer) DecideAgentApproval(context.Context, *DecideAgentApprovalRequest) (*DecideAgentApprovalResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DecideAgentApproval not implemented")
+}
+func (UnimplementedBridgeServiceServer) AnswerAgentQuestion(context.Context, *AnswerAgentQuestionRequest) (*AnswerAgentQuestionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AnswerAgentQuestion not implemented")
 }
 func (UnimplementedBridgeServiceServer) ListSessions(context.Context, *ListSessionsRequest) (*ListSessionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListSessions not implemented")
@@ -389,6 +537,168 @@ func _BridgeService_GetSession_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(BridgeServiceServer).GetSession(ctx, req.(*GetSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_GetAgentCapabilities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAgentCapabilitiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).GetAgentCapabilities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_GetAgentCapabilities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).GetAgentCapabilities(ctx, req.(*GetAgentCapabilitiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_InterruptTurn_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InterruptTurnRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).InterruptTurn(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_InterruptTurn_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).InterruptTurn(ctx, req.(*InterruptTurnRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_GetAgentEvents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAgentEventsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).GetAgentEvents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_GetAgentEvents_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).GetAgentEvents(ctx, req.(*GetAgentEventsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_GetAgentTurnResult_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAgentTurnResultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).GetAgentTurnResult(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_GetAgentTurnResult_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).GetAgentTurnResult(ctx, req.(*GetAgentTurnResultRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_SendAgentPrompt_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendAgentPromptRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).SendAgentPrompt(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_SendAgentPrompt_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).SendAgentPrompt(ctx, req.(*SendAgentPromptRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_GetAgentPrompt_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAgentPromptRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).GetAgentPrompt(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_GetAgentPrompt_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).GetAgentPrompt(ctx, req.(*GetAgentPromptRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_GetAgentPendingRequest_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAgentPendingRequestRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).GetAgentPendingRequest(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_GetAgentPendingRequest_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).GetAgentPendingRequest(ctx, req.(*GetAgentPendingRequestRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_DecideAgentApproval_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DecideAgentApprovalRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).DecideAgentApproval(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_DecideAgentApproval_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).DecideAgentApproval(ctx, req.(*DecideAgentApprovalRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BridgeService_AnswerAgentQuestion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AnswerAgentQuestionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BridgeServiceServer).AnswerAgentQuestion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BridgeService_AnswerAgentQuestion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BridgeServiceServer).AnswerAgentQuestion(ctx, req.(*AnswerAgentQuestionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -602,6 +912,42 @@ var BridgeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSession",
 			Handler:    _BridgeService_GetSession_Handler,
+		},
+		{
+			MethodName: "GetAgentCapabilities",
+			Handler:    _BridgeService_GetAgentCapabilities_Handler,
+		},
+		{
+			MethodName: "InterruptTurn",
+			Handler:    _BridgeService_InterruptTurn_Handler,
+		},
+		{
+			MethodName: "GetAgentEvents",
+			Handler:    _BridgeService_GetAgentEvents_Handler,
+		},
+		{
+			MethodName: "GetAgentTurnResult",
+			Handler:    _BridgeService_GetAgentTurnResult_Handler,
+		},
+		{
+			MethodName: "SendAgentPrompt",
+			Handler:    _BridgeService_SendAgentPrompt_Handler,
+		},
+		{
+			MethodName: "GetAgentPrompt",
+			Handler:    _BridgeService_GetAgentPrompt_Handler,
+		},
+		{
+			MethodName: "GetAgentPendingRequest",
+			Handler:    _BridgeService_GetAgentPendingRequest_Handler,
+		},
+		{
+			MethodName: "DecideAgentApproval",
+			Handler:    _BridgeService_DecideAgentApproval_Handler,
+		},
+		{
+			MethodName: "AnswerAgentQuestion",
+			Handler:    _BridgeService_AnswerAgentQuestion_Handler,
 		},
 		{
 			MethodName: "ListSessions",

@@ -297,6 +297,9 @@ type SessionInfo struct {
 	ActiveWriterClientID string
 	// ObserverCount is the number of read-only observer clients currently attached.
 	ObserverCount int
+	// ActiveTurnID is a live provider identifier for request-bound interruption.
+	// It is never persisted as a resumable turn after process restart.
+	ActiveTurnID string `json:"-"`
 	// Interaction is the session's current authoritative interaction state.
 	// It is a distinct axis from State (runtime lifecycle) and is never
 	// inferred from it; see interaction.go.

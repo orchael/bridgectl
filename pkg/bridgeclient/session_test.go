@@ -13,6 +13,7 @@ import (
 )
 
 type fakeRPCClient struct {
+	bridgev1.BridgeServiceClient
 	startResp     *bridgev1.StartSessionResponse
 	stopResp      *bridgev1.StopSessionResponse
 	getResp       *bridgev1.GetSessionResponse
@@ -34,6 +35,12 @@ func (f *fakeRPCClient) StopSession(context.Context, *bridgev1.StopSessionReques
 }
 func (f *fakeRPCClient) GetSession(context.Context, *bridgev1.GetSessionRequest, ...grpc.CallOption) (*bridgev1.GetSessionResponse, error) {
 	return f.getResp, f.err
+}
+func (f *fakeRPCClient) GetAgentCapabilities(context.Context, *bridgev1.GetAgentCapabilitiesRequest, ...grpc.CallOption) (*bridgev1.GetAgentCapabilitiesResponse, error) {
+	return nil, f.err
+}
+func (f *fakeRPCClient) InterruptTurn(context.Context, *bridgev1.InterruptTurnRequest, ...grpc.CallOption) (*bridgev1.InterruptTurnResponse, error) {
+	return nil, f.err
 }
 func (f *fakeRPCClient) DiagnoseSession(context.Context, *bridgev1.DiagnoseSessionRequest, ...grpc.CallOption) (*bridgev1.DiagnoseSessionResponse, error) {
 	return f.diagnoseResp, f.err

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/creack/pty"
@@ -167,20 +168,24 @@ func (s *Supervisor) acquireReuse(ctx context.Context, key string) (func(), erro
 }
 
 type managedSession struct {
-	mu             sync.Mutex
-	persistMu      sync.Mutex // orders initial and terminal store writes without blocking session state
-	telemetryMu    sync.Mutex
-	info           SessionInfo
-	startConfig    SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
-	provider       Provider
-	cmd            *exec.Cmd
-	ptmx           *os.File       // non-nil for PTY-backed sessions
-	stdin          io.WriteCloser // non-nil for stream-JSON sessions
-	streamJSON     bool           // true when provider uses stream-JSON mode
-	buf            *ByteBuffer
-	cancel         context.CancelFunc
-	stopGrace      time.Duration
-	lastActivity   time.Time
+	mu           sync.Mutex
+	inputMu      sync.Mutex // serializes local and remote PTY writes
+	persistMu    sync.Mutex // orders initial and terminal store writes without blocking session state
+	telemetryMu  sync.Mutex
+	info         SessionInfo
+	startConfig  SessionConfig // the SessionConfig Start was called with, for InteractionWatcher
+	provider     Provider
+	cmd          *exec.Cmd
+	ptmx         *os.File       // non-nil for PTY-backed sessions
+	stdin        io.WriteCloser // non-nil for stream-JSON sessions
+	streamJSON   bool           // true when provider uses stream-JSON mode
+	buf          *ByteBuffer
+	cancel       context.CancelFunc
+	stopGrace    time.Duration
+	lastActivity time.Time
+	// Provider event sinks can run while a control operation holds ms.mu.
+	// Record activity without taking that mutex to avoid callback deadlock.
+	lastAgentEvent *atomic.Int64
 	forceStop      bool
 	recovered      bool
 	readerDone     chan struct{}
@@ -197,7 +202,9 @@ type managedSession struct {
 
 	// screen tracks the current PTY screen for gap checkpoints. Nil for
 	// stream-JSON, recovered and history sessions. Protected by ms.mu.
-	screen *liveScreen
+	screen             *liveScreen
+	terminalTurn       *terminalTurnCorrelation
+	terminalInputDirty bool // local input may have left an unsubmitted draft
 }
 
 func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTimeout time.Duration, opts ...SupervisorOption) *Supervisor {
@@ -533,7 +540,15 @@ func (s *Supervisor) reapIdleSessions() {
 	s.mu.RLock()
 	for id, ms := range s.sessions {
 		ms.mu.Lock()
-		if ms.info.State == SessionStateRunning && len(ms.observers) == 0 && time.Since(ms.lastActivity) > s.idleTimeout {
+		agentBusy := ms.info.ActiveTurnID != "" || ms.info.Interaction.State == InteractionWorking ||
+			ms.info.Interaction.State == InteractionWaitingForInput || ms.info.Interaction.State == InteractionWaitingForApproval
+		lastActivity := ms.lastActivity
+		if ms.lastAgentEvent != nil {
+			if eventTime := ms.lastAgentEvent.Load(); eventTime > lastActivity.UnixNano() {
+				lastActivity = time.Unix(0, eventTime)
+			}
+		}
+		if ms.info.State == SessionStateRunning && len(ms.observers) == 0 && !agentBusy && time.Since(lastActivity) > s.idleTimeout {
 			idle = append(idle, id)
 		}
 		ms.mu.Unlock()
@@ -548,7 +563,7 @@ func (s *Supervisor) reapIdleSessions() {
 // resolveProvider tries the primary provider ID, then each fallback in order,
 // returning the first one that is registered and passes its Health check. If
 // no candidate succeeds, the last error is returned.
-func (s *Supervisor) resolveProvider(ctx context.Context, primary string, fallbacks []string, env []string) (Provider, error) {
+func (s *Supervisor) resolveProvider(ctx context.Context, primary string, fallbacks []string, env []string, mode string) (Provider, error) {
 	candidates := make([]string, 0, 1+len(fallbacks))
 	candidates = append(candidates, primary)
 	candidates = append(candidates, fallbacks...)
@@ -560,7 +575,18 @@ func (s *Supervisor) resolveProvider(ctx context.Context, primary string, fallba
 			continue
 		}
 		var healthErr error
-		if hp, ok := p.(EnvHealthProvider); ok && env != nil {
+		if mode == "structured" {
+			selector, ok := p.(interface{ SupportsExecutionMode(string) bool })
+			if !ok || !selector.SupportsExecutionMode(mode) {
+				lastErr = fmt.Errorf("%w: provider %s has no structured execution mode", ErrRemoteResponseUnsupported, id)
+				continue
+			}
+		}
+		if hp, ok := p.(interface {
+			HealthForMode(context.Context, string, []string) error
+		}); ok {
+			healthErr = hp.HealthForMode(ctx, mode, env)
+		} else if hp, ok := p.(EnvHealthProvider); ok && env != nil {
 			healthErr = hp.HealthWithEnv(ctx, env)
 		} else {
 			healthErr = p.Health(ctx)
@@ -729,10 +755,18 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		// inject into the child. Do not select a fallback provider here.
 		provider, err = s.registry.Get(cfg.Options["provider"])
 	} else {
-		provider, err = s.resolveProvider(ctx, cfg.Options["provider"], cfg.Fallbacks, cfg.Env)
+		provider, err = s.resolveProvider(ctx, cfg.Options["provider"], cfg.Fallbacks, cfg.Env, cfg.Options["execution_mode"])
 	}
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Options["execution_mode"] == "structured" {
+		selector, ok := provider.(interface{ SupportsExecutionMode(string) bool })
+		if !ok || !selector.SupportsExecutionMode("structured") {
+			return nil, fmt.Errorf("%w: provider %s has no structured execution mode", ErrRemoteResponseUnsupported, provider.ID())
+		}
+	} else if cfg.Options["execution_mode"] != "" && cfg.Options["execution_mode"] != "interactive" {
+		return nil, ErrInvalidArgument
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -754,6 +788,8 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		cancel()
 		return nil, err
 	}
+	agentActivity := new(atomic.Int64)
+	s.bindAgentEventSink(provider, cfg.SessionID, agentActivity)
 	if len(secretWrapper) > 0 {
 		if err := validateProviderExecutable(cmd.Path); err != nil {
 			cancel()
@@ -808,16 +844,17 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 			},
 			InteractionCapabilities: interactionCaps,
 		},
-		startConfig:  storedCfg,
-		provider:     provider,
-		cmd:          cmd,
-		streamJSON:   useStreamJSON,
-		stripANSI:    stripANSI,
-		buf:          NewByteBuffer(s.bufSize),
-		cancel:       cancel,
-		stopGrace:    provider.StopGrace(),
-		lastActivity: time.Now(),
-		readerDone:   make(chan struct{}),
+		startConfig:    storedCfg,
+		provider:       provider,
+		cmd:            cmd,
+		streamJSON:     useStreamJSON,
+		stripANSI:      stripANSI,
+		buf:            NewByteBuffer(s.bufSize),
+		cancel:         cancel,
+		stopGrace:      provider.StopGrace(),
+		lastActivity:   time.Now(),
+		lastAgentEvent: agentActivity,
+		readerDone:     make(chan struct{}),
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -908,7 +945,33 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 		ms.persistMu.Lock()
 		go s.waitLoop(ms)
 	}
-	s.startInteractionWatcher(sessionCtx, provider, ms, cfg)
+	if cfg.Options["execution_mode"] == "structured" {
+		watcher, ok := provider.(InteractionWatcher)
+		if !ok {
+			ms.mu.Lock()
+			ms.info.State, ms.info.Error = SessionStateFailed, "structured provider has no interaction watcher"
+			failed := ms.info
+			ms.mu.Unlock()
+			s.persistSession(failed)
+			ms.persistMu.Unlock()
+			cancel()
+			return nil, ErrRemoteResponseUnsupported
+		}
+		updates, watchErr := watcher.WatchInteraction(sessionCtx, cfg.SessionID, cfg)
+		if watchErr != nil {
+			ms.mu.Lock()
+			ms.info.State, ms.info.Error = SessionStateFailed, watchErr.Error()
+			failed := ms.info
+			ms.mu.Unlock()
+			s.persistSession(failed)
+			ms.persistMu.Unlock()
+			cancel()
+			return nil, fmt.Errorf("structured provider initialization: %w", watchErr)
+		}
+		s.consumeInteractionUpdates(sessionCtx, cfg.SessionID, updates)
+	} else {
+		s.startInteractionWatcher(sessionCtx, provider, ms, cfg)
+	}
 
 	ms.mu.Lock()
 	info := ms.info
@@ -916,6 +979,23 @@ func (s *Supervisor) Start(ctx context.Context, cfg SessionConfig) (*SessionInfo
 	s.persistSession(info)
 	ms.persistMu.Unlock()
 	return &info, nil
+}
+
+func (s *Supervisor) bindAgentEventSink(provider Provider, sessionID string, activity *atomic.Int64) {
+	sinkProvider, ok := provider.(AgentEventSinkProvider)
+	if !ok {
+		return
+	}
+	if _, durable := s.store.(AgentEventStore); !durable {
+		return
+	}
+	sinkProvider.SetAgentEventSink(sessionID, func(event AgentEvent) error {
+		_, err := s.AppendAgentEvent(event)
+		if err == nil {
+			activity.Store(time.Now().UnixNano())
+		}
+		return err
+	})
 }
 
 func validateProviderExecutable(path string) error {
@@ -1182,9 +1262,8 @@ func (s *Supervisor) observeStreamJSONInteraction(ms *managedSession, eventType 
 
 // startInteractionWatcher launches provider's InteractionWatcher, if it
 // implements one, and forwards every value it emits into UpdateInteraction.
-// A watcher that fails to start (e.g. its companion connection never comes
-// up) only logs — it never fails or delays session startup, matching every
-// other optional-observer path in this file (control, telemetry).
+// Interactive watchers are optional observers. Structured mode starts its
+// watcher synchronously in Start because control readiness is mandatory.
 func (s *Supervisor) startInteractionWatcher(ctx context.Context, provider Provider, ms *managedSession, cfg SessionConfig) {
 	watcher, ok := provider.(InteractionWatcher)
 	if !ok {
@@ -1197,20 +1276,28 @@ func (s *Supervisor) startInteractionWatcher(ctx context.Context, provider Provi
 			slog.Debug("interaction watcher failed to start", "session_id", sessionID, "error", err)
 			return
 		}
-		for {
-			select {
-			case interaction, ok := <-ch:
-				if !ok {
-					return
-				}
-				if updErr := s.UpdateInteraction(sessionID, interaction); updErr != nil {
-					slog.Debug("interaction watcher update failed", "session_id", sessionID, "error", updErr)
-				}
-			case <-ctx.Done():
+		s.consumeInteractionUpdatesLoop(ctx, sessionID, ch)
+	}()
+}
+
+func (s *Supervisor) consumeInteractionUpdates(ctx context.Context, sessionID string, ch <-chan Interaction) {
+	go s.consumeInteractionUpdatesLoop(ctx, sessionID, ch)
+}
+
+func (s *Supervisor) consumeInteractionUpdatesLoop(ctx context.Context, sessionID string, ch <-chan Interaction) {
+	for {
+		select {
+		case interaction, ok := <-ch:
+			if !ok {
 				return
 			}
+			if updErr := s.UpdateInteraction(sessionID, interaction); updErr != nil {
+				slog.Debug("interaction watcher update failed", "session_id", sessionID, "error", updErr)
+			}
+		case <-ctx.Done():
+			return
 		}
-	}()
+	}
 }
 
 func signalReaderDone(ms *managedSession) {
@@ -1350,11 +1437,12 @@ func (s *Supervisor) waitLoop(ms *managedSession) {
 
 	ms.mu.Lock()
 	stopping := ms.info.State == SessionStateStopping
+	startupFailed := ms.info.State == SessionStateFailed
 	ms.info.StoppedAt = nowUTC()
 	ms.info.ExitRecorded = true
 	ms.info.ExitCode = exitCode
 	ms.info.ProcessID = 0
-	if err != nil && !ms.forceStop && !stopping {
+	if startupFailed || err != nil && !ms.forceStop && !stopping {
 		ms.info.State = SessionStateFailed
 		if ms.info.Error == "" {
 			ms.info.Error = err.Error()
@@ -1494,6 +1582,8 @@ func (s *Supervisor) WriteInput(sessionID, clientID string, data []byte) (int, e
 	if !ok {
 		return 0, fmt.Errorf("%w: %q", ErrSessionNotFound, sessionID)
 	}
+	ms.inputMu.Lock()
+	defer ms.inputMu.Unlock()
 	ms.mu.Lock()
 	if ms.recovered {
 		ms.mu.Unlock()
@@ -1511,6 +1601,16 @@ func (s *Supervisor) WriteInput(sessionID, clientID string, data []byte) (int, e
 		ms.mu.Unlock()
 		return 0, ErrClientMismatch
 	}
+	if turn := ms.terminalTurn; turn != nil {
+		// A human now owns the terminal. Keep the remote prompt's durable
+		// delivery record, but stop attributing subsequent hooks to it.
+		ms.terminalTurn = nil
+		ms.refreshActiveTurnLocked()
+		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: sessionID, Provider: ms.info.Provider,
+			TaskID: turn.taskID, PromptID: turn.promptID, TurnID: turn.turnID,
+			Source: "bridgectl", Type: "agent.error", Payload: map[string]string{"code": "local_takeover"}})
+	}
+	ms.terminalInputDirty = true
 	ms.lastActivity = time.Now()
 	streamJSON := ms.streamJSON
 	stdin := ms.stdin
@@ -1577,10 +1677,129 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 		}
 	}
 	ms.info.Interaction = next
+	observeRejectedTurn := ""
+	observeStopTurn := ""
+	var observeStopSequence uint64
+	var observeStopRevision uint64
+	if next.Evidence.Source == "claude-hooks" && next.Evidence.Signal == "SessionStart" {
+		ms.terminalInputDirty = false
+	}
+	if turn := ms.terminalTurn; turn != nil && next.Evidence.Source == "claude-hooks" {
+		if next.EffectiveState() == InteractionWorking && next.Evidence.Signal != "Stop" {
+			turn.stopPending = false // a blocking Stop hook resumed work
+			turn.stopCandidate = ""
+		}
+		event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+			PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition"}
+		switch next.Evidence.Signal {
+		case "RemoteRejected":
+			// Claude's hook returned deny with interrupt=true, but that only
+			// proves delivery to its hook helper. Reconcile a fresh idle UI
+			// before settling the correlated turn.
+			if snapshot, err := terminalSnapshotLocked(ms); err == nil {
+				turn.interruptRequested = true
+				turn.interruptSequence = snapshot.Sequence
+				observeRejectedTurn = turn.turnID
+			}
+		case "UserPromptSubmit":
+			if !turn.acked {
+				// UserPromptSubmit runs before prompt policy checks finish;
+				// Claude may still block the prompt. This is progress evidence,
+				// never native prompt acknowledgement.
+				event.Type = "turn.started"
+				turn.acked = true
+			}
+		case "Stop":
+			if next.EffectiveState() == InteractionIdle {
+				if snapshot, err := terminalSnapshotLocked(ms); err == nil {
+					turn.stopPending = true
+					turn.stopCandidate = next.Evidence.FinalMessage
+					turn.stopSequence = snapshot.Sequence
+					turn.stopRevision++
+					observeStopTurn, observeStopSequence, observeStopRevision = turn.turnID, snapshot.Sequence, turn.stopRevision
+				}
+			}
+		case "StopFailure":
+			event.Type = "turn.failed"
+			event.Source, event.Verification = "provider", "native_provider"
+			ms.terminalTurn = nil
+		}
+		if event.Type != "" {
+			if _, err := s.AppendAgentEvent(event); err != nil {
+				ms.mu.Unlock()
+				return err
+			}
+		}
+	}
+	if turn := ms.terminalTurn; turn != nil && turn.interruptRequested && next.Evidence.Source == "claude-terminal" && next.Evidence.Signal == "InterruptObserved" {
+		event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+			PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition", Type: "turn.interrupted"}
+		if _, err := s.AppendAgentEvent(event); err != nil {
+			ms.mu.Unlock()
+			return err
+		}
+		ms.terminalTurn = nil
+	}
+	ms.refreshActiveTurnLocked()
+	info := ms.info
+	ms.mu.Unlock()
+	if observeRejectedTurn != "" {
+		go s.awaitTerminalInterrupt(sessionID, observeRejectedTurn)
+	}
+	if observeStopTurn != "" {
+		go s.awaitTerminalStop(sessionID, observeStopTurn, observeStopSequence, observeStopRevision)
+	}
+	s.notifyControl(info)
+	return nil
+}
+
+func (s *Supervisor) completeTerminalStop(sessionID, turnID string, stopSequence, stopRevision uint64) {
+	s.mu.RLock()
+	ms := s.sessions[sessionID]
+	s.mu.RUnlock()
+	if ms == nil {
+		return
+	}
+	ms.mu.Lock()
+	turn := ms.terminalTurn
+	if turn == nil || turn.turnID != turnID || !turn.stopPending || turn.stopSequence != stopSequence || turn.stopRevision != stopRevision ||
+		ms.info.Interaction.EffectiveState() != InteractionIdle {
+		ms.mu.Unlock()
+		return
+	}
+	observer, ok := ms.provider.(TerminalInteractionProvider)
+	snapshot, err := terminalSnapshotLocked(ms)
+	if err != nil || !ok || snapshot.Sequence < stopSequence {
+		ms.mu.Unlock()
+		return
+	}
+	view := observer.ObserveTerminal(snapshot)
+	if !terminalPromptReadyLocked(ms, observer) || view.WorkingIndicator {
+		ms.mu.Unlock()
+		return
+	}
+	event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+		PromptID: turn.promptID, TurnID: turn.turnID}
+	if turn.stopCandidate != "" {
+		message := event
+		message.Type = "assistant.message"
+		message.Payload = map[string]string{"text": turn.stopCandidate, "phase": "final_answer"}
+		message.Source, message.Verification = "provider", "native_provider"
+		if _, err := s.AppendAgentEvent(message); err != nil {
+			ms.mu.Unlock()
+			return
+		}
+	}
+	event.Type, event.Source, event.Verification = "turn.completed", "observation", "observed_transition"
+	if _, err := s.AppendAgentEvent(event); err != nil {
+		ms.mu.Unlock()
+		return
+	}
+	ms.terminalTurn = nil
+	ms.refreshActiveTurnLocked()
 	info := ms.info
 	ms.mu.Unlock()
 	s.notifyControl(info)
-	return nil
 }
 
 func (s *Supervisor) Resize(sessionID, clientID string, cols, rows uint32) error {
@@ -1699,6 +1918,7 @@ func (s *Supervisor) Attach(sessionID, clientID string, afterSeq uint64, role At
 		ms.info.Attached = true
 		ms.info.AttachedClientID = clientID
 		ms.info.State = SessionStateAttached
+		ms.refreshActiveTurnLocked()
 		s.notifyControl(ms.info)
 	}
 	ms.info.ObserverCount = s.countObservers(ms)
@@ -1771,6 +1991,7 @@ func (s *Supervisor) Detach(sessionID, clientID string) (wasWriter bool, err err
 	ms.info.ObserverCount = s.countObservers(ms)
 	if len(ms.observers) == 0 && ms.info.State == SessionStateAttached {
 		ms.info.State = SessionStateRunning
+		ms.refreshActiveTurnLocked()
 		s.notifyControl(ms.info)
 	}
 	return wasWriter, nil
@@ -1980,6 +2201,9 @@ func (s *Supervisor) notifyControl(info SessionInfo) {
 	if s.control == nil {
 		return
 	}
+	if info.State != SessionStateRunning && info.State != SessionStateAttached {
+		info.ActiveTurnID = ""
+	}
 	s.control.SessionChanged(info)
 }
 
@@ -2124,8 +2348,24 @@ func (s *Supervisor) ReleaseWriter(sessionID, clientID string) error {
 func (ms *managedSession) snapshotInfo() SessionInfo {
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	ms.refreshActiveTurnLocked()
 	info := ms.info
 	info.OldestSeq = ms.buf.OldestSeq()
 	info.LastSeq = ms.buf.LastSeq()
 	return info
+}
+
+// refreshActiveTurnLocked mirrors the provider's current authoritative turn
+// into both snapshots and outbound control notifications.
+func (ms *managedSession) refreshActiveTurnLocked() {
+	ms.info.ActiveTurnID = ""
+	if ms.recovered || ms.info.State != SessionStateRunning && ms.info.State != SessionStateAttached {
+		return
+	}
+	if p, ok := ms.provider.(interface{ ActiveTurnID(string) string }); ok {
+		ms.info.ActiveTurnID = p.ActiveTurnID(ms.info.SessionID)
+	}
+	if ms.info.ActiveTurnID == "" && ms.terminalTurn != nil {
+		ms.info.ActiveTurnID = ms.terminalTurn.turnID
+	}
 }

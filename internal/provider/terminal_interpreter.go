@@ -1,0 +1,68 @@
+package provider
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
+	"github.com/orchael/bridgectl/internal/bridge"
+)
+
+// claudeTerminalInterpreter recognizes Claude Code's bounded composer region
+// in the emulated screen. Request menus and transcript content never
+// authorize input. The hook state supplies the independent idle signal.
+func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.TerminalObservation {
+	if snapshot.Sequence == 0 || snapshot.Cols < 40 || snapshot.Rows < 10 || snapshot.CursorCol < 0 || snapshot.CursorCol >= int(snapshot.Cols) {
+		return bridge.TerminalObservation{}
+	}
+	lines := strings.Split(snapshot.Text, "\n")
+	if snapshot.CursorRow < 1 || snapshot.CursorRow+1 >= len(lines) {
+		return bridge.TerminalObservation{}
+	}
+	separator := func(row int) bool {
+		return row >= 0 && row < len(lines) && strings.Count(lines[row], "─") >= int(snapshot.Cols)/2 && strings.Trim(lines[row], "─ ") == ""
+	}
+	first, bottom := -1, -1
+	for top := snapshot.CursorRow - 1; top >= 0; top-- {
+		if !separator(top) || top+1 >= len(lines) || !strings.HasPrefix(lines[top+1], "❯") {
+			continue
+		}
+		for candidate := snapshot.CursorRow + 1; candidate < len(lines); candidate++ {
+			if separator(candidate) && candidate > top+1 {
+				first, bottom = top+1, candidate
+				break
+			}
+		}
+		break
+	}
+	if first < 0 || bottom < 0 || snapshot.CursorRow >= bottom {
+		return bridge.TerminalObservation{}
+	}
+	// Menus can also have separator rows and a leading selection glyph.
+	// Require Claude's composer mode footer before any terminal control.
+	if bottom+1 >= len(lines) || !strings.Contains(lines[bottom+1], "shift+tab to cycle") {
+		return bridge.TerminalObservation{}
+	}
+	parts := append([]string(nil), lines[first:bottom]...)
+	parts[0] = strings.TrimPrefix(parts[0], "❯")
+	parts[0] = strings.TrimPrefix(strings.TrimPrefix(parts[0], "\u00a0"), " ")
+	content := strings.Join(parts, "\n")
+	sum := sha256.Sum256([]byte(content))
+	// Claude renders the stop hint in provider chrome below the lower
+	// separator while a turn is active. Transcript text cannot set this.
+	working := bottom+1 < len(lines) && strings.Contains(lines[bottom+1], "esc to interrupt")
+	for row := first - 6; row < first-1; row++ {
+		if row < 0 {
+			continue
+		}
+		status := strings.TrimSpace(lines[row])
+		if strings.Contains(status, "…") && (strings.HasPrefix(status, "✻") || strings.HasPrefix(status, "✽") || strings.HasPrefix(status, "✢") || strings.HasPrefix(status, "✳") || strings.HasPrefix(status, "·") || strings.HasPrefix(status, "*") || strings.Contains(status, "tokens")) {
+			working = true
+		}
+	}
+	return bridge.TerminalObservation{
+		ReadyForPrompt:     first+1 == bottom && snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯",
+		ComposerRecognized: true, ComposerHasInput: strings.TrimSpace(content) != "",
+		ComposerContent: content,
+		ComposerDigest:  hex.EncodeToString(sum[:]), WorkingIndicator: working, Evidence: "claude-pty-composer"}
+}
