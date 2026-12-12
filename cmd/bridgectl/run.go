@@ -31,10 +31,12 @@ const detachKey = 0x1d
 const maxProviderErrorTail = 16 * 1024
 
 var (
-	autoStartDiscoverTarget = localserver.DiscoverTarget
-	autoStartReadServerPID  = readServerPID
-	autoStartServiceForPID  = serviceForPID
-	autoStartSleep          = time.Sleep
+	autoStartDiscoverTarget       = localserver.DiscoverTarget
+	autoStartReadServerPID        = readServerPID
+	autoStartServiceForPID        = serviceForPID
+	autoStartSleep                = time.Sleep
+	autoStartDirectCommand        = localServerStartCommand
+	autoStartSecureDiscoveryError = secureServerDiscoveryError
 )
 
 func runSession(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
@@ -237,14 +239,23 @@ func ensureServer() error {
 	}
 	if managed {
 		if pid := autoStartReadServerPID(); pid > 0 && processAlive(pid) {
-			return fmt.Errorf("bridgectl server process %d is running but not responding; check its service before starting another server", pid)
+			service, err := autoStartServiceForPID(context.Background(), pid)
+			if err != nil {
+				return fmt.Errorf("verify bridgectl server owner: %w", err)
+			}
+			if service.kind != "systemd" {
+				return fmt.Errorf("bridgectl server process %d is running outside the enabled user service; check it before starting another server", pid)
+			}
+			return waitForAutoStartedServer()
 		}
-		if _, err := runSystemdServerAction(newServerStartCmd(), "start"); err != nil {
+		startCmd := newServerStartCmd()
+		startCmd.SetOut(io.Discard)
+		if _, err := runSystemdServerAction(startCmd, "start"); err != nil {
 			return err
 		}
 		return waitForAutoStartedServer()
 	}
-	if err := secureServerDiscoveryError(); err != nil {
+	if err := autoStartSecureDiscoveryError(); err != nil {
 		return err
 	}
 
@@ -254,7 +265,7 @@ func ensureServer() error {
 		return fmt.Errorf("find executable: %w", err)
 	}
 
-	cmd := localServerStartCommand(self)
+	cmd := autoStartDirectCommand(self)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start server process: %w", err)
 	}
@@ -288,6 +299,9 @@ func managedAutoStartAvailable() (bool, error) {
 			return false, nil
 		}
 		if err != nil {
+			if systemdUserBusUnavailable(out) {
+				return false, nil
+			}
 			return false, fmt.Errorf("inspect bridgectl user service %s: %w", unit, err)
 		}
 		state, active, err := parseSystemdUnitState(out)
@@ -302,6 +316,16 @@ func managedAutoStartAvailable() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func systemdUserBusUnavailable(output []byte) bool {
+	message := strings.ToLower(string(output))
+	if !strings.Contains(message, "failed to connect to bus") {
+		return false
+	}
+	return strings.Contains(message, "no medium found") ||
+		strings.Contains(message, "no such file or directory") ||
+		strings.Contains(message, "host is down")
 }
 
 func localServerStartCommand(self string) *exec.Cmd {

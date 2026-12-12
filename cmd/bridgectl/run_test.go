@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,13 +47,52 @@ func TestManagedAutoStartAvailable(t *testing.T) {
 	}
 }
 
+func TestEnsureServerWithoutUserBus(t *testing.T) {
+	for _, existing := range []bool{true, false} {
+		name := "starts direct"
+		if existing {
+			name = "uses existing direct"
+		}
+		t.Run(name, func(t *testing.T) {
+			oldOS, oldCommand, oldDiscover, oldDirect, oldSleep, oldSecure := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartDirectCommand, autoStartSleep, autoStartSecureDiscoveryError
+			currentGOOS = "linux"
+			t.Setenv("BRIDGECTL_STATE_DIR", "")
+			t.Cleanup(func() {
+				currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartDirectCommand, autoStartSleep, autoStartSecureDiscoveryError = oldOS, oldCommand, oldDiscover, oldDirect, oldSleep, oldSecure
+			})
+			autoStartSecureDiscoveryError = func() error { return nil }
+			serverServiceCommand = func(time.Duration, string, ...string) ([]byte, error) {
+				return []byte("Failed to connect to bus: No medium found"), errors.New("exit status 1")
+			}
+			started := false
+			autoStartDirectCommand = func(string) *exec.Cmd {
+				started = true
+				return exec.Command("true")
+			}
+			autoStartSleep = func(time.Duration) {}
+			probes := 0
+			autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) {
+				probes++
+				if existing || probes > 1 {
+					return "local-server", localserver.ModeLocal
+				}
+				return "", localserver.ModeLocal
+			}
+			if err := ensureServer(); err != nil || started == existing {
+				t.Fatalf("ensureServer() = %v; direct start = %v, existing = %v", err, started, existing)
+			}
+		})
+	}
+}
+
 func TestEnsureServerStartsEnabledService(t *testing.T) {
-	oldOS, oldCommand, oldDiscover, oldReadPID, oldSleep := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartSleep
+	oldOS, oldCommand, oldDiscover, oldReadPID, oldSleep, oldRunning := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartSleep, systemdServerRunning
 	currentGOOS = "linux"
 	t.Setenv("BRIDGECTL_STATE_DIR", "")
 	t.Cleanup(func() {
-		currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartSleep = oldOS, oldCommand, oldDiscover, oldReadPID, oldSleep
+		currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartSleep, systemdServerRunning = oldOS, oldCommand, oldDiscover, oldReadPID, oldSleep, oldRunning
 	})
+	systemdServerRunning = func(string) bool { return false }
 	autoStartReadServerPID = func() int { return 0 }
 	autoStartSleep = func(time.Duration) {}
 	probes := 0
@@ -76,8 +117,53 @@ func TestEnsureServerStartsEnabledService(t *testing.T) {
 		started = true
 		return nil, nil
 	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = writer
+	t.Cleanup(func() { os.Stdout = oldStdout; _ = reader.Close(); _ = writer.Close() })
 	if err := ensureServer(); err != nil || !started {
 		t.Fatalf("ensureServer() error = %v, started = %v", err, started)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(reader)
+	if err != nil || len(output) != 0 {
+		t.Fatalf("session stdout = %q, err = %v", output, err)
+	}
+}
+
+func TestEnsureServerWaitsForManagedProcessStartingConcurrently(t *testing.T) {
+	oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID, oldSleep := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID, autoStartSleep
+	currentGOOS = "linux"
+	t.Setenv("BRIDGECTL_STATE_DIR", "")
+	t.Cleanup(func() {
+		currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID, autoStartSleep = oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID, oldSleep
+	})
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatalf("must not start a second service: %v", args)
+		}
+		return []byte("LoadState=loaded\nActiveState=activating\nUnitFileState=enabled\n"), nil
+	}
+	autoStartReadServerPID = os.Getpid
+	autoStartServiceForPID = func(context.Context, int) (serverService, error) {
+		return serverService{kind: "systemd", name: "bridgectl.service"}, nil
+	}
+	autoStartSleep = func(time.Duration) {}
+	probes := 0
+	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) {
+		probes++
+		if probes > 1 {
+			return "local-server", localserver.ModeLocal
+		}
+		return "", localserver.ModeLocal
+	}
+	if err := ensureServer(); err != nil {
+		t.Fatalf("ensureServer() = %v", err)
 	}
 }
 
