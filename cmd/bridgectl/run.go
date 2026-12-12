@@ -283,6 +283,9 @@ func waitForAutoStartedServer() error {
 			return nil
 		}
 	}
+	if err := autoStartSecureDiscoveryError(); err != nil {
+		return err
+	}
 	return fmt.Errorf("server did not start within 5s")
 }
 
@@ -311,7 +314,7 @@ func managedAutoStartAvailable() (bool, error) {
 		if state != "loaded" {
 			continue
 		}
-		if systemdUnitOperating(active) || strings.Contains(string(out), "UnitFileState=enabled") {
+		if systemdUnitOperating(active) || systemdUnitEnabled(out) {
 			return true, nil
 		}
 	}

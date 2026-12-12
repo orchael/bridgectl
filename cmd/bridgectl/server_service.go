@@ -76,6 +76,7 @@ type systemdUnit struct {
 	name         string
 	activeState  string
 	fragmentPath string
+	enabled      bool
 }
 
 func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
@@ -83,7 +84,7 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	var masked []string
 	var unusable []systemdUnit
 	for _, unit := range []string{"bridge.service", "bridgectl.service"} {
-		out, err := serverServiceCommand(5*time.Second, "systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "FragmentPath")
+		out, err := serverServiceCommand(5*time.Second, "systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "FragmentPath", "-p", "UnitFileState")
 		if errors.Is(err, exec.ErrNotFound) {
 			return true, missingServiceError(action,
 				fmt.Sprintf("cannot %s the bridge server with systemd: systemctl was not found on PATH.", action),
@@ -101,7 +102,7 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 		}
 		switch state {
 		case "loaded":
-			loaded = append(loaded, systemdUnit{name: unit, activeState: activeState, fragmentPath: systemdFragmentPath(out)})
+			loaded = append(loaded, systemdUnit{name: unit, activeState: activeState, fragmentPath: systemdFragmentPath(out), enabled: systemdUnitEnabled(out)})
 		case "masked":
 			masked = append(masked, unit)
 		}
@@ -144,6 +145,10 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 			selected = loaded[0]
 		case systemdUnitOperating(loaded[1].activeState) && !systemdUnitOperating(loaded[0].activeState):
 			selected = loaded[1]
+		case loaded[0].enabled && !loaded[1].enabled:
+			selected = loaded[0]
+		case loaded[1].enabled && !loaded[0].enabled:
+			selected = loaded[1]
 		default:
 			return true, fmt.Errorf("both bridge.service and bridgectl.service are configured; choose one with systemctl --user or use --direct")
 		}
@@ -165,6 +170,15 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s via systemd.\n", serverActionVerb(action), selected.name)
 	return true, err
+}
+
+func systemdUnitEnabled(out []byte) bool {
+	for _, line := range strings.Split(string(out), "\n") {
+		if state, ok := strings.CutPrefix(line, "UnitFileState="); ok {
+			return state == "enabled" || state == "enabled-runtime"
+		}
+	}
+	return false
 }
 
 func systemdFragmentPath(out []byte) string {

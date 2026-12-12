@@ -167,6 +167,31 @@ func TestEnsureServerWaitsForManagedProcessStartingConcurrently(t *testing.T) {
 	}
 }
 
+func TestEnsureServerPreservesManagedSecureCredentialError(t *testing.T) {
+	oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID, oldSleep, oldSecure := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID, autoStartSleep, autoStartSecureDiscoveryError
+	currentGOOS = "linux"
+	t.Setenv("BRIDGECTL_STATE_DIR", "")
+	t.Cleanup(func() {
+		currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID, autoStartSleep, autoStartSecureDiscoveryError = oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID, oldSleep, oldSecure
+	})
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatalf("must not restart a running service: %v", args)
+		}
+		return []byte("LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"), nil
+	}
+	autoStartReadServerPID = os.Getpid
+	autoStartServiceForPID = func(context.Context, int) (serverService, error) {
+		return serverService{kind: "systemd", name: "bridgectl.service"}, nil
+	}
+	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) { return "", localserver.ModeLocal }
+	autoStartSleep = func(time.Duration) {}
+	autoStartSecureDiscoveryError = func() error { return errors.New("local-client certificate expired") }
+	if err := ensureServer(); err == nil || !strings.Contains(err.Error(), "local-client certificate expired") {
+		t.Fatalf("ensureServer() error = %v", err)
+	}
+}
+
 func TestEnsureServerRejectsDirectServerWhenServiceEnabled(t *testing.T) {
 	oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID
 	currentGOOS = "linux"

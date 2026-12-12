@@ -468,6 +468,30 @@ func TestSystemdAmbiguousUnitsFailWithoutStarting(t *testing.T) {
 	}
 }
 
+func TestSystemdStartSelectsOnlyEnabledInactiveUnit(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return false }
+	started := ""
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=loaded\nActiveState=inactive\nFragmentPath=/home/user/.config/systemd/user/bridge.service\nUnitFileState=enabled\n"), nil
+			}
+			return []byte("LoadState=loaded\nActiveState=inactive\nFragmentPath=/usr/lib/systemd/user/bridgectl.service\nUnitFileState=disabled\n"), nil
+		}
+		started = strings.Join(args, " ")
+		return nil, nil
+	}
+	if handled, err := runSystemdServerAction(newServerStartCmd(), "start"); !handled || err != nil {
+		t.Fatalf("start enabled legacy unit: handled=%v, err=%v", handled, err)
+	}
+	if started != "--user start bridge.service" {
+		t.Fatalf("started %q; want enabled bridge.service", started)
+	}
+}
+
 func TestServerCommandsUseLaunchAgent(t *testing.T) {
 	oldOS, oldCommand := currentGOOS, serverServiceCommand
 	currentGOOS = "darwin"
