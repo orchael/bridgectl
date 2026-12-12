@@ -147,6 +147,30 @@ func TestSystemdMaskedPackageUnitUsesDesktopUnit(t *testing.T) {
 	}
 }
 
+func TestSystemdErrorAliasUsesHealthyCanonicalUnit(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return false }
+	started := false
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=error\nActiveState=inactive\nFragmentPath=/home/ubuntu/.config/systemd/user/bridgectl.service\n"), nil
+			}
+			return []byte("LoadState=loaded\nActiveState=inactive\nFragmentPath=/home/ubuntu/.config/systemd/user/bridgectl.service\n"), nil
+		}
+		if strings.Join(args, " ") != "--user start bridgectl.service" {
+			t.Fatalf("unexpected service command: %v", args)
+		}
+		started = true
+		return nil, nil
+	}
+	if handled, err := runSystemdServerAction(newServerStartCmd(), "start"); !handled || err != nil || !started {
+		t.Fatalf("alias start: handled=%v, err=%v, started=%v", handled, err, started)
+	}
+}
+
 func TestSystemdOnlyMaskedUnitExplainsFix(t *testing.T) {
 	oldOS, oldCommand := currentGOOS, serverServiceCommand
 	currentGOOS = "linux"
@@ -441,6 +465,48 @@ func TestSystemdAmbiguousUnitsFailWithoutStarting(t *testing.T) {
 	}
 	if handled, err := runManagedServerAction(newServerStartCmd(), "start"); !handled || err == nil || !strings.Contains(err.Error(), "both bridge.service and bridgectl.service") {
 		t.Fatalf("ambiguous units: handled=%v, err=%v", handled, err)
+	}
+}
+
+func TestSystemdStartSelectsOnlyEnabledInactiveUnit(t *testing.T) {
+	oldOS, oldCommand, oldRunning := currentGOOS, serverServiceCommand, systemdServerRunning
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand, systemdServerRunning = oldOS, oldCommand, oldRunning })
+	systemdServerRunning = func(string) bool { return false }
+	started := ""
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] == "show" {
+			if args[2] == "bridge.service" {
+				return []byte("LoadState=loaded\nActiveState=inactive\nFragmentPath=/home/user/.config/systemd/user/bridge.service\nUnitFileState=enabled\n"), nil
+			}
+			return []byte("LoadState=loaded\nActiveState=inactive\nFragmentPath=/usr/lib/systemd/user/bridgectl.service\nUnitFileState=disabled\n"), nil
+		}
+		started = strings.Join(args, " ")
+		return nil, nil
+	}
+	if handled, err := runSystemdServerAction(newServerStartCmd(), "start"); !handled || err != nil {
+		t.Fatalf("start enabled legacy unit: handled=%v, err=%v", handled, err)
+	}
+	if started != "--user start bridge.service" {
+		t.Fatalf("started %q; want enabled bridge.service", started)
+	}
+}
+
+func TestSystemdStopRejectsTwoActiveUnitsDespiteEnablement(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatalf("must not stop an ambiguous unit: %v", args)
+		}
+		if args[2] == "bridge.service" {
+			return []byte("LoadState=loaded\nActiveState=active\nFragmentPath=/home/user/.config/systemd/user/bridge.service\nUnitFileState=enabled\n"), nil
+		}
+		return []byte("LoadState=loaded\nActiveState=active\nFragmentPath=/usr/lib/systemd/user/bridgectl.service\nUnitFileState=disabled\n"), nil
+	}
+	if handled, err := runSystemdServerAction(newServerStopCmd(), "stop"); !handled || err == nil || !strings.Contains(err.Error(), "both bridge.service and bridgectl.service") {
+		t.Fatalf("ambiguous stop: handled=%v, err=%v", handled, err)
 	}
 }
 
