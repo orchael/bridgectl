@@ -15,8 +15,6 @@ from telemetry_history import atomic_json
 
 
 def rows(path):
-    if not path.exists():
-        return
     with path.open(encoding="utf-8") as stream:
         for line in stream:
             if line.strip():
@@ -34,6 +32,13 @@ def formatted_count(value):
 
 def session_key(row):
     return row["organization_id"], row["source_id"], row["session_id"]
+
+
+def review_matches(record, quality, logical_quality):
+    return bool(record and all(record.get(key) == quality.get(key) for key in
+        ("manifest_generation", "event_window_start", "event_window_end"))
+        and record.get("analyzer_version") == logical_quality.get("analyzer_version")
+        and record.get("sample_version") and record.get("sample_id"))
 
 
 def render(data_dir):
@@ -58,6 +63,12 @@ def render(data_dir):
             for stage in stage_metadata)
             or stage_metadata[1].get("report_sha256") != hashlib.sha256(go_report.read_bytes()).hexdigest()):
         raise ValueError("analysis stage provenance does not match the current manifest and event window")
+    dataset = data_dir / "datasets"
+    dataset_names = ("objects", "sessions", "github_associations", "logical_questions",
+        "questions", "answers", "session_context", "logical_interaction_turns", "command_observations")
+    required_datasets = tuple(dataset / f"{name}.jsonl" for name in dataset_names)
+    if not all(path.is_file() for path in required_datasets):
+        raise ValueError("required normalized dataset is missing; rerun the analysis stages")
     output = data_dir / "reports"
     output.mkdir(mode=0o700, exist_ok=True)
     os.chmod(output, 0o700)
@@ -68,7 +79,25 @@ def render(data_dir):
     logical_quality = stage_metadata[2]
     review_quality = json.loads((data_dir / "classifier-review" / "summary.json").read_text()) if (data_dir / "classifier-review" / "summary.json").exists() else {}
     review_scores = json.loads((data_dir / "classifier-review" / "scores.json").read_text()) if (data_dir / "classifier-review" / "scores.json").exists() else None
-    dataset = data_dir / "datasets"
+    review_items = data_dir / "classifier-review" / "items.jsonl"
+    sample_current = (review_matches(review_quality, quality, logical_quality)
+        and review_items.is_file()
+        and review_quality["sample_id"] == hashlib.sha256(review_items.read_bytes()).hexdigest())
+    scores_current = (sample_current and review_matches(review_scores, quality, logical_quality)
+        and review_scores["sample_id"] == review_quality["sample_id"]
+        and review_scores["sample_version"] == review_quality["sample_version"])
+    if not sample_current and review_quality:
+        review_quality = {**review_quality, "status": "HISTORICAL_SAMPLE_EXCLUDED"}
+    review_note = ("Retained classifier sample belongs to a different analysis window or analyzer and is excluded."
+        if review_quality.get("status") == "HISTORICAL_SAMPLE_EXCLUDED" else
+        "Human review: " + str({k: review_scores.get(k) for k in
+        ("status", "reviewed_items", "question_precision", "question_recall_provisional",
+         "false_positive_rate_provisional", "duplicate_accuracy", "answer_correlation_accuracy",
+         "permission_accuracy", "approval_decision_accuracy", "denominators", "caveat")})
+        if scores_current else
+        "Stored classifier scores belong to a different sample or event window and are excluded."
+        if review_scores else
+        "Human labels are pending; classifier precision, recall, false-positive rate, duplicate accuracy, answer correlation, permission accuracy and decision accuracy remain unmeasured.")
     objects = list(rows(dataset / "objects.jsonl"))
     sessions = list(rows(dataset / "sessions.jsonl"))
     associations = list(rows(dataset / "github_associations.jsonl"))
@@ -187,7 +216,7 @@ Question-friction validation: {len(questions):,} question events, {len(answers):
 
 A deterministic, locally retained structural review sampled {len(sample)} question records across classifier classes and inspected lengths, punctuation, same-session fingerprint recurrence, and matching answers without exposing text. This can detect redraw patterns; it cannot establish semantic precision or whether a prompt was a genuine human interruption.
 
-The private human-review workflow selected {review_quality.get('sample_items', 0)} stratified interactions across Claude Code, Codex, question classes, redraws, ordinary output, answers, and input. {('Human review: ' + str({k: review_scores.get(k) for k in ('status', 'reviewed_items', 'question_precision', 'question_recall_provisional', 'false_positive_rate_provisional', 'duplicate_accuracy', 'answer_correlation_accuracy', 'permission_accuracy', 'approval_decision_accuracy', 'denominators', 'caveat')})) if review_scores else 'Human labels are pending; classifier precision, recall, false-positive rate, duplicate accuracy, answer correlation, permission accuracy and decision accuracy remain unmeasured.'} No LLM labels are treated as ground truth.
+The private human-review workflow selected {review_quality.get('sample_items', 0)} stratified interactions across Claude Code, Codex, question classes, redraws, ordinary output, answers, and input. Sample status: {review_quality.get('status', 'unavailable')}. {review_note} No LLM labels are treated as ground truth.
 
 {limits}
 """)
@@ -355,9 +384,7 @@ Local analytics choice: the pipeline uses a compressed SQLite index for resumabl
 
 Weekly rerun: run `scripts/telemetry_history.py weekly` with the same organization, profile and restricted data directory, `--all-objects`, explicit UTC `--since/--until`, then `scripts/telemetry_questions.py`, `scripts/telemetry_github.py`, `scripts/telemetry_github_outcomes.py`, and `scripts/telemetry_reports.py`. Use `--bulk-sync` only for an initial empty cache. A late upload is discovered by a new full metadata listing; immutable cached objects are reused and affected sessions are recomputed. Preserve the original window definition across comparisons.
 """)
-    required_outputs = (*stage_outputs, dataset / "sessions.jsonl",
-        dataset / "logical_questions.jsonl", dataset / "github_associations.jsonl",
-        data_dir / "interaction_report.json")
+    required_outputs = (*stage_outputs, *required_datasets, go_report)
     if (quality.get("full_archive_cached")
             and manifest.get("scan", {}).get("complete")
             and all((item.get("manifest_generation") or 0) == generation

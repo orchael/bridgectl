@@ -25,6 +25,7 @@ class ReportTests(unittest.TestCase):
                 "events_normalized": 0, "manifest_generation": 3,
                 "strict_window": {"events": 0, "event_types": {}}}
             (root / "quality.json").write_text(json.dumps(quality))
+            quality_timing = (root / "quality.json").stat()
             (root / "interaction_report.json").write_text("{}")
             provenance = {key: quality[key] for key in
                 ("manifest_generation", "event_window_start", "event_window_end")}
@@ -36,7 +37,8 @@ class ReportTests(unittest.TestCase):
             (root / "github_outcomes.json").write_text(json.dumps(provenance))
             dataset = root / "datasets"
             dataset.mkdir()
-            for name in ("sessions", "logical_questions", "github_associations"):
+            for name in ("objects", "sessions", "github_associations", "logical_questions",
+                    "questions", "answers", "session_context", "command_observations"):
                 (dataset / f"{name}.jsonl").write_text("")
             (dataset / "logical_interaction_turns.jsonl").write_text(
                 json.dumps({"direction": "agent", "chunk_index": 0}) + "\n" +
@@ -45,17 +47,28 @@ class ReportTests(unittest.TestCase):
                 "complete": True, "generation": 3}}))
             review = root / "classifier-review"
             review.mkdir()
-            (review / "scores.json").write_text(json.dumps({"status": "HUMAN_REVIEW_COMPLETE",
+            (review / "items.jsonl").write_text("")
+            review_provenance = {**provenance, "analyzer_version": "synthetic-v1",
+                "sample_version": "classifier-review-v2", "sample_id": hashlib.sha256(b"").hexdigest()}
+            (review / "summary.json").write_text(json.dumps({**review_provenance,
+                "status": "PENDING_HUMAN_REVIEW", "sample_items": 2}))
+            scores = {**review_provenance, "status": "HUMAN_REVIEW_COMPLETE",
                 "reviewed_items": 2, "question_precision": 0.5, "denominators": {"question": 2},
-                "caveat": "synthetic stratified sample"}))
+                "caveat": "synthetic stratified sample"}
+            (review / "scores.json").write_text(json.dumps(scores))
             render(root)
-            report = (root / "reports/ballast-telemetry-quality-report.md").read_text()
+            report_path = root / "reports/ballast-telemetry-quality-report.md"
+            report = report_path.read_text()
             self.assertIn("0 questions; 0 answers", report)
             self.assertIn("HUMAN_REVIEW_COMPLETE", report)
             baseline = (root / "reports/ballast-effectiveness-baseline.md").read_text()
             self.assertIn("{'agent': 1} reconstructed interaction turns", baseline)
             marker = json.loads((root / "analysis_complete.json").read_text())
             self.assertEqual(marker["manifest_generation"], 3)
+            (review / "scores.json").write_text(json.dumps({**scores, "sample_id": "mismatch"}))
+            render(root)
+            self.assertIn("scores belong to a different sample", report_path.read_text())
+            (review / "scores.json").write_text(json.dumps(scores))
             logical_path = root / "logical_question_quality.json"
             original = logical_path.read_text()
             timing = logical_path.stat()
@@ -72,6 +85,11 @@ class ReportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stale"):
                 render(root)
             self.assertFalse((root / "analysis_complete.json").exists())
+            (root / "quality.json").write_text(json.dumps(quality))
+            os.utime(root / "quality.json", ns=(quality_timing.st_atime_ns, quality_timing.st_mtime_ns))
+            (dataset / "answers.jsonl").unlink()
+            with self.assertRaisesRegex(ValueError, "dataset is missing"):
+                render(root)
 
 
 if __name__ == "__main__":

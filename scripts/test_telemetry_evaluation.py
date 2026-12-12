@@ -3,9 +3,12 @@
 import unittest
 import json
 import sqlite3
+import hashlib
+from pathlib import Path
+import tempfile
 import zlib
 
-from telemetry_evaluation import attach_review_context, identity, score_items, select_items
+from telemetry_evaluation import attach_review_context, identity, score, score_items, select_items
 
 
 def event(kind, eid, cls=None):
@@ -83,6 +86,26 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(result["decision_unobservable"], 1)
         self.assertEqual(result["denominators"]["decision"], 1)
         self.assertEqual(result["approval_decision_accuracy"], 1.0)
+
+    def test_scored_review_carries_sample_identity_and_rejects_changed_items(self):
+        with tempfile.TemporaryDirectory() as temp:
+            review = Path(temp) / "classifier-review"
+            review.mkdir()
+            items, _ = select_items([event("question", "q1", "permission")], set())
+            encoded = json.dumps(items[0]) + "\n"
+            (review / "items.jsonl").write_text(encoded)
+            sample_id = hashlib.sha256(encoded.encode()).hexdigest()
+            (review / "summary.json").write_text(json.dumps({
+                "manifest_generation": 1, "event_window_start": "2026-12-01T00:00:00Z",
+                "event_window_end": "2026-12-02T00:00:00Z", "analyzer_version": "synthetic-v1",
+                "sample_version": "classifier-review-v2", "sample_id": sample_id}))
+            (review / "labels.jsonl").write_text(json.dumps({"item_id": items[0]["item_id"],
+                "review_method": "human", "reviewer": "tester", "actual_question": True}) + "\n")
+            result = score(temp)
+            self.assertEqual(result["sample_id"], sample_id)
+            (review / "items.jsonl").write_text(encoded + "\n")
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                score(temp)
 
 
 if __name__ == "__main__":

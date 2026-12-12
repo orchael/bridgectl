@@ -17,6 +17,7 @@ from telemetry_questions import parsed_time
 TARGET_PER_STRATUM = {"question": 20, "redraw": 20, "output": 50, "answer": 20, "input": 20}
 QUESTION_CLASSES = {"permission", "confirmation", "clarification", "choice", "unknown"}
 PROVIDERS = ("claude", "codex")
+SAMPLE_VERSION = "classifier-review-v2"
 
 
 def identity(event):
@@ -165,6 +166,11 @@ def sample(data_dir):
     orphans = {(row["organization_id"], row["source_id"], row["session_id"], row["answer_event_id"])
         for line in (dataset / "orphan_answers.jsonl").open() if (row := json.loads(line))}
     quality = json.loads((data_dir / "quality.json").read_text())
+    logical_quality = json.loads((data_dir / "logical_question_quality.json").read_text())
+    provenance = {key: quality[key] for key in
+        ("manifest_generation", "event_window_start", "event_window_end")}
+    if any(logical_quality.get(key) != value for key, value in provenance.items()):
+        raise ValueError("logical-question dataset does not match the selected analysis window")
     manifest = json.loads((data_dir / "ballast-telemetry-manifest.json").read_text())
     since, until = parsed_time(quality["event_window_start"]), parsed_time(quality["event_window_end"])
     db = sqlite3.connect(f"file:{data_dir / 'telemetry_compact.sqlite'}?mode=ro", uri=True)
@@ -185,12 +191,15 @@ def sample(data_dir):
     if (review / "labels.jsonl").exists():
         raise ValueError("archive the existing human-labeled review batch before resampling")
     write_private(review / "items.jsonl", items)
+    sample_id = hashlib.sha256((review / "items.jsonl").read_bytes()).hexdigest()
     labels = [{"item_id": item["item_id"], "review_method": None, "reviewer": None,
         "actual_question": None, "true_class": None, "is_duplicate": None,
         "answer_correlates": None, "permission_request": None,
         "approval_decision": None, "notes": None} for item in items]
     write_private(review / "labels-template.jsonl", labels)
     summary = {"status": "PENDING_HUMAN_REVIEW", "sample_items": len(items),
+        **provenance, "analyzer_version": logical_quality["analyzer_version"],
+        "sample_version": SAMPLE_VERSION, "sample_id": sample_id,
         "strata": dict(collections.Counter(item["stratum"] for item in items)),
         "population_counts": populations, "precision": None, "recall": None,
         "false_positive_rate": None, "duplicate_accuracy": None,
@@ -254,12 +263,21 @@ def score_items(items, labels):
 
 def score(data_dir):
     review = Path(data_dir).resolve() / "classifier-review"
-    items = [json.loads(line) for line in (review / "items.jsonl").open()]
+    review_summary = json.loads((review / "summary.json").read_text())
+    if (review_summary.get("sample_version") != SAMPLE_VERSION or
+            review_summary.get("sample_id") != hashlib.sha256((review / "items.jsonl").read_bytes()).hexdigest()):
+        raise ValueError("review sample provenance is missing or does not match its items")
+    with (review / "items.jsonl").open() as stream:
+        items = [json.loads(line) for line in stream]
     labels_path = review / "labels.jsonl"
     if not labels_path.exists():
         raise ValueError("human labels.jsonl does not exist")
-    labels = [json.loads(line) for line in labels_path.open()]
+    with labels_path.open() as stream:
+        labels = [json.loads(line) for line in stream]
     summary = score_items(items, labels)
+    summary.update({key: review_summary[key] for key in
+        ("manifest_generation", "event_window_start", "event_window_end",
+         "analyzer_version", "sample_version", "sample_id")})
     write_private(review / "scores.json", summary)
     return summary
 
