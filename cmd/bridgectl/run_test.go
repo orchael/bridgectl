@@ -192,6 +192,54 @@ func TestEnsureServerPreservesManagedSecureCredentialError(t *testing.T) {
 	}
 }
 
+func TestEnsureServerDistinguishesStalePIDFromLiveDirectServer(t *testing.T) {
+	for _, listening := range []bool{false, true} {
+		name := "stale PID"
+		if listening {
+			name = "live direct server"
+		}
+		t.Run(name, func(t *testing.T) {
+			oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID, oldListening, oldSleep, oldRunning := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID, autoStartServerListening, autoStartSleep, systemdServerRunning
+			currentGOOS = "linux"
+			t.Setenv("BRIDGECTL_STATE_DIR", "")
+			t.Cleanup(func() {
+				currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID, autoStartServerListening, autoStartSleep, systemdServerRunning = oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID, oldListening, oldSleep, oldRunning
+			})
+			autoStartReadServerPID = os.Getpid // A live process unrelated to the server.
+			autoStartServiceForPID = func(context.Context, int) (serverService, error) { return serverService{}, nil }
+			autoStartServerListening = func(string) bool { return listening }
+			autoStartSleep = func(time.Duration) {}
+			systemdServerRunning = func(string) bool { return false }
+			probes := 0
+			autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) {
+				probes++
+				if probes > 1 {
+					return "local-server", localserver.ModeLocal
+				}
+				return "", localserver.ModeLocal
+			}
+			started := false
+			serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+				if args[1] == "show" {
+					if args[2] == "bridgectl.service" {
+						return []byte("LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"), nil
+					}
+					return []byte("LoadState=masked\nActiveState=inactive\nUnitFileState=masked\n"), nil
+				}
+				started = true
+				return nil, nil
+			}
+			err := ensureServer()
+			if listening && (err == nil || started) {
+				t.Fatalf("live direct server: err=%v, started=%v", err, started)
+			}
+			if !listening && (err != nil || !started) {
+				t.Fatalf("stale PID: err=%v, started=%v", err, started)
+			}
+		})
+	}
+}
+
 func TestEnsureServerRejectsDirectServerWhenServiceEnabled(t *testing.T) {
 	oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID := currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID
 	currentGOOS = "linux"

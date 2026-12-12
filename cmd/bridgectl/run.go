@@ -34,6 +34,7 @@ var (
 	autoStartDiscoverTarget       = localserver.DiscoverTarget
 	autoStartReadServerPID        = readServerPID
 	autoStartServiceForPID        = serviceForPID
+	autoStartServerListening      = localserver.IsServerListening
 	autoStartSleep                = time.Sleep
 	autoStartDirectCommand        = localServerStartCommand
 	autoStartSecureDiscoveryError = secureServerDiscoveryError
@@ -243,10 +244,14 @@ func ensureServer() error {
 			if err != nil {
 				return fmt.Errorf("verify bridgectl server owner: %w", err)
 			}
-			if service.kind != "systemd" {
+			if service.kind == "systemd" {
+				return waitForAutoStartedServer()
+			}
+			// A PID can be reused after an unclean exit. Secure servers use
+			// TCP and do not hold the local Unix socket lock.
+			if autoStartServerListening("") {
 				return fmt.Errorf("bridgectl server process %d is running outside the enabled user service; check it before starting another server", pid)
 			}
-			return waitForAutoStartedServer()
 		}
 		startCmd := newServerStartCmd()
 		startCmd.SetOut(io.Discard)

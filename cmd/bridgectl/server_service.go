@@ -145,9 +145,9 @@ func runSystemdServerAction(cmd *cobra.Command, action string) (bool, error) {
 			selected = loaded[0]
 		case systemdUnitOperating(loaded[1].activeState) && !systemdUnitOperating(loaded[0].activeState):
 			selected = loaded[1]
-		case loaded[0].enabled && !loaded[1].enabled:
+		case !systemdUnitOperating(loaded[0].activeState) && !systemdUnitOperating(loaded[1].activeState) && loaded[0].enabled && !loaded[1].enabled:
 			selected = loaded[0]
-		case loaded[1].enabled && !loaded[0].enabled:
+		case !systemdUnitOperating(loaded[0].activeState) && !systemdUnitOperating(loaded[1].activeState) && loaded[1].enabled && !loaded[0].enabled:
 			selected = loaded[1]
 		default:
 			return true, fmt.Errorf("both bridge.service and bridgectl.service are configured; choose one with systemctl --user or use --direct")

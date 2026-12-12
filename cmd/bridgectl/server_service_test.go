@@ -492,6 +492,24 @@ func TestSystemdStartSelectsOnlyEnabledInactiveUnit(t *testing.T) {
 	}
 }
 
+func TestSystemdStopRejectsTwoActiveUnitsDespiteEnablement(t *testing.T) {
+	oldOS, oldCommand := currentGOOS, serverServiceCommand
+	currentGOOS = "linux"
+	t.Cleanup(func() { currentGOOS, serverServiceCommand = oldOS, oldCommand })
+	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
+		if args[1] != "show" {
+			t.Fatalf("must not stop an ambiguous unit: %v", args)
+		}
+		if args[2] == "bridge.service" {
+			return []byte("LoadState=loaded\nActiveState=active\nFragmentPath=/home/user/.config/systemd/user/bridge.service\nUnitFileState=enabled\n"), nil
+		}
+		return []byte("LoadState=loaded\nActiveState=active\nFragmentPath=/usr/lib/systemd/user/bridgectl.service\nUnitFileState=disabled\n"), nil
+	}
+	if handled, err := runSystemdServerAction(newServerStopCmd(), "stop"); !handled || err == nil || !strings.Contains(err.Error(), "both bridge.service and bridgectl.service") {
+		t.Fatalf("ambiguous stop: handled=%v, err=%v", handled, err)
+	}
+}
+
 func TestServerCommandsUseLaunchAgent(t *testing.T) {
 	oldOS, oldCommand := currentGOOS, serverServiceCommand
 	currentGOOS = "darwin"
