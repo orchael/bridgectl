@@ -22,6 +22,10 @@ fail session startup rather than being silently dropped.
 Both Codex modes use app-server Unix sockets inside a session-owned 0700
 directory. The interactive relay's socket has the same protection; no
 unauthenticated loopback listener is exposed by these production paths.
+The directory protects against other OS users, not processes sharing the
+bridgectl service UID. Keep mutually untrusted tenants on separate OS users
+or hosts. Agent sessions on Windows remain unsupported by the existing PTY
+layer; Windows client-only commands are unaffected.
 Structured Claude translates supported CLI restrictions (`--permission-mode`,
 `--disallowedTools`, `--tools`, `--settings`, `--setting-sources`, and `--model`)
 to SDK options. Unsupported launch flags fail startup. A configured permission

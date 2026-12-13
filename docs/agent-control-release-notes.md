@@ -20,7 +20,12 @@ publishing these notes.
   native prompt and decision acknowledgements; interactive observations carry
   their evidence source instead of claiming native acknowledgement. Both
   Codex modes keep their app-server transport in a private Unix socket
-  directory instead of an unauthenticated loopback listener.
+  directory instead of an unauthenticated loopback listener. This protects
+  against other OS users; processes under the same bridgectl service UID
+  remain in one host trust domain. Use separate OS users or hosts for
+  mutually untrusted tenants. Windows agent sessions remain unsupported
+  because the existing PTY layer lacks ConPTY support; Windows client-only
+  commands retain their prior support.
 - The optional Claude Agent SDK adapter remains available as a structured
   alternative. It requires Node.js 24+, the pinned SDK package, and separately
   billed Anthropic, Bedrock or Vertex credentials. Ordinary Claude supervision
