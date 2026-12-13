@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -110,7 +111,7 @@ func TestClaudeRemoteApprovalConfiguration(t *testing.T) {
 			t.Fatal("managed Claude composer suggestions were not disabled")
 		}
 		caps := p.AgentControlCapabilities("s")
-		if caps.StructuredApprovalSupported != enabled || caps.StructuredQuestionsSupported != enabled || !caps.StructuredPromptSupported || !caps.TurnInterruptionSupported || caps.RemoteResponseSupported != enabled || caps.PendingSummarySupported != enabled {
+		if caps.StructuredApprovalSupported != enabled || caps.StructuredQuestionsSupported != enabled || caps.StructuredPromptSupported || caps.TurnInterruptionSupported || caps.RemoteResponseSupported != enabled || caps.PendingSummarySupported != enabled {
 			t.Fatalf("enabled=%v capabilities=%+v", enabled, caps)
 		}
 		if err := p.DecideApproval(ctx, "s", "nothing-waiting", "accept"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
@@ -131,6 +132,78 @@ func TestClaudeRemoteApprovalConfiguration(t *testing.T) {
 		if caps := p.AgentControlCapabilities("s"); caps.StructuredApprovalSupported || caps.StructuredPromptSupported {
 			t.Fatalf("stopped observer advertised approval: %+v", caps)
 		}
+	}
+}
+
+func TestClaudeRemotePromptRequiresBlockingHookAndSessionHandshake(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("version probe fixture uses a POSIX script")
+	}
+	for _, tc := range []struct {
+		name    string
+		version string
+		want    bool
+	}{
+		{name: "older", version: "2.1.126", want: false},
+		{name: "supported", version: "2.1.341", want: true},
+		{name: "unrecognized", version: "unknown", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binary := filepath.Join(t.TempDir(), "claude-version")
+			if err := os.WriteFile(binary, []byte("#!/bin/sh\necho '"+tc.version+" (Claude Code)'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: binary})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cmd, err := p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "s", RepoPath: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			settingsPath := cmd.Args[len(cmd.Args)-1]
+			if p.TerminalControlEnabled("s") || p.AgentControlCapabilities("s").StructuredPromptSupported {
+				t.Fatal("remote prompt advertised before session hook handshake")
+			}
+			p.mu.Lock()
+			o := p.sessions["s"]
+			command := p.promptCommand["s"]
+			p.mu.Unlock()
+			if got := blockingPromptHookInstalled(settingsPath, command); got != tc.want {
+				t.Fatalf("blocking hook installed=%t, want %t", got, tc.want)
+			}
+			if err := claudehooks.Report(ctx, o.ConfigPath, strings.NewReader(`{"session_id":"native-session","hook_event_name":"SessionStart"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if got := p.TerminalControlEnabled("s"); got != tc.want {
+				t.Fatalf("remote prompt enabled=%t after handshake, want %t", got, tc.want)
+			}
+			caps := p.AgentControlCapabilities("s")
+			if caps.StructuredPromptSupported != tc.want || caps.TurnInterruptionSupported != tc.want {
+				t.Fatalf("unsafe capabilities: %+v", caps)
+			}
+			if tc.want {
+				original, err := os.ReadFile(settingsPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				modified := strings.Replace(string(original), command, command+"; true", 1)
+				if modified == string(original) {
+					t.Fatal("generated command was not found in merged settings")
+				}
+				if err := os.WriteFile(settingsPath, []byte(modified), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if p.TerminalControlEnabled("s") {
+					t.Fatal("remote prompt stayed enabled after verifier command changed")
+				}
+				if err := os.WriteFile(settingsPath, []byte(`{"hooks":{}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if p.TerminalControlEnabled("s") || p.AgentControlCapabilities("s").StructuredPromptSupported {
+					t.Fatal("remote prompt stayed enabled after blocking hook removal")
+				}
+			}
+		})
 	}
 }
 

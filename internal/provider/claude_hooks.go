@@ -22,6 +22,8 @@ type ClaudeHooksProvider struct {
 	*ClaudeProvider
 	mu             sync.Mutex
 	sessions       map[string]*claudehooks.Observer
+	promptSafe     map[string]bool // blocking hook configured for this exact session
+	promptCommand  map[string]string
 	hookExecutable string // test override; production uses the running binary
 }
 
@@ -30,7 +32,7 @@ type ClaudeHooksProvider struct {
 // CodexAppServerProvider builds on CodexProvider.
 func NewClaudeHooksProvider(cfg StdioConfig) *ClaudeHooksProvider {
 	cfg.InteractionCapabilities = claudehooks.Capabilities()
-	return &ClaudeHooksProvider{ClaudeProvider: NewClaudeProvider(cfg), sessions: make(map[string]*claudehooks.Observer)}
+	return &ClaudeHooksProvider{ClaudeProvider: NewClaudeProvider(cfg), sessions: make(map[string]*claudehooks.Observer), promptSafe: make(map[string]bool), promptCommand: make(map[string]string)}
 }
 
 func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConfig) (*exec.Cmd, error) {
@@ -46,8 +48,9 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 		}
 	}
 	observerCtx, cancel := context.WithCancel(ctx)
+	blockOnFailure := claudeVersionAtLeast(ctx, cmd.Path, cmd.Env, 295)
 	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled(), DisableSuggestions: true,
-		EnableInterrupt: claudeSupportsInterrupt(ctx, cmd.Path, cmd.Env), BlockPromptFailure: claudeVersionAtLeast(ctx, cmd.Path, cmd.Env, 295)})
+		EnableInterrupt: claudeSupportsInterrupt(ctx, cmd.Path, cmd.Env), BlockPromptFailure: blockOnFailure})
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("claude session hooks: %w", err)
@@ -58,6 +61,8 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 		return nil, err
 	}
 	cmd.Args = args
+	promptCommand := claudePromptHookCommand(executable, o.ConfigPath)
+	promptSafe := blockOnFailure && blockingPromptHookInstalled(o.SettingsPath, promptCommand)
 	p.mu.Lock()
 	if _, exists := p.sessions[cfg.SessionID]; exists {
 		p.mu.Unlock()
@@ -65,12 +70,16 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 		return nil, fmt.Errorf("claude observer already exists for session")
 	}
 	p.sessions[cfg.SessionID] = o
+	p.promptSafe[cfg.SessionID] = promptSafe
+	p.promptCommand[cfg.SessionID] = promptCommand
 	p.mu.Unlock()
 	go func() {
 		<-observerCtx.Done()
 		cancel()
 		p.mu.Lock()
 		delete(p.sessions, cfg.SessionID)
+		delete(p.promptSafe, cfg.SessionID)
+		delete(p.promptCommand, cfg.SessionID)
 		p.mu.Unlock()
 	}()
 	return cmd, nil
@@ -108,6 +117,44 @@ func claudeVersionAtLeast(ctx context.Context, binary string, env []string, mini
 	minor, minorErr := strconv.Atoi(parts[1])
 	patch, patchErr := strconv.Atoi(parts[2])
 	return majorErr == nil && minorErr == nil && patchErr == nil && (major > 2 || major == 2 && (minor > 1 || minor == 1 && patch >= minimumPatch))
+}
+
+// The generated settings are inspected after user settings are merged. This
+// checks the actual launch manifest, not just the provider's version string.
+// It is also rechecked before every remote PTY action so a removed or modified
+// settings file cannot leave a previously advertised capability enabled.
+func claudePromptHookCommand(executable, configPath string) string {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+	return quote(filepath.ToSlash(executable)) + " session report-claude-hook --config " + quote(filepath.ToSlash(configPath)) + " || exit 2"
+}
+
+func blockingPromptHookInstalled(path, expectedCommand string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Type      string `json:"type"`
+				Command   string `json:"command"`
+				OnFailure string `json:"onFailure"`
+				Timeout   int    `json:"timeout"`
+				Async     bool   `json:"async"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if json.Unmarshal(data, &settings) != nil {
+		return false
+	}
+	for _, entry := range settings.Hooks["UserPromptSubmit"] {
+		for _, hook := range entry.Hooks {
+			if hook.Type == "command" && hook.OnFailure == "block" && hook.Timeout > 0 && !hook.Async && hook.Command == expectedCommand {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *ClaudeHooksProvider) ArmTerminalPrompt(sessionID, promptID, content string) error {
@@ -156,10 +203,11 @@ func (p *ClaudeHooksProvider) AgentControlCapabilities(sessionID string) bridge.
 		return bridge.AgentControlCapabilities{}
 	default:
 	}
-	return bridge.AgentControlCapabilities{ControlLevel: "partial", StructuredPromptSupported: true,
+	remotePrompt := p.TerminalControlEnabled(sessionID)
+	return bridge.AgentControlCapabilities{ControlLevel: "partial", StructuredPromptSupported: remotePrompt,
 		StructuredApprovalSupported: o.RemoteApprovalEnabled, RemoteResponseSupported: o.RemoteApprovalEnabled,
 		StructuredQuestionsSupported: o.RemoteApprovalEnabled, PendingSummarySupported: o.RemoteApprovalEnabled, EventReplaySupported: true,
-		StructuredMessagesSupported: true, StructuredResultsSupported: true, TurnInterruptionSupported: true}
+		StructuredMessagesSupported: true, StructuredResultsSupported: true, TurnInterruptionSupported: remotePrompt}
 }
 
 func (p *ClaudeHooksProvider) GetAgentPendingRequest(sessionID string) (*bridge.AgentPendingRequest, error) {
@@ -228,8 +276,10 @@ func (p *ClaudeHooksProvider) TerminalInterruptSequence(string) []byte { return 
 func (p *ClaudeHooksProvider) TerminalControlEnabled(sessionID string) bool {
 	p.mu.Lock()
 	o := p.sessions[sessionID]
+	safe := p.promptSafe[sessionID]
+	command := p.promptCommand[sessionID]
 	p.mu.Unlock()
-	if o == nil {
+	if o == nil || !safe || !o.SessionStarted() || !blockingPromptHookInstalled(o.SettingsPath, command) {
 		return false
 	}
 	select {

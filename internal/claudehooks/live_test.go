@@ -2,9 +2,11 @@ package claudehooks
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,67 @@ import (
 	"github.com/creack/pty"
 	"github.com/orchael/bridgectl/internal/bridge"
 )
+
+// Verifies the upstream fail-closed hook behavior with subscription auth.
+// A failed or timed-out verifier must prevent even this harmless prompt from
+// reaching the model. This is opt-in because it launches a real Claude binary.
+func TestClaudeRealPromptVerifierFailuresBlock(t *testing.T) {
+	if os.Getenv("AGENT361_CLAUDE_FAILCLOSED_LIVE") != "1" {
+		t.Skip("set AGENT361_CLAUDE_FAILCLOSED_LIVE=1 for real Claude hook failure validation")
+	}
+	binary := os.Getenv("AGENT361_CLAUDE_BINARY")
+	if binary == "" {
+		binary = "claude"
+	}
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{name: "verifier_crash", command: "exit 1"},
+		{name: "verifier_timeout", command: "sleep 5"},
+		{name: "verifier_unavailable", command: "/nonexistent/agent361-verifier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			settingsPath := filepath.Join(dir, "settings.json")
+			settings := map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{
+				"hooks": []any{map[string]any{"type": "command", "command": tc.command, "timeout": 1, "onFailure": "block"}},
+			}}}}
+			encoded, _ := json.Marshal(settings)
+			if err := os.WriteFile(settingsPath, encoded, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(ctx, binary, "-p", "--output-format", "json", "--model", "haiku", "--settings", settingsPath,
+				"Reply with exactly AGENT361_UNVERIFIED. Do not use tools.")
+			cmd.Dir = dir
+			for _, value := range os.Environ() {
+				if !strings.HasPrefix(value, "CLAUDECODE=") && !strings.HasPrefix(value, "CLAUDE_CODE_CHILD") &&
+					!strings.HasPrefix(value, "CLAUDE_CODE_ENTRYPOINT=") && !strings.HasPrefix(value, "ANTHROPIC_API_KEY=") &&
+					!strings.HasPrefix(value, "ANTHROPIC_AUTH_TOKEN=") && !strings.HasPrefix(value, "CLAUDE_CODE_USE_BEDROCK=") &&
+					!strings.HasPrefix(value, "CLAUDE_CODE_USE_VERTEX=") {
+					cmd.Env = append(cmd.Env, value)
+				}
+			}
+			output, err := cmd.CombinedOutput()
+			var result struct {
+				IsError bool   `json:"is_error"`
+				Result  string `json:"result"`
+			}
+			if json.Unmarshal(output, &result) != nil {
+				t.Fatalf("%s returned non-JSON output: exit=%v bytes=%d", tc.name, err, len(output))
+			}
+			// Claude's print-mode JSON currently sets is_error=false even
+			// when its hook engine blocks before model execution. The explicit
+			// hook-block result is the relevant upstream evidence.
+			if !strings.HasPrefix(result.Result, "UserPromptSubmit operation blocked by hook:") || strings.Contains(result.Result, "AGENT361_UNVERIFIED") {
+				t.Fatalf("%s did not block the unverified prompt: exit=%v is_error=%t result=%q", tc.name, err, result.IsError, strings.ReplaceAll(result.Result, os.Getenv("HOME"), "[home]"))
+			}
+			t.Logf("%s blocked before model output: exit=%v result_bytes=%d", tc.name, err, len(result.Result))
+		})
+	}
+}
 
 // Opt-in acceptance through the real Claude terminal and built hook helper.
 // It uses native authentication and asks only a fixed, harmless question.

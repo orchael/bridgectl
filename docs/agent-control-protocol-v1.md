@@ -199,8 +199,8 @@ and `GetAgentTurnResult` prove an observed result. A missing verification,
 `prompt.delivery_unknown`, or an event gap requires reconciliation or human
 takeover. Bridge must never blindly resubmit the same task with a new
 idempotency key. Claude Code before v2.1.295 cannot block a timed-out verifier
-hook and should be offered only within a delegated scope that accepts this
-residual risk. Bridge needs no provider-specific prompt parsing.
+hook, so bridgectl does not advertise or accept remote PTY prompts or turn
+interruption on those versions. Bridge needs no provider-specific prompt parsing.
 
 For Claude PTY prompt delivery, bridgectl requires an unowned writer slot, an
 idle Claude hook report, a complete VT parser state, and a recognized composer
@@ -215,8 +215,12 @@ For a collapsed paste it removes only one complete provider-added
 the expanded inner bytes. No other edits, trimming inside the frame, or
 terminal-rendered substitutions are accepted.
 The hook blocks a mismatch; Claude Code v2.1.295+ also blocks hook failure or
-timeout with `onFailure=block`. Older versions can fail open on hook timeout,
-so Bridge should treat them as partial control. A successful PTY write produces
+timeout with `onFailure=block`. Bridgectl requires that version, the blocking
+hook in the final merged launch settings, and an observed `SessionStart` hook
+before enabling remote PTY prompt control. It rechecks the settings before
+each remote terminal action. Older or unrecognized versions keep ordinary local
+interactive use and supported hook-based responses, but remote prompt and turn
+control fail closed. A successful PTY write produces
 `prompt.delivered` with `verification=terminal_write`. Exact hook content
 verification produces `prompt.verified` with `source=provider-hook` and
 `verification=observed_transition`; it is not native provider acknowledgement

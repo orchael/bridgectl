@@ -148,6 +148,14 @@ func (o *Observer) PromptGuardDiagnostic() (armed bool, promptID string, provide
 	return armed, promptID, o.state.session
 }
 
+// SessionStarted proves that this Claude process loaded and ran at least one
+// session-local hook. It is required before bridgectl offers remote PTY input.
+func (o *Observer) SessionStarted() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.state.session != ""
+}
+
 func promptMAC(key []byte, content string) string {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(content))

@@ -7,13 +7,13 @@ request's `available_decisions` before presenting an operation.
 
 | Execution mode | Prompt and messages | Questions | Exact approval | Turn interrupt | Durable replay | Restart resume |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code interactive PTY + hooks | Bracketed paste with blocking exact-content `UserPromptSubmit` guard; final assistant message from `Stop` | One `AskUserQuestion` via exact hook callback (choice, multi-choice, free text) | Bash `PermissionRequest` only; exact command/cwd digest, approve once or reject | Ctrl+C delivered through PTY; v2.1.335+ `Interrupt` hook confirms cancellation; older versions may remain unknown | 1024-event bridgectl journal when durable store is active | No: PTY and hook listener cannot be reattached after bridgectl restart |
+| Claude Code interactive PTY + hooks | Remote bracketed-paste prompts require v2.1.295+, an installed `onFailure=block` hook and an observed SessionStart; final assistant message from `Stop` | One `AskUserQuestion` via exact hook callback (choice, multi-choice, free text) | Bash `PermissionRequest` only; exact command/cwd digest, approve once or reject | Remote Ctrl+C requires remote prompt capability; v2.1.335+ `Interrupt` hook confirms cancellation, while older supported versions use terminal reconciliation | 1024-event bridgectl journal when durable store is active | No: PTY and hook listener cannot be reattached after bridgectl restart |
 | Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | `Bash` callback only, exact input digest, allow once or deny | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
 | Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question | Supported command approvals only | Exact active turn | Conditional 1024-event journal when durable storage and event sink are active; relay process owns live responses | No |
 | Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question when `default_mode_request_user_input` is explicitly enabled or a question has been observed | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |
 | OpenCode | Existing observation | No adapter | No adapter | No remote control adapter | No | No |
 
-The interactive Claude adapter and both structured adapters support a first-class prompt ledger, typed pending
+The supported interactive Claude adapter and both structured adapters support a first-class prompt ledger, typed pending
 request API, request-bound answer and approval, and separate stop-session API.
 The Codex direct adapter receives an authoritative `turn/start` RPC result;
 structured Codex launch flags for model, sandbox and approval policy are
@@ -46,8 +46,12 @@ execution. A match emits `prompt.verified` with `source=provider-hook` and
 acknowledgement because another hook can still block the prompt. A mismatch
 is blocked and recorded as `delivery_unknown`. Claude v2.1.295+ also uses
 `onFailure=block` so verifier crashes and timeouts cannot execute a remote
-prompt. Earlier versions support exit-code blocking but can fail open if the
-hook process itself times out. The prompt is recorded as `delivered` after
+prompt. Bridgectl requires that version, the blocking hook in the final merged
+settings, and an observed SessionStart hook before it advertises or accepts
+remote PTY prompts or turn interruption. It rechecks the hook settings for
+each remote terminal action. Earlier or unknown versions can fail open on hook
+timeout; they retain ordinary local use and supported hook-based responses but
+have remote prompt and turn capabilities disabled. The prompt is recorded as `delivered` after
 the PTY write. `Stop` supplies a final-message candidate; a fresh, stable
 idle composer confirms observational turn completion.
 
@@ -62,8 +66,8 @@ hook confirms that the turn ended. On older versions, a stable empty composer
 or the exact hook-verified remote prompt restored in the composer can confirm
 an observed interruption after Ctrl+C if no Stop candidate arrived. Claude
 can restore the interrupted remote prompt into its composer; bridgectl clears
-it only when its digest exactly
-matches the cancelled remote submission and verifies the composer is empty.
+it only when its digest exactly matches the cancelled remote submission and
+verifies the composer is empty.
 A modified draft requires human takeover.
 
 Claude Code 2.1.126 and 2.1.341 can render ghost suggestions or collapsed
@@ -160,7 +164,9 @@ be unavailable to the account. The session's `model` option overrides it.
   structured result. This version has no `Interrupt` hook, so Ctrl+C
   confirmation is observational. A client cursor saved after turn five replayed
   34 events after simulated Bridge reconnection without a gap. Bridgectl and
-  Claude remained running; this was not a bridgectl restart.
+  Claude remained running; this was not a bridgectl restart. This is historical
+  pre-release-gate evidence. The release candidate disables remote prompt and
+  turn control for 2.1.126 because its verifier timeout can fail open.
 - Real Claude Code 2.1.341 with subscription login completed ten consecutive
   remotely submitted turns with ten exact hook verifications and structured
   results; three rendered composers differed. The varied prompts included
@@ -171,6 +177,19 @@ be unavailable to the account. The session's `model` option overrides it.
   the cancelled remote prompt to the composer; bridgectl cleared only that
   matching draft. It replayed 34 events after a cursor saved at turn five,
   with no gap.
+- Real Claude Code 2.1.346 repeated the complete ordinary interactive
+  workflow with the release hook gate active: ten consecutive remote turns
+  with ten exact hook checks and structured results, three rendered-composer
+  mismatches, 34 replayed events after cursor 26, confirmed interruption and
+  a completed follow-up, a remote typed answer, exact Bash approve-once and
+  rejection, and a completed prompt after rejection. The approved harmless
+  Python operation printed BLUE. No unexpected prompt execution, incorrect
+  approval decision, or `delivery_unknown` was observed in this run.
+- Real Claude Code 2.1.341 and 2.1.346, using subscription authentication in
+  isolated repositories, each blocked a harmless prompt before model output
+  when the `UserPromptSubmit` verifier crashed, timed out, or was unavailable.
+  The provider's print-mode JSON marked these responses `is_error=false`, but
+  its result explicitly reported that the operation was blocked by the hook.
 - In the two final complete-workflow attempts (one per version), 32 remote
   prompts were delivered, 20 initial-turn prompts were independently checked
   against exact hook content, zero operations ended `delivery_unknown`, zero
