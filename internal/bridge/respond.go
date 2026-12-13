@@ -10,6 +10,7 @@ import (
 
 var (
 	ErrPendingRequestMismatch    = errors.New("pending input request is no longer current")
+	ErrProviderDeliveryUnknown   = errors.New("provider RPC outcome is unknown")
 	ErrRemoteResponseUnsupported = errors.New("provider does not support remote response")
 	ErrInvalidResponse           = errors.New("response must be valid nonempty UTF-8 text of at most 16384 bytes without control characters")
 )

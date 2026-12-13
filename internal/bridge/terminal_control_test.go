@@ -1,0 +1,435 @@
+package bridge
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type interruptedDraftProbe struct{ terminalControlProbe }
+
+type restoredInterruptProbe struct{ interruptedDraftProbe }
+
+func (p *restoredInterruptProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
+	view := p.interruptedDraftProbe.ObserveTerminal(snapshot)
+	view.WorkingIndicator = snapshot.Sequence == 1
+	return view
+}
+
+func (*interruptedDraftProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
+	line := strings.SplitN(snapshot.Text[strings.LastIndex(snapshot.Text, "❯")+len("❯"):], "\n", 2)[0]
+	content := strings.TrimSpace(line)
+	sum := sha256.Sum256([]byte(content))
+	return TerminalObservation{ComposerRecognized: true, ComposerHasInput: content != "", ComposerContent: content,
+		ComposerDigest: hex.EncodeToString(sum[:]), ReadyForPrompt: content == "" && snapshot.CursorCol == 2}
+}
+
+func TestInterruptedRemoteDraftOnlyClearsExactPrompt(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯ remote text"), Cols: 80, Rows: 24})
+	digest := sha256.Sum256([]byte("remote text"))
+	ms := &managedSession{screen: screen, ptmx: write, provider: &interruptedDraftProbe{},
+		info:                   SessionInfo{Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionIdle}},
+		interruptedDraftDigest: hex.EncodeToString(digest[:])}
+	ms.mu.Lock()
+	ms.interruptedDraftDigest = strings.Repeat("0", 64)
+	if err := clearInterruptedRemoteDraftLocked(context.Background(), ms, ms.provider.(TerminalInteractionProvider)); err != ErrTerminalStateUnknown {
+		t.Fatalf("changed draft was cleared: %v", err)
+	}
+	ms.interruptedDraftDigest = hex.EncodeToString(digest[:])
+	done := make(chan byte, 1)
+	go func() {
+		var key [1]byte
+		_, _ = read.Read(key[:])
+		done <- key[0]
+		ms.mu.Lock()
+		screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\x1b[2K❯ "), Cols: 80, Rows: 24})
+		ms.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := clearInterruptedRemoteDraftLocked(ctx, ms, ms.provider.(TerminalInteractionProvider)); err != nil {
+		if snapshot, snapshotErr := terminalSnapshotLocked(ms); snapshotErr == nil {
+			t.Logf("after clear: cursor=%d,%d text=%q view=%+v", snapshot.CursorCol, snapshot.CursorRow, snapshot.Text, ms.provider.(TerminalInteractionProvider).ObserveTerminal(snapshot))
+		}
+		ms.mu.Unlock()
+		t.Fatal(err)
+	}
+	if ms.interruptedDraftDigest != "" || ms.terminalInputDirty {
+		ms.mu.Unlock()
+		t.Fatal("cleared draft was not reconciled")
+	}
+	ms.mu.Unlock()
+	if key := <-done; key != 0x15 {
+		t.Fatalf("clear key = %#x", key)
+	}
+}
+
+func TestTerminalInterruptConfirmsExactRestoredRemoteDraft(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	claimed, _, err := store.ClaimAgentPrompt(AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "remote text"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed.Status, claimed.TurnID = "delivered", "p"
+	if err := store.UpdateAgentPrompt(claimed); err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Working\r\n❯ "), Cols: 80, Rows: 24})
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning,
+		Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionWorking}},
+		provider: &restoredInterruptProbe{}, ptmx: write, screen: screen,
+		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p", promptDigest: claimed.ContentDigest, acked: true}}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	if _, err := sup.InterruptTurnWithReceipt(context.Background(), "s", "p"); err != nil {
+		t.Fatal(err)
+	}
+	var key [1]byte
+	if _, err := read.Read(key[:]); err != nil || key[0] != 0x1b {
+		t.Fatalf("interrupt key = %q, %v", key, err)
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯ remote text"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	deadline := time.After(4 * time.Second)
+	for {
+		prompt, err := sup.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prompt.Status == "cancelled" {
+			ms.mu.Lock()
+			defer ms.mu.Unlock()
+			if ms.interruptedDraftDigest != claimed.ContentDigest {
+				t.Fatal("restored draft was not reserved for exact clearing")
+			}
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("exact restored draft did not confirm interrupt: %+v", prompt)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+type terminalControlProbe struct{ testProvider }
+
+func (*terminalControlProbe) TerminalControlEnabled(string) bool      { return true }
+func (*terminalControlProbe) TerminalInterruptSequence(string) []byte { return []byte{0x1b} }
+func (*terminalControlProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
+	draft := snapshot.Text[strings.LastIndex(snapshot.Text, "❯")+len("❯"):]
+	return TerminalObservation{ReadyForPrompt: strings.HasSuffix(strings.TrimSpace(snapshot.Text), "❯"), ComposerRecognized: strings.Contains(snapshot.Text, "❯"),
+		ComposerHasInput: snapshot.CursorCol > 2, ComposerContent: strings.TrimSpace(strings.SplitN(draft, "\n", 2)[0]), ComposerDigest: snapshot.Text, WorkingIndicator: snapshot.Sequence == 1}
+}
+
+type ghostControlProbe struct{ terminalControlProbe }
+
+func (*ghostControlProbe) ObserveTerminal(TerminalSnapshot) TerminalObservation {
+	return TerminalObservation{ComposerRecognized: true}
+}
+
+func TestTerminalPromptGhostRequiresNoLocalDraft(t *testing.T) {
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("❯ Try a command\x1b[1;3H"), Cols: 80, Rows: 24})
+	ms := &managedSession{screen: screen, provider: &ghostControlProbe{}, info: SessionInfo{Cols: 80, Rows: 24}}
+	if !terminalPromptReadyLocked(ms, ms.provider.(TerminalInteractionProvider)) {
+		t.Fatal("provider ghost with no local draft should be eligible")
+	}
+	ms.terminalInputDirty = true
+	if terminalPromptReadyLocked(ms, ms.provider.(TerminalInteractionProvider)) {
+		t.Fatal("local draft must block translated prompt")
+	}
+}
+
+func TestTerminalPromptDeliveryAndHookLifecycle(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯"), Cols: 80, Rows: 24})
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning,
+		Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks"}}},
+		provider: &terminalControlProbe{testProvider{id: "claude"}}, ptmx: write, screen: screen}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	req := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "Review the code"}
+	input := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 100)
+		n, _ := read.Read(buf)
+		paste := string(buf[:n])
+		ms.mu.Lock()
+		screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯ Review the code"), Cols: 80, Rows: 24})
+		ms.mu.Unlock()
+		n, _ = read.Read(buf[:1])
+		input <- paste + string(buf[:n])
+	}()
+	got, err := sup.SendAgentPrompt(context.Background(), req)
+	if err != nil || got.Status != "delivered" || got.TurnID != "p" {
+		if snap, snapErr := sup.GetTerminalSnapshot("s"); snapErr == nil {
+			t.Logf("snapshot=%q cursor=%d,%d view=%+v", snap.Text, snap.CursorRow, snap.CursorCol, ms.provider.(*terminalControlProbe).ObserveTerminal(snap))
+		}
+		t.Fatalf("prompt = %+v, %v", got, err)
+	}
+	if gotInput := <-input; gotInput != "\x1b[200~Review the code\x1b[201~\r" {
+		t.Fatalf("PTY = %q", gotInput)
+	}
+	page, err := sup.GetAgentEvents("s", 0, 10)
+	if err != nil || len(page.Events) != 2 || page.Events[1].Verification != "terminal_write" {
+		t.Fatalf("events = %+v, %v", page, err)
+	}
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "UserPromptSubmit"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = sup.GetAgentPrompt("s", "p")
+	if err != nil || got.Status != "delivered" {
+		t.Fatalf("pre-processing hook must not acknowledge prompt = %+v, %v", got, err)
+	}
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "early"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "PreToolUse"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = sup.GetAgentPrompt("s", "p")
+	if err != nil || got.Status == "completed" {
+		t.Fatalf("blocking Stop hook completed the turn: %+v, %v", got, err)
+	}
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "final"}}); err != nil {
+		t.Fatal(err)
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 3, Payload: []byte("\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	deadline := time.After(4 * time.Second)
+	for {
+		got, err = sup.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status == "completed" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("confirmed stop did not complete: %+v", got)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	result, err := sup.GetAgentTurnResult("s", "p")
+	if err != nil || result.Text != "final" {
+		t.Fatalf("blocked Stop answer leaked into result: %+v, %v", result, err)
+	}
+	page, err = sup.GetAgentEvents("s", 0, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFinal := false
+	for _, event := range page.Events {
+		if event.Type == "assistant.message" && event.Payload["text"] == "final" {
+			foundFinal = true
+			if event.Source != "provider-hook" || event.Verification != "observed_transition" {
+				t.Fatalf("hook final message claimed native provider acknowledgement: %+v", event)
+			}
+		}
+	}
+	if !foundFinal {
+		t.Fatal("missing final message from Stop hook")
+	}
+	ms.mu.Lock()
+	ms.terminalInputDirty = true // a local writer has typed a draft
+	ms.screen = newLiveScreen()
+	ms.screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯ human draft"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	second := AgentPrompt{SessionID: "s", PromptID: "p2", TaskID: "task", IdempotencyKey: "key2", Content: "Continue"}
+	if _, err := sup.SendAgentPrompt(context.Background(), second); err != ErrTerminalStateUnknown {
+		t.Fatalf("local draft was overwritten: %v", err)
+	}
+	ms.mu.Lock()
+	ms.screen = newLiveScreen()
+	ms.screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	go func() {
+		buf := make([]byte, 100)
+		_, _ = read.Read(buf)
+		ms.mu.Lock()
+		ms.screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯ Continue"), Cols: 80, Rows: 24})
+		ms.mu.Unlock()
+		_, _ = read.Read(buf[:1])
+	}()
+	got, err = sup.SendAgentPrompt(context.Background(), second)
+	if err != nil || got.Status != "delivered" {
+		t.Fatalf("remote prompt after cleared local draft = %+v, %v", got, err)
+	}
+}
+
+func TestTerminalSnapshotRejectsIncompleteEscape(t *testing.T) {
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("❯\x1b["), Cols: 80, Rows: 24})
+	ms := &managedSession{screen: screen}
+	if _, err := terminalSnapshotLocked(ms); err != ErrTerminalStateUnknown {
+		t.Fatalf("snapshot = %v", err)
+	}
+}
+
+func TestTerminalInterruptReportsDeliveryThenObservedOutcome(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	request := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "work"}
+	claimed, _, err := store.ClaimAgentPrompt(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed.Status, claimed.TurnID = "delivered", "p"
+	if err := store.UpdateAgentPrompt(claimed); err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Working\r\n❯"), Cols: 80, Rows: 24})
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning,
+		Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks"}}},
+		provider: &terminalControlProbe{testProvider{id: "claude"}}, ptmx: write, screen: screen,
+		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p"}}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	receipt, err := sup.InterruptTurnWithReceipt(context.Background(), "s", "p")
+	if err != nil || receipt.ProviderAccepted || !receipt.TerminalInputDelivered || receipt.Verification != "terminal_write" {
+		t.Fatalf("interrupt = %+v, %v", receipt, err)
+	}
+	buf := make([]byte, 1)
+	if n, err := read.Read(buf); err != nil || n != 1 || buf[0] != 0x1b {
+		t.Fatalf("PTY interrupt = %v, %v, %v", n, buf, err)
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Notification"}}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(2 * time.Second)
+	for {
+		prompt, err := sup.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prompt.Status == "cancelled" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("interrupt not observed: %+v", prompt)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if _, err := sup.InterruptTurnWithReceipt(context.Background(), "s", "p"); err != ErrPendingRequestMismatch {
+		t.Fatalf("duplicate interrupt = %v", err)
+	}
+}
+
+func TestTerminalRejectionReconcilesBeforeNextPrompt(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	first := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "work"}
+	claimed, _, err := store.ClaimAgentPrompt(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed.Status, claimed.TurnID = "delivered", "p"
+	if err := store.UpdateAgentPrompt(claimed); err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Working\r\n❯"), Cols: 80, Rows: 24})
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning,
+		Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionWaitingForApproval, Evidence: InteractionEvidence{Source: "claude-hooks"}}},
+		provider: &terminalControlProbe{testProvider{id: "claude"}}, ptmx: write, screen: screen,
+		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p"}}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "RemoteRejected"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sup.SendAgentPrompt(context.Background(), AgentPrompt{SessionID: "s", PromptID: "too-early", TaskID: "task", IdempotencyKey: "early", Content: "next"}); err != ErrPendingRequestMismatch {
+		t.Fatalf("next prompt entered before rejection settled: %v", err)
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	deadline := time.After(4 * time.Second)
+	for {
+		state, err := sup.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.Status == "cancelled" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("rejected turn never settled: %+v", state)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	ms.mu.Lock()
+	ms.screen = newLiveScreen()
+	ms.screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	go func() {
+		buf := make([]byte, 100)
+		_, _ = read.Read(buf)
+		ms.mu.Lock()
+		ms.screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯ next"), Cols: 80, Rows: 24})
+		ms.mu.Unlock()
+		_, _ = read.Read(buf[:1])
+	}()
+	next, err := sup.SendAgentPrompt(context.Background(), AgentPrompt{SessionID: "s", PromptID: "p2", TaskID: "task", IdempotencyKey: "next", Content: "next"})
+	if err != nil || next.Status != "delivered" {
+		t.Fatalf("prompt after settled rejection = %+v, %v", next, err)
+	}
+}

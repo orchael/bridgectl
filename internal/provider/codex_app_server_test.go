@@ -59,6 +59,26 @@ func TestCodexAppServer_BuildCommand_MissingBinary(t *testing.T) {
 	}
 }
 
+func TestCodexRelayForwardsExplicitQuestionFeature(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("CODEX_API_KEY", "test-key-not-used")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewCodexAppServerProvider(StdioConfig{ProviderID: "codex", Binary: binary, StartupProbe: "none",
+		DefaultArgs: []string{"--enable", "default_mode_request_user_input"}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app, _, err := p.launchCommands(ctx, bridge.SessionConfig{SessionID: "questions", RepoPath: t.TempDir()}, "unix:///tmp/test.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !codexQuestionFeatureEnabled(app.Args) {
+		t.Fatalf("explicitly enabled question feature was lost before relay startup: %q", app.Args)
+	}
+}
+
 func TestFreeLocalPort_ReturnsUsablePort(t *testing.T) {
 	port, err := freeLocalPort()
 	if err != nil {
@@ -166,6 +186,16 @@ func TestCodexAppServer_RealBinary_CompanionStartsAndObserverSeesIdle(t *testing
 	}
 	_ = sess
 	endpoint := tuiCmd.Args[2]
+	if !strings.HasPrefix(endpoint, "unix://") {
+		t.Fatalf("companion relay is not a private Unix socket: %q", endpoint)
+	}
+	info, err := os.Stat(filepath.Dir(strings.TrimPrefix(endpoint, "unix://")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("relay socket directory must be private: mode=%v", info.Mode())
+	}
 
 	simulateTUIThreadStart(t, endpoint)
 
@@ -191,7 +221,7 @@ func simulateTUIThreadStart(t *testing.T, wsURL string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	conn, err := codexapp.DialAppServer(ctx, wsURL)
 	if err != nil {
 		t.Fatalf("simulated TUI dial: %v", err)
 	}

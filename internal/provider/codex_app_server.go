@@ -30,17 +30,18 @@ type CodexAppServerProvider struct {
 }
 
 type codexAppServerSession struct {
-	port     int
+	endpoint string
 	cmd      *exec.Cmd
 	observer *codexapp.ResponseClient
 }
 
 // portReadyTimeout bounds how long BuildCommand waits for the companion
-// app-server to accept TCP connections before giving up and failing the
+// app-server to accept its private Unix socket before giving up and failing the
 // session start outright (never silently falling back to a plain PTY
 // session with no interaction capability — that would be exactly the kind
-// of unannounced capability downgrade MAR-85 exists to prevent).
-const portReadyTimeout = 15 * time.Second
+// of unannounced capability downgrade MAR-85 exists to prevent). The real
+// binary can take more than 15 seconds to start during a full race-test run.
+const portReadyTimeout = 30 * time.Second
 
 // NewCodexAppServerProvider creates the interaction-observable Codex
 // provider. binary/providerRoot mirror NewCodexProvider's construction.
@@ -60,20 +61,27 @@ func (p *CodexAppServerProvider) PromptPattern() *regexp.Regexp {
 
 // BuildCommand starts the companion `codex app-server` process, waits for
 // it to become reachable, and returns the *exec.Cmd for `codex --remote
-// ws://127.0.0.1:<port>` — the actual PTY child Supervisor drives exactly
+// unix://...` — the actual PTY child Supervisor drives exactly
 // like any other interactive provider. The companion is torn down when ctx
 // (the session's own context) is cancelled, whatever the reason.
 func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConfig) (*exec.Cmd, error) {
-	port, err := freeLocalPort()
+	dir, err := os.MkdirTemp("", "bridgectl-codex-")
 	if err != nil {
-		return nil, fmt.Errorf("codex-app-server: find a free port: %w", err)
+		return nil, fmt.Errorf("codex-app-server: create private socket directory: %w", err)
 	}
-	endpoint := fmt.Sprintf("ws://127.0.0.1:%d", port)
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	endpoint := "unix://" + filepath.Join(dir, "app.sock")
 
 	appServerCmd, tuiCmd, err := p.launchCommands(ctx, cfg, endpoint)
 	if err != nil {
 		return nil, err
 	}
+	questionsEnabled := codexQuestionFeatureEnabled(appServerCmd.Args)
 	if len(cfg.SecretWrapper) > 0 {
 		args := append(append([]string(nil), cfg.SecretWrapper[1:]...), appServerCmd.Path)
 		args = append(args, appServerCmd.Args[1:]...)
@@ -95,25 +103,27 @@ func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 		return nil, fmt.Errorf("codex-app-server: start companion app-server: %w", err)
 	}
 
-	if !waitForPort(ctx, "127.0.0.1", port, portReadyTimeout) {
+	if !waitForUnixSocket(ctx, filepath.Join(dir, "app.sock"), portReadyTimeout) {
 		_ = killCompanionProcess(appServerCmd)
 		_ = appServerCmd.Wait()
-		return nil, fmt.Errorf("codex-app-server: companion app-server on %s never became reachable%s", endpoint, companionLogTail(logPath))
+		return nil, fmt.Errorf("codex-app-server: companion app-server on private socket never became reachable%s", companionLogTail(logPath))
 	}
 
-	proxyEndpoint, observer, err := codexapp.Proxy(ctx, endpoint)
+	proxyEndpoint, observer, err := codexapp.ProxyUnix(ctx, endpoint, filepath.Join(dir, "relay.sock"), cfg.SessionID)
 	if err != nil {
 		_ = killCompanionProcess(appServerCmd)
 		_ = appServerCmd.Wait()
 		return nil, err
 	}
+	observer.SetQuestionSupport(questionsEnabled)
 	p.mu.Lock()
-	p.sessions[cfg.SessionID] = &codexAppServerSession{port: port, cmd: appServerCmd, observer: observer}
+	p.sessions[cfg.SessionID] = &codexAppServerSession{endpoint: endpoint, cmd: appServerCmd, observer: observer}
 	p.mu.Unlock()
 	go func() {
 		<-ctx.Done()
 		_ = killCompanionProcess(appServerCmd)
 		_ = appServerCmd.Wait()
+		_ = os.RemoveAll(dir)
 		p.mu.Lock()
 		delete(p.sessions, cfg.SessionID)
 		p.mu.Unlock()
@@ -123,7 +133,17 @@ func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 	// resume/fork subcommand, or -- end-of-options delimiter).
 	prefix := codexLauncherPrefix(tuiCmd)
 	tuiCmd.Args = append(append(append([]string(nil), tuiCmd.Args[:prefix]...), "--remote", proxyEndpoint), tuiCmd.Args[prefix:]...)
+	keep = true
 	return tuiCmd, nil
+}
+
+func (p *CodexAppServerProvider) SetAgentEventSink(sessionID string, sink func(bridge.AgentEvent) error) {
+	p.mu.Lock()
+	sess := p.sessions[sessionID]
+	p.mu.Unlock()
+	if sess != nil {
+		sess.observer.SetEventSink(sink)
+	}
 }
 
 func codexLauncherPrefix(cmd *exec.Cmd) int {
@@ -208,9 +228,38 @@ func (p *CodexAppServerProvider) DecideApproval(ctx context.Context, sessionID, 
 	return sess.observer.Decide(ctx, pendingID, decision)
 }
 
-// CompanionEndpoint returns the ws:// URL of sessionID's companion
-// app-server, for diagnostics (e.g. `bridgectl doctor`) or a caller that
-// needs to connect its own additional client to the same instance. Returns
+func (p *CodexAppServerProvider) GetAgentPendingRequest(sessionID string) (*bridge.AgentPendingRequest, error) {
+	p.mu.Lock()
+	sess := p.sessions[sessionID]
+	p.mu.Unlock()
+	if sess == nil {
+		return nil, bridge.ErrSessionNotFound
+	}
+	return sess.observer.GetPendingRequest(), nil
+}
+
+func (p *CodexAppServerProvider) DecideExactApproval(ctx context.Context, sessionID, requestID string, revision uint64, digest, decision string) error {
+	p.mu.Lock()
+	sess := p.sessions[sessionID]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.ErrSessionNotFound
+	}
+	return sess.observer.DecideExact(ctx, requestID, revision, digest, decision)
+}
+
+func (p *CodexAppServerProvider) AnswerExactQuestion(ctx context.Context, sessionID, requestID string, revision uint64, digest string, answers []string) error {
+	p.mu.Lock()
+	sess := p.sessions[sessionID]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.ErrSessionNotFound
+	}
+	return sess.observer.AnswerExact(ctx, requestID, revision, digest, answers)
+}
+
+// CompanionEndpoint returns the private Unix socket URL of sessionID's
+// companion app-server for diagnostics. Returns
 // ok=false once BuildCommand hasn't run yet for this session, or after the
 // session has stopped and its companion was torn down.
 func (p *CodexAppServerProvider) CompanionEndpoint(sessionID string) (endpoint string, ok bool) {
@@ -220,7 +269,7 @@ func (p *CodexAppServerProvider) CompanionEndpoint(sessionID string) (endpoint s
 	if !found {
 		return "", false
 	}
-	return fmt.Sprintf("ws://127.0.0.1:%d", sess.port), true
+	return sess.endpoint, true
 }
 
 // freeLocalPort asks the OS for an unused TCP port by briefly binding to
@@ -282,6 +331,26 @@ func waitForPort(ctx context.Context, host string, port int, timeout time.Durati
 	return false
 }
 
+func waitForUnixSocket(ctx context.Context, path string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		conn, err := net.DialTimeout("unix", path, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
+}
+
 func (p *CodexAppServerProvider) ObserveActivity(id string, after uint64, events, bytes int) (bridge.ActivityWindow, error) {
 	p.mu.Lock()
 	sess := p.sessions[id]
@@ -299,4 +368,47 @@ func (p *CodexAppServerProvider) SendInstruction(ctx context.Context, id, text s
 		return bridge.ErrSessionNotFound
 	}
 	return sess.observer.Instruct(ctx, text)
+}
+
+func (p *CodexAppServerProvider) StartAgentTurn(ctx context.Context, prompt bridge.AgentPrompt) (bridge.AgentTurnStartResult, error) {
+	p.mu.Lock()
+	sess := p.sessions[prompt.SessionID]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.AgentTurnStartResult{}, bridge.ErrSessionNotFound
+	}
+	turnID, err := sess.observer.StartCorrelatedTurn(ctx, prompt)
+	return bridge.AgentTurnStartResult{TurnID: turnID, ProviderAcknowledged: err == nil && turnID != ""}, err
+}
+
+// InterruptTurn cancels the current app-server turn without stopping the
+// session or simulating a terminal keypress.
+func (p *CodexAppServerProvider) InterruptTurn(ctx context.Context, id, turnID string) error {
+	p.mu.Lock()
+	sess := p.sessions[id]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.ErrSessionNotFound
+	}
+	return sess.observer.Interrupt(ctx, turnID)
+}
+
+func (p *CodexAppServerProvider) AgentControlCapabilities(id string) bridge.AgentControlCapabilities {
+	p.mu.Lock()
+	sess := p.sessions[id]
+	p.mu.Unlock()
+	if sess == nil {
+		return bridge.AgentControlCapabilities{}
+	}
+	return sess.observer.AgentControlCapabilities()
+}
+
+func (p *CodexAppServerProvider) ActiveTurnID(id string) string {
+	p.mu.Lock()
+	sess := p.sessions[id]
+	p.mu.Unlock()
+	if sess == nil {
+		return ""
+	}
+	return sess.observer.ActiveTurnID()
 }

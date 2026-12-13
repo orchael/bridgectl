@@ -16,3 +16,6 @@ coverage:
 # etc.).
 ignore:
   - "**/*_windows.go"
+  # Protobuf output is regenerated from proto/ and must not be hand edited.
+  # Keep the patch gate focused on source code that this repository maintains.
+  - "gen/**"

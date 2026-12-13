@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -414,8 +415,27 @@ type watcherErrProvider struct {
 	testProvider
 }
 
+func (p *watcherErrProvider) SupportsExecutionMode(mode string) bool { return mode == "structured" }
+
 func (p *watcherErrProvider) WatchInteraction(ctx context.Context, sessionID string, cfg SessionConfig) (<-chan Interaction, error) {
 	return nil, errors.New("companion connection refused")
+}
+
+func TestStructuredSessionFailsStartupWhenWatcherCannotInitialize(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(&watcherErrProvider{testProvider: testProvider{id: "broken"}}); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(registry, DefaultPolicy(), 1024*1024, time.Minute)
+	t.Cleanup(func() { sup.Close() })
+	_, err := sup.Start(context.Background(), SessionConfig{ProjectID: "project-test", SessionID: "broken-session", RepoPath: t.TempDir(), Options: map[string]string{"provider": "broken", "execution_mode": "structured"}, InitialCols: 80, InitialRows: 24})
+	if err == nil || !strings.Contains(err.Error(), "companion connection refused") {
+		t.Fatalf("structured startup error = %v", err)
+	}
+	info, err := sup.Get("broken-session")
+	if err != nil || info.State != SessionStateFailed || info.Error == "" {
+		t.Fatalf("failed session = %+v, %v", info, err)
+	}
 }
 
 // TestInteractionWatcher_ValuesForwardedToUpdateInteraction covers the

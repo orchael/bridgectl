@@ -1,0 +1,47 @@
+package codexapp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/orchael/bridgectl/internal/bridge"
+)
+
+func TestPendingApprovalExposesExactScopeAndRejectsChangedDigest(t *testing.T) {
+	params := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Command: "python3 -c 'print(1)'", Cwd: "/repo"}
+	env := envelope{Method: methodItemCommandExecApproval, ID: mustJSON(42), Params: mustJSON(params)}
+	pending := approvalPending(env, params)
+	client := &ResponseClient{sessionID: "session", state: observerState{threadID: "thread", pending: pending}, approval: true, activeTaskID: "task", activePromptID: "prompt", turnID: "turn"}
+	client.captureApprovalLocked(env, params)
+	detail := client.GetPendingRequest()
+	if detail == nil || detail.ID != pending.ID || detail.Command != params.Command || detail.WorkingDirectory != "/repo" || detail.Digest == "" || len(detail.AvailableDecisions) != 2 {
+		t.Fatalf("detail = %+v", detail)
+	}
+	if err := client.DecideExact(context.Background(), detail.ID, detail.Revision, "changed", "approve_once"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
+		t.Fatalf("stale digest = %v", err)
+	}
+	params.Command = "python3 -c 'print(2)'"
+	client.captureApprovalLocked(envelope{Method: env.Method, ID: env.ID, Params: mustJSON(params)}, params)
+	if err := client.DecideExact(context.Background(), detail.ID, detail.Revision, detail.Digest, "approve_once"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
+		t.Fatalf("modified command = %v", err)
+	}
+}
+
+func TestApprovalAllowsOneTimeAcceptWithSeparatePolicyHint(t *testing.T) {
+	p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Command: "python3 -c 'print(1)'", Cwd: "/repo",
+		ProposedAmendment: json.RawMessage(`["python3"]`), AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"decline"`), json.RawMessage(`"acceptForSession"`)}}
+	env := envelope{Method: methodItemCommandExecApproval, ID: mustJSON(43), Params: mustJSON(p)}
+	if !approvalSupported(env, p) {
+		t.Fatal("one-time accept was suppressed by an optional persistent-policy hint")
+	}
+	client := &ResponseClient{sessionID: "s", state: observerState{threadID: "thread", pending: approvalPending(env, p)}, approval: true}
+	client.captureApprovalLocked(env, p)
+	if client.rejectDecision != "decline" {
+		t.Fatalf("reject maps to %q", client.rejectDecision)
+	}
+	if detail := client.GetPendingRequest(); detail == nil || detail.PermissionScope == "" {
+		t.Fatalf("missing exact scope: %+v", detail)
+	}
+}

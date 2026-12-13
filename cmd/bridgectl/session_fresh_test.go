@@ -11,17 +11,30 @@ import (
 )
 
 type recordingScopedClient struct {
-	supportsScopedLaunch bool
-	healthErr            error
-	existingSessionID    string
-	starts               []*bridgev1.StartSessionRequest
+	supportsScopedLaunch     bool
+	supportsStructuredLaunch bool
+	healthErr                error
+	existingSessionID        string
+	starts                   []*bridgev1.StartSessionRequest
 }
 
 func (c *recordingScopedClient) Health(context.Context) (*bridgev1.HealthResponse, error) {
 	if c.healthErr != nil {
 		return nil, c.healthErr
 	}
-	return &bridgev1.HealthResponse{SupportsScopedLaunch: c.supportsScopedLaunch}, nil
+	return &bridgev1.HealthResponse{SupportsScopedLaunch: c.supportsScopedLaunch, SupportsStructuredLaunch: c.supportsStructuredLaunch}, nil
+}
+
+func TestStartFreshSessionRejectsStructuredModeOnOlderDaemon(t *testing.T) {
+	client := &recordingScopedClient{supportsScopedLaunch: true}
+	request := &bridgev1.StartSessionRequest{ProjectId: "local", RepoPath: "/workspace", Provider: "codex", AgentOpts: map[string]string{"execution_mode": "structured"}}
+	if _, err := startFreshSession(context.Background(), client, request); err == nil || !strings.Contains(err.Error(), "too old for structured launch") || len(client.starts) != 0 {
+		t.Fatalf("older daemon was allowed to start structured session: err=%v starts=%d", err, len(client.starts))
+	}
+	client.supportsStructuredLaunch = true
+	if _, err := startFreshSession(context.Background(), client, request); err != nil || len(client.starts) != 1 {
+		t.Fatalf("current daemon rejected structured session: err=%v starts=%d", err, len(client.starts))
+	}
 }
 
 func (c *recordingScopedClient) StartSession(_ context.Context, req *bridgev1.StartSessionRequest) (*bridgev1.StartSessionResponse, error) {

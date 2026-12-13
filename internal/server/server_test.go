@@ -209,7 +209,7 @@ func TestBridgeHelpersAndProviderResponses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Health: %v", err)
 	}
-	if health.Status != "serving" || len(health.Providers) != 2 {
+	if health.Status != "serving" || len(health.Providers) != 2 || !health.GetSupportsStructuredLaunch() {
 		t.Fatalf("Health=%+v", health)
 	}
 
@@ -302,6 +302,8 @@ func TestMapBridgeErrorAndState(t *testing.T) {
 		code codes.Code
 	}{
 		{err: bridge.ErrInvalidArgument, code: codes.InvalidArgument},
+		{err: bridge.ErrInvalidResponse, code: codes.InvalidArgument},
+		{err: bridge.ErrPromptLedgerFull, code: codes.ResourceExhausted},
 		{err: bridge.ErrSessionNotFound, code: codes.NotFound},
 		{err: bridge.ErrSessionAlreadyExists, code: codes.AlreadyExists},
 		{err: bridge.ErrSessionAlreadyAttached, code: codes.ResourceExhausted},
@@ -310,6 +312,7 @@ func TestMapBridgeErrorAndState(t *testing.T) {
 		{err: bridge.ErrSessionRecoveryUnavailable, code: codes.Unavailable},
 		{err: bridge.ErrSupervisorShuttingDown, code: codes.Unavailable},
 		{err: bridge.ErrRepoSetupFailed, code: codes.FailedPrecondition},
+		{err: bridge.ErrTerminalStateUnknown, code: codes.FailedPrecondition},
 		{err: bridge.ErrSessionLimitReached, code: codes.ResourceExhausted},
 		{err: errors.New("boom"), code: codes.Internal},
 	}

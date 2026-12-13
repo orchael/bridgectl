@@ -160,13 +160,13 @@ func TestMAR66ApprovalReplay(t *testing.T) {
 
 func TestMAR95InstructionLedger(t *testing.T) {
 	calls := 0
-	cfg := Config{Credential: "key", CommandPath: t.TempDir(), InstructionFunc: func(context.Context, string, string, string) error { calls++; return nil }}
+	cfg := Config{Credential: "key", CommandPath: t.TempDir(), InstructionAcknowledgesProvider: true, InstructionFunc: func(context.Context, string, string, string) error { calls++; return nil }}
 	c := New(cfg)
 	c.organizationID = "o"
 	c.installationID = "i"
 	cmd := Command{ID: uuid.NewString(), OrganizationID: "o", InstallationID: "i", SessionID: "s", UserID: "u", Action: "instruct", Text: "Do the work", ExpiresAt: time.Now().Add(20 * time.Second)}
 	for i := 0; i < 2; i++ {
-		if got := c.executeCommand(context.Background(), cmd); got.Status != "accepted" {
+		if got := c.executeCommand(context.Background(), cmd); got.Status != "accepted" || !got.ProviderAcknowledged {
 			t.Fatal(got)
 		}
 	}
@@ -176,6 +176,65 @@ func TestMAR95InstructionLedger(t *testing.T) {
 	cmd.Text = "different"
 	if got := c.executeCommand(context.Background(), cmd); got.Code != "idempotency_conflict" {
 		t.Fatal(got)
+	}
+}
+
+func TestInterruptCommandIsIdempotentAndRejectsPayload(t *testing.T) {
+	calls := 0
+	cfg := Config{Credential: "key", CommandPath: t.TempDir(), InterruptAcknowledgesProvider: true, InterruptFunc: func(_ context.Context, _, _, turnID string) error {
+		if turnID != "turn-1" {
+			t.Fatalf("wrong turn dispatched: %q", turnID)
+		}
+		calls++
+		return nil
+	}}
+	c := New(cfg)
+	c.organizationID, c.installationID = "o", "i"
+	cmd := Command{ID: uuid.NewString(), OrganizationID: "o", InstallationID: "i", SessionID: "s", UserID: "u", Action: "interrupt", TurnID: "turn-1", ExpiresAt: time.Now().Add(20 * time.Second)}
+	for i := 0; i < 2; i++ {
+		if got := c.executeCommand(context.Background(), cmd); got.Status != "accepted" || !got.ProviderAcknowledged {
+			t.Fatal(got)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("interrupt dispatched %d times", calls)
+	}
+	for _, change := range []func(*Command){func(c *Command) { c.Text = "ignore this" }, func(c *Command) { c.Decision = "accept" }, func(c *Command) { c.PendingRequestID = "request" }, func(c *Command) { c.TurnID = "" }} {
+		changed := cmd
+		change(&changed)
+		if got := c.executeCommand(context.Background(), changed); got.Code != "invalid_command" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestInterruptReceiptDistinguishesTerminalDeliveryFromProviderAck(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		receipt bridge.InterruptReceipt
+	}{
+		{"terminal", bridge.InterruptReceipt{TerminalInputDelivered: true, Verification: "terminal_write"}},
+		{"native", bridge.InterruptReceipt{ProviderAccepted: true, Verification: "native_provider"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			cfg := Config{Credential: "key", CommandPath: t.TempDir(), InterruptWithReceiptFunc: func(context.Context, string, string, string) (bridge.InterruptReceipt, error) {
+				calls++
+				return tc.receipt, nil
+			}}
+			c := New(cfg)
+			c.organizationID, c.installationID = "o", "i"
+			cmd := Command{ID: uuid.NewString(), OrganizationID: "o", InstallationID: "i", SessionID: "s", UserID: "u", Action: "interrupt", TurnID: "turn-1", ExpiresAt: time.Now().Add(20 * time.Second)}
+			for range 2 {
+				got := c.executeCommand(context.Background(), cmd)
+				if got.Status != "accepted" || got.ProviderAcknowledged != tc.receipt.ProviderAccepted || got.TerminalInputDelivered != tc.receipt.TerminalInputDelivered || got.Verification != tc.receipt.Verification {
+					t.Fatalf("receipt was misreported: %+v", got)
+				}
+			}
+			if calls != 1 {
+				t.Fatalf("interrupt dispatched %d times", calls)
+			}
+		})
 	}
 }
 

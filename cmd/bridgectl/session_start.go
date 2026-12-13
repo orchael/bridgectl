@@ -19,6 +19,7 @@ import (
 func newSessionStartCmd() *cobra.Command {
 	var (
 		providerName string
+		mode         string
 		project      string
 		timeout      time.Duration
 		noTTY        bool
@@ -53,6 +54,7 @@ stdout. Useful for scripting, piping input, and automated tests.`,
 	}
 
 	cmd.Flags().StringVarP(&providerName, "provider", "p", "claude", "AI provider (claude, codex, opencode, gemini, echo)")
+	cmd.Flags().StringVar(&mode, "mode", "", "execution mode (interactive or structured; default from launch config)")
 	cmd.Flags().StringVar(&project, "project", "local", "project ID")
 	cmd.Flags().DurationVarP(&timeout, "timeout", "t", 30*time.Minute, "session timeout")
 	cmd.Flags().BoolVar(&noTTY, "no-tty", false, "run without a terminal (for scripting and tests)")
@@ -69,6 +71,7 @@ stdout. Useful for scripting, piping input, and automated tests.`,
 func newProviderShortcutCmd(providerName string) *cobra.Command {
 	var (
 		project    string
+		mode       string
 		timeout    time.Duration
 		noTTY      bool
 		remote     string
@@ -88,6 +91,7 @@ func newProviderShortcutCmd(providerName string) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&project, "project", "local", "project ID")
+	cmd.Flags().StringVar(&mode, "mode", "", "execution mode (interactive or structured; default from launch config)")
 	cmd.Flags().DurationVarP(&timeout, "timeout", "t", 30*time.Minute, "session timeout")
 	cmd.Flags().BoolVar(&noTTY, "no-tty", false, "run without a terminal (for scripting and tests)")
 	addRemoteFlags(cmd, &remote, &cert, &key, &jwtKey, &serverName)
@@ -110,6 +114,21 @@ func startSession(cmd *cobra.Command, args []string, providerName, project strin
 		return fmt.Errorf("launch configuration failed: %w; agent not started", err)
 	}
 	absDir, providerName, project := launch.Directory, launch.Provider, launch.Project
+	mode := launch.Mode
+	if cmd.Flags().Changed("mode") {
+		mode, _ = cmd.Flags().GetString("mode")
+		if mode != "interactive" && mode != "structured" {
+			return fmt.Errorf("--mode must be interactive or structured, got %q", mode)
+		}
+	}
+	if mode == "structured" {
+		if remote == "" {
+			if err := preflightBridge(cmd, launch, true); err != nil {
+				return err
+			}
+		}
+		return startStructuredSession(absDir, providerName, project, launch.ProjectAlias, timeout, remote, cert, key, jwtKey, serverName, launch.BridgeRequired, launch.BridgeURL)
+	}
 	if chooseExisting && remote == "" {
 		choice, err := chooseLiveSession(cmd, launch, noTTY)
 		if err != nil {

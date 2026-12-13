@@ -184,6 +184,13 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 			}
 			return sup.SendInstruction(ctx, id, text)
 		},
+		InstructionAcknowledgesProvider: true,
+		InterruptWithReceiptFunc: func(ctx context.Context, id, _, turnID string) (bridge.InterruptReceipt, error) {
+			if sup == nil {
+				return bridge.InterruptReceipt{}, bridge.ErrSessionNotFound
+			}
+			return sup.InterruptTurnWithReceipt(ctx, id, turnID)
+		},
 		ApprovalFunc: func(ctx context.Context, sessionID, pendingID, decision string) error {
 			if sup == nil {
 				return bridge.ErrSessionNotFound

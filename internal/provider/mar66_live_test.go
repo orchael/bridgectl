@@ -36,7 +36,7 @@ func TestMAR66RealTUIWaiting(t *testing.T) {
 	defer func() { _ = terminal.Close() }()
 	defer func() { _ = cmd.Wait() }()
 	defer cancel()
-	log, err := os.Create("/tmp/mar66-tui.log")
+	log, err := os.CreateTemp(t.TempDir(), "codex-tui-*.log")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestMAR66RealTUIWaiting(t *testing.T) {
 				return
 			}
 		case <-ctx.Done():
-			t.Fatal("real TUI did not produce an identified pending input request; inspect /tmp/mar66-tui.log")
+			t.Fatalf("real TUI did not produce an identified pending input request; inspect %s", log.Name())
 		}
 	}
 }

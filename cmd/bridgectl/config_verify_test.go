@@ -317,9 +317,7 @@ func TestConfigVerifyCommandWiring(t *testing.T) {
 func writeRepoConfig(t *testing.T, body string) string {
 	t.Helper()
 	repo := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeTestGitRoot(t, repo)
 	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -780,6 +778,11 @@ func TestFetchSecretSourceUsesServerPathAndExitStatus(t *testing.T) {
 	}
 	serverEnv := []string{"PATH=" + serverBin + ":/missing/bin:/bin", "HOME=" + dir, "SSL_CERT_FILE=/etc/ssl/cert.pem"}
 	work := t.TempDir()
+	// Keep the test's trust boundary independent of unrelated .git markers in
+	// the temporary-directory parent, which can appear in concurrent suites.
+	if err := os.Mkdir(filepath.Join(work, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	ok := []string{script, "aws", "--secret", "good", "--no-shell", "--"}
 	if err := fetchSecretSource(context.Background(), ok, serverEnv, work, nil); err != nil {
 		t.Fatalf("fetch: %v", err)

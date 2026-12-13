@@ -328,6 +328,276 @@ func (s *BridgeServer) GetSession(ctx context.Context, req *bridgev1.GetSessionR
 	return sessionInfoToProto(info), nil
 }
 
+func (s *BridgeServer) GetAgentCapabilities(ctx context.Context, req *bridgev1.GetAgentCapabilitiesRequest) (*bridgev1.GetAgentCapabilitiesResponse, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	caps, err := s.supervisor.GetAgentControlCapabilities(req.SessionId)
+	if err != nil {
+		return nil, mapBridgeError(err, "get agent capabilities")
+	}
+	return &bridgev1.GetAgentCapabilitiesResponse{Capabilities: &bridgev1.AgentControlCapabilities{
+		ProtocolVersion: caps.ProtocolVersion, ControlLevel: caps.ControlLevel,
+		StructuredMessagesSupported: caps.StructuredMessagesSupported, StructuredPromptSupported: caps.StructuredPromptSupported,
+		PromptAcknowledgementSupported: caps.PromptAcknowledgementSupported, StructuredQuestionsSupported: caps.StructuredQuestionsSupported,
+		StructuredApprovalSupported: caps.StructuredApprovalSupported, PendingSummarySupported: caps.PendingSummarySupported,
+		RemoteResponseSupported: caps.RemoteResponseSupported, TurnInterruptionSupported: caps.TurnInterruptionSupported,
+		EventReplaySupported: caps.EventReplaySupported, SessionResumeSupported: caps.SessionResumeSupported,
+		StructuredResultsSupported: caps.StructuredResultsSupported,
+	}}, nil
+}
+
+func (s *BridgeServer) InterruptTurn(ctx context.Context, req *bridgev1.InterruptTurnRequest) (*bridgev1.InterruptTurnResponse, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if req.TurnId == "" || len(req.TurnId) > 256 {
+		return nil, status.Error(codes.InvalidArgument, "turn_id must identify the exact active turn")
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	receipt, err := s.supervisor.InterruptTurnWithReceipt(ctx, req.SessionId, req.TurnId)
+	if err != nil {
+		return nil, mapBridgeError(err, "interrupt turn")
+	}
+	return &bridgev1.InterruptTurnResponse{ProviderAccepted: receipt.ProviderAccepted,
+		TerminalInputDelivered: receipt.TerminalInputDelivered, Verification: receipt.Verification}, nil
+}
+
+func (s *BridgeServer) GetAgentEvents(ctx context.Context, req *bridgev1.GetAgentEventsRequest) (*bridgev1.GetAgentEventsResponse, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	page, err := s.supervisor.GetAgentEvents(req.SessionId, req.AfterSequence, int(req.Limit))
+	if err != nil {
+		return nil, mapBridgeError(err, "get agent events")
+	}
+	response := &bridgev1.GetAgentEventsResponse{OldestSequence: page.OldestSequence, LastSequence: page.LastSequence, NextSequence: page.NextSequence, Gap: page.Gap}
+	for _, event := range page.Events {
+		response.Events = append(response.Events, &bridgev1.AgentEvent{
+			ProtocolVersion: event.ProtocolVersion, EventId: event.EventID, Sequence: event.Sequence,
+			SessionId: event.SessionID, Provider: event.Provider, TaskId: event.TaskID,
+			PromptId: event.PromptID, TurnId: event.TurnID, RequestId: event.RequestID,
+			Timestamp: timestamppb.New(event.Timestamp), Source: event.Source, Type: event.Type,
+			Verification: event.Verification,
+			Payload:      event.Payload,
+		})
+	}
+	return response, nil
+}
+
+func agentPromptToProto(prompt bridge.AgentPrompt) *bridgev1.AgentPromptState {
+	return &bridgev1.AgentPromptState{SessionId: prompt.SessionID, PromptId: prompt.PromptID,
+		TaskId: prompt.TaskID, Status: prompt.Status, TurnId: prompt.TurnID, Code: prompt.Code,
+		SubmittedAt: timestamppb.New(prompt.SubmittedAt)}
+}
+
+func (s *BridgeServer) SendAgentPrompt(ctx context.Context, req *bridgev1.SendAgentPromptRequest) (*bridgev1.AgentPromptState, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("prompt_id", req.PromptId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	prompt := bridge.AgentPrompt{SessionID: req.SessionId, PromptID: req.PromptId,
+		TaskID: req.TaskId, IdempotencyKey: req.IdempotencyKey, Content: req.Content}
+	if req.ExecutionDeadline != nil {
+		if err := req.ExecutionDeadline.CheckValid(); err != nil {
+			return nil, status.Error(codes.InvalidArgument, "invalid execution deadline")
+		}
+		prompt.ExecutionDeadline = req.ExecutionDeadline.AsTime()
+	}
+	result, err := s.supervisor.SendAgentPrompt(ctx, prompt)
+	if err != nil {
+		if errors.Is(err, bridge.ErrPromptConflict) {
+			return nil, status.Error(codes.AlreadyExists, "prompt idempotency conflict")
+		}
+		if errors.Is(err, bridge.ErrPromptLedgerFull) {
+			return nil, status.Error(codes.ResourceExhausted, "prompt ledger full")
+		}
+		return nil, mapBridgeError(err, "send agent prompt")
+	}
+	return agentPromptToProto(result), nil
+}
+
+func (s *BridgeServer) GetAgentPrompt(ctx context.Context, req *bridgev1.GetAgentPromptRequest) (*bridgev1.AgentPromptState, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("prompt_id", req.PromptId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	prompt, err := s.supervisor.GetAgentPrompt(req.SessionId, req.PromptId)
+	if err != nil {
+		return nil, mapBridgeError(err, "get agent prompt")
+	}
+	return agentPromptToProto(prompt), nil
+}
+
+func (s *BridgeServer) GetAgentPendingRequest(ctx context.Context, req *bridgev1.GetAgentPendingRequestRequest) (*bridgev1.GetAgentPendingRequestResponse, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	pending, err := s.supervisor.GetAgentPendingRequest(req.SessionId)
+	if err != nil {
+		return nil, mapBridgeError(err, "get pending agent request")
+	}
+	if pending == nil {
+		return &bridgev1.GetAgentPendingRequestResponse{}, nil
+	}
+	result := &bridgev1.AgentPendingRequest{RequestId: pending.ID, Revision: pending.Revision, Digest: pending.Digest,
+		Type: string(pending.Type), SessionId: pending.SessionID, TaskId: pending.TaskID, PromptId: pending.PromptID,
+		TurnId: pending.TurnID, Question: pending.Question, Choices: pending.Choices, MultipleChoice: pending.MultipleChoice,
+		FreeTextSupported: pending.FreeTextSupported, Command: pending.Command, WorkingDirectory: pending.WorkingDirectory,
+		PermissionScope: pending.PermissionScope, Justification: pending.Justification, AvailableDecisions: pending.AvailableDecisions}
+	if !pending.CreatedAt.IsZero() {
+		result.CreatedAt = timestamppb.New(pending.CreatedAt)
+	}
+	if !pending.ExpiresAt.IsZero() {
+		result.ExpiresAt = timestamppb.New(pending.ExpiresAt)
+	}
+	return &bridgev1.GetAgentPendingRequestResponse{Request: result}, nil
+}
+
+func (s *BridgeServer) GetAgentTurnResult(ctx context.Context, req *bridgev1.GetAgentTurnResultRequest) (*bridgev1.AgentTurnResult, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	result, err := s.supervisor.GetAgentTurnResult(req.SessionId, req.TurnId)
+	if err != nil {
+		if errors.Is(err, bridge.ErrAgentTurnNotFound) {
+			return nil, status.Error(codes.NotFound, "agent turn not found in retained events")
+		}
+		return nil, mapBridgeError(err, "get agent turn result")
+	}
+	return &bridgev1.AgentTurnResult{SessionId: result.SessionID, TurnId: result.TurnID, TaskId: result.TaskID, PromptId: result.PromptID, Status: result.Status, Text: result.Text, Gap: result.Gap, LastSequence: result.LastSequence}, nil
+}
+
+func (s *BridgeServer) DecideAgentApproval(ctx context.Context, req *bridgev1.DecideAgentApprovalRequest) (*bridgev1.DecideAgentApprovalResponse, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	decision, err := s.supervisor.DecideAgentApproval(ctx, bridge.AgentApprovalDecision{SessionID: req.SessionId,
+		RequestID: req.RequestId, Revision: req.Revision, Digest: req.Digest, Decision: req.Decision, IdempotencyKey: req.IdempotencyKey})
+	if err != nil {
+		switch {
+		case errors.Is(err, bridge.ErrStaleAgentRequest):
+			return nil, status.Error(codes.FailedPrecondition, "stale agent request")
+		case errors.Is(err, bridge.ErrDecisionConflict):
+			return nil, status.Error(codes.AlreadyExists, "conflicting approval decision")
+		default:
+			return nil, mapBridgeError(err, "decide agent approval")
+		}
+	}
+	return &bridgev1.DecideAgentApprovalResponse{Status: decision.Status, Code: decision.Code, ProviderAcknowledged: decision.ProviderAcknowledged}, nil
+}
+
+func (s *BridgeServer) AnswerAgentQuestion(ctx context.Context, req *bridgev1.AnswerAgentQuestionRequest) (*bridgev1.AnswerAgentQuestionResponse, error) {
+	if !s.globalRL.allow("global") {
+		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
+	}
+	claims, err := mustClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUUIDField("session_id", req.SessionId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(claims, req.SessionId); err != nil {
+		return nil, err
+	}
+	answer, err := s.supervisor.AnswerAgentQuestion(ctx, bridge.AgentQuestionAnswer{SessionID: req.SessionId, RequestID: req.RequestId, Revision: req.Revision, Digest: req.Digest, Answers: req.Answers, IdempotencyKey: req.IdempotencyKey})
+	if err != nil {
+		switch {
+		case errors.Is(err, bridge.ErrStaleAgentRequest):
+			return nil, status.Error(codes.FailedPrecondition, "stale agent request")
+		case errors.Is(err, bridge.ErrAnswerConflict):
+			return nil, status.Error(codes.AlreadyExists, "conflicting question answer")
+		default:
+			return nil, mapBridgeError(err, "answer agent question")
+		}
+	}
+	return &bridgev1.AnswerAgentQuestionResponse{Status: answer.Status, Code: answer.Code, ProviderAcknowledged: answer.ProviderAcknowledged}, nil
+}
+
 // DiagnoseSession returns the schema-versioned diagnostic snapshot of one
 // session. It is authorized and rate limited exactly like GetSession, reads
 // only Supervisor state plus the control client's local files, and never
@@ -669,20 +939,24 @@ func (s *BridgeServer) authorizeSession(claims *auth.BridgeClaims, sessionID str
 
 func mapBridgeError(err error, op string) error {
 	switch {
-	case errors.Is(err, bridge.ErrInvalidArgument), errors.Is(err, bridge.ErrSessionNotRunning):
+	case errors.Is(err, bridge.ErrInvalidArgument), errors.Is(err, bridge.ErrInvalidResponse), errors.Is(err, bridge.ErrSessionNotRunning):
 		return status.Errorf(codes.InvalidArgument, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrSessionNotFound):
 		return status.Errorf(codes.NotFound, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrSessionAlreadyExists), errors.Is(err, bridge.ErrWriterConflict):
 		return status.Errorf(codes.AlreadyExists, "%s: %v", op, err)
-	case errors.Is(err, bridge.ErrSessionAlreadyAttached), errors.Is(err, bridge.ErrInputTooLarge):
+	case errors.Is(err, bridge.ErrSessionAlreadyAttached), errors.Is(err, bridge.ErrInputTooLarge), errors.Is(err, bridge.ErrPromptLedgerFull):
 		return status.Errorf(codes.ResourceExhausted, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrClientNotAttached), errors.Is(err, bridge.ErrClientMismatch):
 		return status.Errorf(codes.PermissionDenied, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrProviderUnavailable), errors.Is(err, bridge.ErrSessionRecoveryUnavailable), errors.Is(err, bridge.ErrSupervisorShuttingDown), errors.Is(err, bridge.ErrServerUpdating):
 		return status.Errorf(codes.Unavailable, "%s: %v", op, err)
-	case errors.Is(err, bridge.ErrRepoSetupFailed), errors.Is(err, bridge.ErrBridgeUnavailable):
+	case errors.Is(err, bridge.ErrRepoSetupFailed), errors.Is(err, bridge.ErrBridgeUnavailable), errors.Is(err, bridge.ErrTerminalStateUnknown):
 		return status.Errorf(codes.FailedPrecondition, "%s: %v", op, err)
+	case errors.Is(err, bridge.ErrPendingRequestMismatch):
+		return status.Errorf(codes.FailedPrecondition, "%s: %v", op, err)
+	case errors.Is(err, bridge.ErrRemoteResponseUnsupported):
+		return status.Errorf(codes.Unimplemented, "%s: %v", op, err)
 	case errors.Is(err, bridge.ErrSessionLimitReached):
 		return status.Errorf(codes.ResourceExhausted, "%s: %v", op, err)
 	default:
@@ -701,11 +975,12 @@ func (s *BridgeServer) Health(ctx context.Context, req *bridgev1.HealthRequest) 
 		providers = append(providers, item)
 	}
 	return &bridgev1.HealthResponse{
-		Status:               "serving",
-		Providers:            providers,
-		ServerInstanceId:     s.serverInstanceID,
-		ServerVersion:        s.version,
-		SupportsScopedLaunch: true,
+		Status:                   "serving",
+		Providers:                providers,
+		ServerInstanceId:         s.serverInstanceID,
+		ServerVersion:            s.version,
+		SupportsScopedLaunch:     true,
+		SupportsStructuredLaunch: true,
 	}, nil
 }
 
@@ -814,6 +1089,7 @@ func sessionInfoToProto(info *bridge.SessionInfo) *bridgev1.GetSessionResponse {
 		ActiveWriterClientId: info.ActiveWriterClientID,
 		ObserverCount:        int32(info.ObserverCount),
 		Interaction:          interactionToProto(info.Interaction),
+		ActiveTurnId:         info.ActiveTurnID,
 	}
 	if !info.StoppedAt.IsZero() {
 		resp.StoppedAt = timestamppb.New(info.StoppedAt)

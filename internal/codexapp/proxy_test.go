@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -234,6 +235,9 @@ func TestProxyResumeTransfersResponseOwnership(t *testing.T) {
 	if string(response.ID) != "42" || string(response.Result) != `{"decision":"accept"}` {
 		t.Fatalf("response went to wrong owner: %+v", response)
 	}
+	client.mu.Lock()
+	client.turnID = "stale-turn"
+	client.mu.Unlock()
 	_ = resumed.CloseNow()
 	select {
 	case update := <-client.Updates:
@@ -243,6 +247,97 @@ func TestProxyResumeTransfersResponseOwnership(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("owner disconnect not observed")
 	}
+	if turn := client.ActiveTurnID(); turn != "" {
+		t.Fatalf("disconnected owner exposed stale turn %q", turn)
+	}
 	// A later connection to the same endpoint can become owner again.
 	connect("thread/resume", "resumed")
+}
+
+func TestLateOldOwnerPromptReplyCannotSetNewTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server := newFakeAppServer(t)
+	endpoint, client, err := Proxy(ctx, server.wsURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(method string) (*websocket.Conn, *websocket.Conn) {
+		tui, _, err := websocket.Dial(ctx, endpoint, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upstream := server.acceptConn(t)
+		t.Cleanup(func() { _ = tui.CloseNow(); _ = upstream.CloseNow() })
+		serverSend(t, tui, envelope{ID: json.RawMessage(`1`), Method: method})
+		serverReadEnvelope(t, upstream)
+		serverSend(t, upstream, envelope{ID: json.RawMessage(`1`), Result: mustJSON(map[string]any{"thread": map[string]any{"id": "owner", "status": map[string]string{"type": "idle"}}})})
+		serverReadEnvelope(t, tui)
+		<-client.Updates
+		return tui, upstream
+	}
+	_, oldUpstream := connect("thread/start")
+	result := make(chan error, 1)
+	go func() { result <- client.Instruct(ctx, "old prompt") }()
+	request := serverReadEnvelope(t, oldUpstream)
+	_, _ = connect("thread/resume")
+	if err := <-result; !errors.Is(err, bridge.ErrProviderDeliveryUnknown) {
+		t.Fatalf("owner transfer result = %v", err)
+	}
+	serverSend(t, oldUpstream, envelope{ID: request.ID, Result: mustJSON(map[string]any{"turn": map[string]string{"id": "old-turn"}})})
+	client.mu.Lock()
+	turn := client.turnID
+	client.mu.Unlock()
+	if turn != "" || client.ActiveTurnID() != "" {
+		t.Fatalf("old owner installed turn %q", turn)
+	}
+}
+
+func TestActiveResumeRestoresExactTurnOrFailsClosed(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		t.Run(map[bool]string{true: "known", false: "missing"}[known], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			server := newFakeAppServer(t)
+			endpoint, client, err := Proxy(ctx, server.wsURL())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tui, _, err := websocket.Dial(ctx, endpoint, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tui.CloseNow() }()
+			upstream := server.acceptConn(t)
+			defer func() { _ = upstream.CloseNow() }()
+			serverSend(t, tui, envelope{ID: json.RawMessage(`1`), Method: "thread/resume"})
+			serverReadEnvelope(t, upstream)
+			thread := map[string]any{"id": "owner", "status": map[string]string{"type": "active"}}
+			if known {
+				thread["turns"] = []any{map[string]string{"id": "active-turn", "status": "inProgress"}}
+			}
+			serverSend(t, upstream, envelope{ID: json.RawMessage(`1`), Result: mustJSON(map[string]any{"thread": thread})})
+			serverReadEnvelope(t, tui)
+			<-client.Updates
+			if got := client.ActiveTurnID(); (got == "active-turn") != known {
+				t.Fatalf("known=%v active turn=%q", known, got)
+			}
+			if caps := client.AgentControlCapabilities(); caps.TurnInterruptionSupported != known {
+				t.Fatalf("known=%v capabilities=%+v", known, caps)
+			}
+			if !known {
+				return
+			}
+			result := make(chan error, 1)
+			go func() { result <- client.Interrupt(ctx, "active-turn") }()
+			request := serverReadEnvelope(t, upstream)
+			if request.Method != "turn/interrupt" {
+				t.Fatalf("request=%+v", request)
+			}
+			serverSend(t, upstream, envelope{ID: request.ID, Result: mustJSON(map[string]any{})})
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

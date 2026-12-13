@@ -25,7 +25,7 @@ type scopedSessionClient interface {
 	StartSession(context.Context, *bridgev1.StartSessionRequest) (*bridgev1.StartSessionResponse, error)
 }
 
-func verifyScopedLaunchSupport(client scopedSessionClient) error {
+func verifyScopedLaunchSupport(client scopedSessionClient, structured bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	health, err := client.Health(ctx)
@@ -35,6 +35,9 @@ func verifyScopedLaunchSupport(client scopedSessionClient) error {
 	if !health.GetSupportsScopedLaunch() {
 		return errors.New("connected daemon is too old for scoped launch; restart or upgrade bridgectl on the execution host; agent not started")
 	}
+	if structured && !health.GetSupportsStructuredLaunch() {
+		return errors.New("connected daemon is too old for structured launch; restart or upgrade bridgectl on the execution host; agent not started")
+	}
 	return nil
 }
 
@@ -42,7 +45,7 @@ func startFreshSession(ctx context.Context, client scopedSessionClient, req *bri
 	if req == nil || req.GetReuseExisting() {
 		return nil, errors.New("fresh launch cannot reuse an existing session; agent not started")
 	}
-	if err := verifyScopedLaunchSupport(client); err != nil {
+	if err := verifyScopedLaunchSupport(client, req.GetAgentOpts()["execution_mode"] == "structured"); err != nil {
 		return nil, err
 	}
 	return client.StartSession(ctx, req)

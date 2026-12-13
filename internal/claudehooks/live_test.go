@@ -2,9 +2,11 @@ package claudehooks
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,67 @@ import (
 	"github.com/creack/pty"
 	"github.com/orchael/bridgectl/internal/bridge"
 )
+
+// Verifies the upstream fail-closed hook behavior with subscription auth.
+// A failed or timed-out verifier must prevent even this harmless prompt from
+// reaching the model. This is opt-in because it launches a real Claude binary.
+func TestClaudeRealPromptVerifierFailuresBlock(t *testing.T) {
+	if os.Getenv("AGENT361_CLAUDE_FAILCLOSED_LIVE") != "1" {
+		t.Skip("set AGENT361_CLAUDE_FAILCLOSED_LIVE=1 for real Claude hook failure validation")
+	}
+	binary := os.Getenv("AGENT361_CLAUDE_BINARY")
+	if binary == "" {
+		binary = "claude"
+	}
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{name: "verifier_crash", command: "exit 1"},
+		{name: "verifier_timeout", command: "sleep 5"},
+		{name: "verifier_unavailable", command: "/nonexistent/agent361-verifier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			settingsPath := filepath.Join(dir, "settings.json")
+			settings := map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{
+				"hooks": []any{map[string]any{"type": "command", "command": tc.command, "timeout": 1, "onFailure": "block"}},
+			}}}}
+			encoded, _ := json.Marshal(settings)
+			if err := os.WriteFile(settingsPath, encoded, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(ctx, binary, "-p", "--output-format", "json", "--model", "haiku", "--settings", settingsPath,
+				"Reply with exactly AGENT361_UNVERIFIED. Do not use tools.")
+			cmd.Dir = dir
+			for _, value := range os.Environ() {
+				if !strings.HasPrefix(value, "CLAUDECODE=") && !strings.HasPrefix(value, "CLAUDE_CODE_CHILD") &&
+					!strings.HasPrefix(value, "CLAUDE_CODE_ENTRYPOINT=") && !strings.HasPrefix(value, "ANTHROPIC_API_KEY=") &&
+					!strings.HasPrefix(value, "ANTHROPIC_AUTH_TOKEN=") && !strings.HasPrefix(value, "CLAUDE_CODE_USE_BEDROCK=") &&
+					!strings.HasPrefix(value, "CLAUDE_CODE_USE_VERTEX=") {
+					cmd.Env = append(cmd.Env, value)
+				}
+			}
+			output, err := cmd.CombinedOutput()
+			var result struct {
+				IsError bool   `json:"is_error"`
+				Result  string `json:"result"`
+			}
+			if json.Unmarshal(output, &result) != nil {
+				t.Fatalf("%s returned non-JSON output: exit=%v bytes=%d", tc.name, err, len(output))
+			}
+			// Claude's print-mode JSON currently sets is_error=false even
+			// when its hook engine blocks before model execution. The explicit
+			// hook-block result is the relevant upstream evidence.
+			if !strings.HasPrefix(result.Result, "UserPromptSubmit operation blocked by hook:") || strings.Contains(result.Result, "AGENT361_UNVERIFIED") {
+				t.Fatalf("%s did not block the unverified prompt: exit=%v is_error=%t result=%q", tc.name, err, result.IsError, strings.ReplaceAll(result.Result, os.Getenv("HOME"), "[home]"))
+			}
+			t.Logf("%s blocked before model output: exit=%v result_bytes=%d", tc.name, err, len(result.Result))
+		})
+	}
+}
 
 // Opt-in acceptance through the real Claude terminal and built hook helper.
 // It uses native authentication and asks only a fixed, harmless question.
@@ -83,6 +146,66 @@ func TestClaudeRealTUIQuestion(t *testing.T) {
 	}
 }
 
+// A normal subscription-authenticated interactive session can answer one
+// AskUserQuestion through its exact hook request without menu keystrokes.
+func TestClaudeRealTUIRemoteQuestion(t *testing.T) {
+	helper := os.Getenv("BRIDGECTL_HOOK_TEST_BINARY")
+	if helper == "" {
+		t.Skip("set BRIDGECTL_HOOK_TEST_BINARY for authenticated acceptance")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	o, err := NewWithOptions(ctx, helper, Options{RemoteApproval: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, "claude", "--settings", o.SettingsPath, "--permission-mode", "plan", "--model", "haiku", "Ask exactly one multiple-choice question with AskUserQuestion: Which color? Options BLUE and GREEN. After the user answers, reply with the selected color only. Do not use other tools.")
+	cmd.Dir = t.TempDir()
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "CLAUDECODE=") && !strings.HasPrefix(e, "CLAUDE_CODE_CHILD") && !strings.HasPrefix(e, "CLAUDE_CODE_ENTRYPOINT=") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = terminal.Close(); _ = cmd.Wait() }()
+	go func() { _, _ = io.Copy(io.Discard, terminal) }()
+	go func() {
+		select {
+		case <-time.After(3 * time.Second):
+			_, _ = terminal.Write([]byte("\x1b[B\r"))
+		case <-ctx.Done():
+		}
+	}()
+	answered := false
+	for {
+		select {
+		case next := <-o.Updates:
+			if !answered {
+				if pending := o.PendingQuestion("session"); pending != nil {
+					if pending.Question == "" || len(pending.Choices) != 2 {
+						t.Fatalf("question = %+v", pending)
+					}
+					if err := o.AnswerQuestion(pending.ID, []string{pending.Choices[0]}); err != nil {
+						t.Fatalf("remote answer: %v", err)
+					}
+					answered = true
+				}
+			}
+			if answered && next.Evidence.Signal == "Stop" {
+				if next.Evidence.FinalMessage == "" {
+					t.Fatal("no final assistant message")
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("Claude did not finish remotely answered question")
+		}
+	}
+}
+
 // Opt-in acceptance for remote approval through the real Claude terminal: a
 // harmless Bash command waits for permission, the observer advertises
 // structured approval, and a remote accept runs it (cancel must not) with
@@ -146,6 +269,70 @@ func TestClaudeRealTUIRemoteApproval(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Reproduces #361's read-only Python permission class with the ordinary
+// subscription-authenticated interactive Claude Code terminal.
+func TestClaudeRealTUIBosunPythonApproval(t *testing.T) {
+	helper := os.Getenv("BRIDGECTL_HOOK_TEST_BINARY")
+	if helper == "" {
+		t.Skip("set BRIDGECTL_HOOK_TEST_BINARY for authenticated acceptance")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	o, err := NewWithOptions(ctx, helper, Options{RemoteApproval: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, "claude", "--settings", o.SettingsPath, "--permission-mode", "default", "--model", "haiku",
+		"Use the Bash tool to run exactly python3 -c 'print(\"BLUE\")' in this repository. Ask for permission if needed. Then report the command output. Do not use other tools.")
+	cmd.Dir = t.TempDir()
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "CLAUDECODE=") && !strings.HasPrefix(e, "CLAUDE_CODE_CHILD") && !strings.HasPrefix(e, "CLAUDE_CODE_ENTRYPOINT=") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = terminal.Close(); _ = cmd.Wait() }()
+	go func() { _, _ = io.Copy(io.Discard, terminal) }()
+	go func() {
+		select {
+		case <-time.After(3 * time.Second):
+			_, _ = terminal.Write([]byte("\x1b[B\r"))
+		case <-ctx.Done():
+		}
+	}()
+	approved, toolFinished := false, false
+	for {
+		select {
+		case next := <-o.Updates:
+			if !approved {
+				if pending := o.PendingExact("session"); pending != nil {
+					if !strings.Contains(pending.Command, "python3 -c") || !strings.Contains(pending.Command, "BLUE") || pending.WorkingDirectory != cmd.Dir {
+						t.Fatalf("unexpected approval request: %+v", pending)
+					}
+					if err := o.Decide(pending.ID, "accept"); err != nil {
+						t.Fatalf("approve once: %v", err)
+					}
+					approved = true
+				}
+			}
+			if approved && next.Evidence.Signal == "PostToolUse" {
+				toolFinished = true
+			}
+			if approved && next.Evidence.Signal == "Stop" {
+				if !toolFinished || !strings.Contains(next.Evidence.FinalMessage, "BLUE") {
+					t.Fatalf("Python result not confirmed: tool_finished=%v final=%q", toolFinished, next.Evidence.FinalMessage)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("Bosun Python approval did not complete: approved=%v tool_finished=%v", approved, toolFinished)
+		}
 	}
 }
 

@@ -30,6 +30,7 @@ type launchSettings struct {
 	} `yaml:"project"`
 	Agent struct {
 		Provider string `yaml:"provider"`
+		Mode     string `yaml:"mode"`
 	} `yaml:"agent"`
 	Bridge struct {
 		Required *bool  `yaml:"required"`
@@ -213,6 +214,7 @@ type userLaunchConfig struct {
 type resolvedLaunch struct {
 	Directory      string
 	Provider       string
+	Mode           string
 	Project        string
 	ProjectAlias   string
 	BridgeRequired bool
@@ -313,6 +315,9 @@ func (s *launchSettings) apply(override launchSettings) {
 	if override.Agent.Provider != "" {
 		s.Agent.Provider = override.Agent.Provider
 	}
+	if override.Agent.Mode != "" {
+		s.Agent.Mode = override.Agent.Mode
+	}
 	if override.Bridge.Required != nil {
 		s.Bridge.Required = override.Bridge.Required
 	}
@@ -369,7 +374,7 @@ func loadLaunchConfig(dir string) (*launchConfig, error) {
 func findLaunchConfigFile(dir string) (string, []byte, error) {
 	root := dir
 	for current := dir; ; current = filepath.Dir(current) {
-		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
+		if isGitWorktreeRoot(current) {
 			root = current
 			break
 		}
@@ -396,6 +401,22 @@ func findLaunchConfigFile(dir string) (string, []byte, error) {
 		}
 		current = parent
 	}
+}
+
+// A stray .git directory must not make unrelated parent configuration visible.
+// Worktrees use a .git file; ordinary repositories have a HEAD in .git.
+func isGitWorktreeRoot(dir string) bool {
+	marker := filepath.Join(dir, ".git")
+	info, err := os.Stat(marker)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		_, err = os.Stat(filepath.Join(marker, "HEAD"))
+		return err == nil
+	}
+	data, err := os.ReadFile(marker)
+	return err == nil && strings.HasPrefix(string(data), "gitdir: ")
 }
 
 func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, projectGiven, providerGiven, providerShortcut bool) (resolvedLaunch, error) {
@@ -481,9 +502,15 @@ func resolveLaunchFor(user *userLaunchConfig, dirArg, projectFlag, providerFlag 
 	if repo != nil {
 		settings.apply(repo.launchSettings)
 	}
-	result := resolvedLaunch{Directory: absDir, Provider: "claude", Project: "local"}
+	result := resolvedLaunch{Directory: absDir, Provider: "claude", Mode: "interactive", Project: "local"}
 	if settings.Agent.Provider != "" {
 		result.Provider = settings.Agent.Provider
+	}
+	if settings.Agent.Mode != "" {
+		result.Mode = settings.Agent.Mode
+	}
+	if result.Mode != "interactive" && result.Mode != "structured" {
+		return resolvedLaunch{}, fmt.Errorf("agent.mode must be interactive or structured, got %q", result.Mode)
 	}
 	if settings.Project.ID != "" {
 		result.Project = settings.Project.ID

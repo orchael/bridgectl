@@ -116,6 +116,18 @@ type InteractionEvidence struct {
 	// "claude-stream-json", "opencode-sse". Empty Source is only valid for
 	// the zero-value/Unknown Interaction that a session starts with.
 	Source string
+	// Signal is the concrete provider callback for this update, when one is
+	// available. It is local metadata and is never inferred from PTY text.
+	Signal       string
+	FinalMessage string `json:"-"`
+	// PromptVerified means a blocking provider hook compared the submitted
+	// text with the armed remote prompt before model execution. It is hook
+	// evidence, not native provider acknowledgement.
+	PromptVerified          bool   `json:"-"`
+	PromptForm              string `json:"-"`
+	PromptLength            int    `json:"-"`
+	PromptTrimLeadingMatch  bool   `json:"-"`
+	PromptTrimTrailingMatch bool   `json:"-"`
 	// Capability is the reporting provider's declared capability at the time
 	// of this report.
 	Capability InteractionCapabilities

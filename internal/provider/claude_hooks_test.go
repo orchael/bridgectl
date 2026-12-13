@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -81,13 +82,13 @@ func TestClaudeSettingsBeforePositionalDelimiter(t *testing.T) {
 
 var _ bridge.PendingApprovalResponder = (*ClaudeHooksProvider)(nil)
 
-// Remote approval is opt-in: the env flag switches the generated
-// PermissionRequest hook to a long timeout; without it nothing changes, and a
-// decision for an unknown session or request is a mismatch.
-func TestClaudeRemoteApprovalOptIn(t *testing.T) {
+// Remote approval is available to ordinary sessions and can be disabled.
+func TestClaudeRemoteApprovalConfiguration(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		if enabled {
 			t.Setenv(ClaudeRemoteApprovalEnv, "1")
+		} else {
+			t.Setenv(ClaudeRemoteApprovalEnv, "0")
 		}
 		p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: "/bin/cat"})
 		ctx, cancel := context.WithCancel(context.Background())
@@ -106,6 +107,13 @@ func TestClaudeRemoteApprovalOptIn(t *testing.T) {
 			cancel()
 			t.Fatalf("enabled=%v but long PermissionRequest timeout=%v", enabled, long)
 		}
+		if !strings.Contains(string(data), `"promptSuggestionEnabled":false`) {
+			t.Fatal("managed Claude composer suggestions were not disabled")
+		}
+		caps := p.AgentControlCapabilities("s")
+		if caps.StructuredApprovalSupported != enabled || caps.StructuredQuestionsSupported != enabled || caps.StructuredPromptSupported || caps.TurnInterruptionSupported || caps.RemoteResponseSupported != enabled || caps.PendingSummarySupported != enabled {
+			t.Fatalf("enabled=%v capabilities=%+v", enabled, caps)
+		}
 		if err := p.DecideApproval(ctx, "s", "nothing-waiting", "accept"); !errors.Is(err, bridge.ErrPendingRequestMismatch) {
 			cancel()
 			t.Fatalf("decision without a waiting request: %v", err)
@@ -115,6 +123,101 @@ func TestClaudeRemoteApprovalOptIn(t *testing.T) {
 			t.Fatalf("decision for unknown session: %v", err)
 		}
 		cancel()
+		p.mu.Lock()
+		o := p.sessions["s"]
+		p.mu.Unlock()
+		if o != nil {
+			<-o.Done
+		}
+		if caps := p.AgentControlCapabilities("s"); caps.StructuredApprovalSupported || caps.StructuredPromptSupported {
+			t.Fatalf("stopped observer advertised approval: %+v", caps)
+		}
+	}
+}
+
+func TestClaudeRemotePromptRequiresBlockingHookAndSessionHandshake(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("version probe fixture uses a POSIX script")
+	}
+	for _, tc := range []struct {
+		name    string
+		version string
+		node    bool
+		want    bool
+	}{
+		{name: "older", version: "2.1.126", want: false},
+		{name: "supported", version: "2.1.341", want: true},
+		{name: "unrecognized", version: "unknown", want: false},
+		{name: "node launcher older Claude", version: "2.1.126", node: true, want: false},
+		{name: "node launcher supported Claude", version: "2.1.341", node: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			binary := filepath.Join(t.TempDir(), "claude-version")
+			body := "#!/bin/sh\necho '" + tc.version + " (Claude Code)'\n"
+			var args []string
+			if tc.node {
+				binary = filepath.Join(t.TempDir(), "node")
+				body = "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 'v24.0.0'; elif [ -f \"$1\" ] && [ \"$2\" = '--version' ]; then echo '" + tc.version + " (Claude Code)'; else exit 2; fi\n"
+				args = []string{"cli.js"}
+				if err := os.WriteFile(filepath.Join(repoDir, "cli.js"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(binary, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: binary, DefaultArgs: args})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cmd, err := p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "s", RepoPath: repoDir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			settingsPath := cmd.Args[len(cmd.Args)-1]
+			if p.TerminalControlEnabled("s") || p.AgentControlCapabilities("s").StructuredPromptSupported {
+				t.Fatal("remote prompt advertised before session hook handshake")
+			}
+			p.mu.Lock()
+			o := p.sessions["s"]
+			command := p.promptCommand["s"]
+			p.mu.Unlock()
+			if got := blockingPromptHookInstalled(settingsPath, command); got != tc.want {
+				t.Fatalf("blocking hook installed=%t, want %t", got, tc.want)
+			}
+			if err := claudehooks.Report(ctx, o.ConfigPath, strings.NewReader(`{"session_id":"native-session","hook_event_name":"SessionStart"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if got := p.TerminalControlEnabled("s"); got != tc.want {
+				t.Fatalf("remote prompt enabled=%t after handshake, want %t", got, tc.want)
+			}
+			caps := p.AgentControlCapabilities("s")
+			if caps.StructuredPromptSupported != tc.want || caps.TurnInterruptionSupported != tc.want {
+				t.Fatalf("unsafe capabilities: %+v", caps)
+			}
+			if tc.want {
+				original, err := os.ReadFile(settingsPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				modified := strings.Replace(string(original), command, command+"; true", 1)
+				if modified == string(original) {
+					t.Fatal("generated command was not found in merged settings")
+				}
+				if err := os.WriteFile(settingsPath, []byte(modified), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if p.TerminalControlEnabled("s") {
+					t.Fatal("remote prompt stayed enabled after verifier command changed")
+				}
+				if err := os.WriteFile(settingsPath, []byte(`{"hooks":{}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if p.TerminalControlEnabled("s") || p.AgentControlCapabilities("s").StructuredPromptSupported {
+					t.Fatal("remote prompt stayed enabled after blocking hook removal")
+				}
+			}
+		})
 	}
 }
 
@@ -151,7 +254,14 @@ func TestClaudeRemoteApprovalThroughProvider(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no update")
 	}
-	if err := p.DecideApproval(ctx, "s", pendingID, "accept"); err != nil {
+	pending, err := p.GetAgentPendingRequest("s")
+	if err != nil || pending == nil || pending.ID != pendingID || pending.Command != "git push" || pending.WorkingDirectory != "/repo" || pending.Revision != 1 || len(pending.Digest) != 64 {
+		t.Fatalf("exact pending = %+v, %v", pending, err)
+	}
+	if err := p.DecideExactApproval(ctx, "s", pendingID, pending.Revision, strings.Repeat("0", 64), "approve_once"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
+		t.Fatalf("modified request accepted: %v", err)
+	}
+	if err := p.DecideExactApproval(ctx, "s", pendingID, pending.Revision, pending.Digest, "approve_once"); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
@@ -159,5 +269,8 @@ func TestClaudeRemoteApprovalThroughProvider(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"behavior":"allow"`) {
 		t.Fatalf("hook output %q", out.String())
+	}
+	if err := p.DecideExactApproval(ctx, "s", pendingID, pending.Revision, pending.Digest, "approve_once"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
+		t.Fatalf("duplicate request: %v", err)
 	}
 }

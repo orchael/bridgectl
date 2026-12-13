@@ -1,7 +1,7 @@
 // Package codexapp adapts Codex app-server interaction state and request-bound
 // input responses and explicit instructions. Proxy observes the real TUI owner
 // connection; pending replies stay request-bound, while explicit instructions
-// use turn/start or turn/steer on that existing thread. Watch remains read-only.
+// use idle-only turn/start on that existing thread. Watch remains read-only.
 // See docs/pending-input-response.md for protocol and ownership boundaries.
 package codexapp
 
@@ -87,6 +87,12 @@ type threadRef struct {
 	Ephemeral bool                `json:"ephemeral"`
 	ID        string              `json:"id"`
 	Status    threadStatusPayload `json:"status"`
+	// Codex populates turns on thread/resume; only an in-progress turn may
+	// supply an interruption target after reconnect.
+	Turns []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	} `json:"turns"`
 }
 
 type threadStartedParams struct {
@@ -123,4 +129,9 @@ type toolRequestUserInputQuestion struct {
 	ID       string `json:"id"`
 	Text     string `json:"question"`
 	IsSecret bool   `json:"isSecret"`
+	IsOther  bool   `json:"isOther"`
+	Options  []struct {
+		Label       string `json:"label"`
+		Description string `json:"description"`
+	} `json:"options"`
 }

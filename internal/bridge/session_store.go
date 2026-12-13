@@ -10,6 +10,13 @@ import (
 
 var sessionsBucket = []byte("sessions")
 var chunksBucket = []byte("chunks")
+var agentEventsBucket = []byte("agent_events")
+var agentEventMetaBucket = []byte("agent_event_meta")
+var agentEventIDsBucket = []byte("agent_event_ids")
+var agentPromptsBucket = []byte("agent_prompts")
+var agentPromptKeysBucket = []byte("agent_prompt_keys")
+var agentDecisionsBucket = []byte("agent_decisions")
+var agentAnswersBucket = []byte("agent_answers")
 
 // SessionStore persists session metadata and PTY output chunks so they
 // survive daemon restarts.
@@ -74,6 +81,31 @@ func NewBoltSessionStore(path string) (*BoltSessionStore, error) {
 			return err
 		}
 		_, err := tx.CreateBucketIfNotExists(chunksBucket)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.CreateBucketIfNotExists(agentEventsBucket); err != nil {
+			return err
+		}
+		if _, err = tx.CreateBucketIfNotExists(agentEventMetaBucket); err != nil {
+			return err
+		}
+		_, err = tx.CreateBucketIfNotExists(agentEventIDsBucket)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.CreateBucketIfNotExists(agentPromptsBucket); err != nil {
+			return err
+		}
+		_, err = tx.CreateBucketIfNotExists(agentPromptKeysBucket)
+		if err != nil {
+			return err
+		}
+		_, err = tx.CreateBucketIfNotExists(agentDecisionsBucket)
+		if err != nil {
+			return err
+		}
+		_, err = tx.CreateBucketIfNotExists(agentAnswersBucket)
 		return err
 	}); err != nil {
 		_ = db.Close()
