@@ -30,6 +30,16 @@ const detachKey = 0x1d
 
 const maxProviderErrorTail = 16 * 1024
 
+var (
+	autoStartDiscoverTarget       = localserver.DiscoverTarget
+	autoStartReadServerPID        = readServerPID
+	autoStartServiceForPID        = serviceForPID
+	autoStartServerListening      = localserver.IsServerListening
+	autoStartSleep                = time.Sleep
+	autoStartDirectCommand        = localServerStartCommand
+	autoStartSecureDiscoveryError = secureServerDiscoveryError
+)
+
 func runSession(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
 	// Validate terminal before starting a session to avoid orphaning a
 	// provider process when stdin is not interactive.
@@ -203,17 +213,54 @@ func runSession(dir, providerName, project, projectAlias string, timeout time.Du
 	return nil
 }
 
-// ensureServer ensures a bridge server is running. If none is found, it spawns
-// "bridgectl server start --direct" as a background process in local mode and
-// waits for it to become healthy. For secure mode, the user must start the
-// server explicitly with --listen.
+// ensureServer starts an enabled user service when one is configured. Otherwise
+// it spawns a direct local server, preserving isolated development state.
 func ensureServer() error {
+	managed, err := managedAutoStartAvailable()
+	if err != nil {
+		return err
+	}
 	// Check for existing server (local or secure).
-	target, _ := localserver.DiscoverTarget("")
+	target, _ := autoStartDiscoverTarget("")
 	if target != "" {
+		if managed {
+			pid := autoStartReadServerPID()
+			if pid == 0 {
+				return fmt.Errorf("cannot verify which process owns the running bridgectl server; check the user service and server PID before starting a session")
+			}
+			service, err := autoStartServiceForPID(context.Background(), pid)
+			if err != nil {
+				return fmt.Errorf("verify bridgectl server owner: %w", err)
+			}
+			if service.kind != "systemd" {
+				return fmt.Errorf("a direct bridgectl server is running while a managed user service is enabled; finish active sessions, stop the direct server with 'bridgectl server stop --direct', then start the user service")
+			}
+		}
 		return nil
 	}
-	if err := secureServerDiscoveryError(); err != nil {
+	if managed {
+		if pid := autoStartReadServerPID(); pid > 0 && processAlive(pid) {
+			service, err := autoStartServiceForPID(context.Background(), pid)
+			if err != nil {
+				return fmt.Errorf("verify bridgectl server owner: %w", err)
+			}
+			if service.kind == "systemd" {
+				return waitForAutoStartedServer()
+			}
+			// A PID can be reused after an unclean exit. Secure servers use
+			// TCP and do not hold the local Unix socket lock.
+			if autoStartServerListening("") {
+				return fmt.Errorf("bridgectl server process %d is running outside the enabled user service; check it before starting another server", pid)
+			}
+		}
+		startCmd := newServerStartCmd()
+		startCmd.SetOut(io.Discard)
+		if _, err := runSystemdServerAction(startCmd, "start"); err != nil {
+			return err
+		}
+		return waitForAutoStartedServer()
+	}
+	if err := autoStartSecureDiscoveryError(); err != nil {
 		return err
 	}
 
@@ -223,22 +270,70 @@ func ensureServer() error {
 		return fmt.Errorf("find executable: %w", err)
 	}
 
-	cmd := localServerStartCommand(self)
+	cmd := autoStartDirectCommand(self)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start server process: %w", err)
 	}
 	// Detach — don't wait for the child.
 	go func() { _ = cmd.Wait() }()
 
-	// Poll until the server is healthy.
+	return waitForAutoStartedServer()
+}
+
+func waitForAutoStartedServer() error {
 	for i := 0; i < 50; i++ {
-		time.Sleep(100 * time.Millisecond)
-		target, _ = localserver.DiscoverTarget("")
+		autoStartSleep(100 * time.Millisecond)
+		target, _ := autoStartDiscoverTarget("")
 		if target != "" {
 			return nil
 		}
 	}
+	if err := autoStartSecureDiscoveryError(); err != nil {
+		return err
+	}
 	return fmt.Errorf("server did not start within 5s")
+}
+
+// managedAutoStartAvailable checks service state before choosing direct startup.
+// An isolated state directory must never control the installed user service.
+func managedAutoStartAvailable() (bool, error) {
+	if currentGOOS != "linux" || os.Getenv("BRIDGECTL_STATE_DIR") != "" {
+		return false, nil
+	}
+	for _, unit := range []string{"bridgectl.service", "bridge.service"} {
+		out, err := serverServiceCommand(5*time.Second, "systemctl", "--user", "show", unit,
+			"-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState")
+		if errors.Is(err, exec.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			if systemdUserBusUnavailable(out) {
+				return false, nil
+			}
+			return false, fmt.Errorf("inspect bridgectl user service %s: %w", unit, err)
+		}
+		state, active, err := parseSystemdUnitState(out)
+		if err != nil {
+			return false, fmt.Errorf("inspect bridgectl user service %s: %w", unit, err)
+		}
+		if state != "loaded" {
+			continue
+		}
+		if systemdUnitOperating(active) || systemdUnitEnabled(out) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func systemdUserBusUnavailable(output []byte) bool {
+	message := strings.ToLower(string(output))
+	if !strings.Contains(message, "failed to connect to bus") {
+		return false
+	}
+	return strings.Contains(message, "no medium found") ||
+		strings.Contains(message, "no such file or directory") ||
+		strings.Contains(message, "host is down")
 }
 
 func localServerStartCommand(self string) *exec.Cmd {
