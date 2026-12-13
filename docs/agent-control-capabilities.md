@@ -192,11 +192,25 @@ be unavailable to the account. The session's `model` option overrides it.
   rejection, and a completed prompt after rejection. The approved harmless
   Python operation printed BLUE. No unexpected prompt execution, incorrect
   approval decision, or `delivery_unknown` was observed in this run.
-- Real Claude Code 2.1.341 and 2.1.346, using subscription authentication in
+- The pinned Claude Code 2.1.332 package completed the same ordinary
+  interactive workflow in an isolated retry: ten hook-verified remote turns,
+  two rendered-composer mismatches, 34 replayed events, interruption and a
+  completed follow-up, a remote question answer, exact approve-once and
+  rejection, and a prompt after rejection. The first attempt ran concurrently
+  with a separate real Claude verifier test and timed out after 30 seconds
+  waiting for the SessionStart hook; it submitted no remote prompt. The
+  isolated retry completed in 75 seconds with zero unexpected submissions,
+  incorrect decisions, or unknown outcomes. Startup hook availability is
+  checked at runtime before remote prompt control is advertised.
+- Real Claude Code 2.1.332, 2.1.341 and 2.1.346, using subscription authentication in
   isolated repositories, each blocked a harmless prompt before model output
   when the `UserPromptSubmit` verifier crashed, timed out, or was unavailable.
   The provider's print-mode JSON marked these responses `is_error=false`, but
   its result explicitly reported that the operation was blocked by the hook.
+- The release gate probes the configured Claude launcher, including a
+  configured Node script, and accepts only Claude Code version output. A
+  Node runtime version cannot enable blocking-hook capability. Unit tests
+  cover Node launchers with old and supported Claude versions.
 - In the two final complete-workflow attempts (one per version), 32 remote
   prompts were delivered, 20 initial-turn prompts were independently checked
   against exact hook content, zero operations ended `delivery_unknown`, zero

@@ -36,11 +36,12 @@ type codexAppServerSession struct {
 }
 
 // portReadyTimeout bounds how long BuildCommand waits for the companion
-// app-server to accept TCP connections before giving up and failing the
+// app-server to accept its private Unix socket before giving up and failing the
 // session start outright (never silently falling back to a plain PTY
 // session with no interaction capability — that would be exactly the kind
-// of unannounced capability downgrade MAR-85 exists to prevent).
-const portReadyTimeout = 15 * time.Second
+// of unannounced capability downgrade MAR-85 exists to prevent). The real
+// binary can take more than 15 seconds to start during a full race-test run.
+const portReadyTimeout = 30 * time.Second
 
 // NewCodexAppServerProvider creates the interaction-observable Codex
 // provider. binary/providerRoot mirror NewCodexProvider's construction.

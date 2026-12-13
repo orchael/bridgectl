@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,7 +58,9 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = sup.Stop(id, true) }()
-	if claudeSupportsInterrupt(ctx, binary, env) {
+	versionProbe := exec.Command(binary)
+	versionProbe.Env = env
+	if claudeSupportsInterrupt(ctx, versionProbe) {
 		p.mu.Lock()
 		observer := p.sessions[id]
 		p.mu.Unlock()

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,40 @@ func TestAgentEventJournalReplayRetentionAndRestart(t *testing.T) {
 	page, err = store.LoadAgentEvents("session", page.NextSequence, 2)
 	if err != nil || page.Gap || page.Events[0].Sequence != 6 {
 		t.Fatalf("replay = %+v, %v", page, err)
+	}
+}
+
+func TestClaudeStopFailureSettlesPromptLedgerWithoutNativeAck(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	request := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "Review"}
+	prompt, claimed, err := store.ClaimAgentPrompt(request)
+	if err != nil || !claimed {
+		t.Fatalf("claim = %+v %t %v", prompt, claimed, err)
+	}
+	prompt.Status, prompt.TurnID = "delivered", "turn"
+	if err := store.UpdateAgentPrompt(prompt); err != nil {
+		t.Fatal(err)
+	}
+	sup := &Supervisor{store: store, history: map[string]SessionInfo{"s": {SessionID: "s"}}}
+	event, err := sup.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "claude", TaskID: "task", PromptID: "p", TurnID: "turn", Source: "provider-hook", Verification: "observed_transition", Type: "turn.failed"})
+	if err != nil || event.Verification != "observed_transition" {
+		t.Fatalf("hook failure = %+v %v", event, err)
+	}
+	got, err := sup.GetAgentPrompt("s", "p")
+	if err != nil || got.Status != "failed" {
+		t.Fatalf("prompt ledger = %+v %v", got, err)
+	}
+	result, err := sup.GetAgentTurnResult("s", "turn")
+	if err != nil || result.Status != "failed" {
+		t.Fatalf("turn result = %+v %v", result, err)
+	}
+	retry, err := sup.SendAgentPrompt(context.Background(), request)
+	if err != nil || retry.Status != "failed" {
+		t.Fatalf("duplicate submission = %+v %v", retry, err)
 	}
 }
 

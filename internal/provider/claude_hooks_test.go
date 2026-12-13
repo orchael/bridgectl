@@ -142,21 +142,35 @@ func TestClaudeRemotePromptRequiresBlockingHookAndSessionHandshake(t *testing.T)
 	for _, tc := range []struct {
 		name    string
 		version string
+		node    bool
 		want    bool
 	}{
 		{name: "older", version: "2.1.126", want: false},
 		{name: "supported", version: "2.1.341", want: true},
 		{name: "unrecognized", version: "unknown", want: false},
+		{name: "node launcher older Claude", version: "2.1.126", node: true, want: false},
+		{name: "node launcher supported Claude", version: "2.1.341", node: true, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			repoDir := t.TempDir()
 			binary := filepath.Join(t.TempDir(), "claude-version")
-			if err := os.WriteFile(binary, []byte("#!/bin/sh\necho '"+tc.version+" (Claude Code)'\n"), 0o755); err != nil {
+			body := "#!/bin/sh\necho '" + tc.version + " (Claude Code)'\n"
+			var args []string
+			if tc.node {
+				binary = filepath.Join(t.TempDir(), "node")
+				body = "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 'v24.0.0'; elif [ -f \"$1\" ] && [ \"$2\" = '--version' ]; then echo '" + tc.version + " (Claude Code)'; else exit 2; fi\n"
+				args = []string{"cli.js"}
+				if err := os.WriteFile(filepath.Join(repoDir, "cli.js"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(binary, []byte(body), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: binary})
+			p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: binary, DefaultArgs: args})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			cmd, err := p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "s", RepoPath: t.TempDir()})
+			cmd, err := p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "s", RepoPath: repoDir})
 			if err != nil {
 				t.Fatal(err)
 			}

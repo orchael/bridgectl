@@ -48,9 +48,9 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 		}
 	}
 	observerCtx, cancel := context.WithCancel(ctx)
-	blockOnFailure := claudeVersionAtLeast(ctx, cmd.Path, cmd.Env, 295)
+	blockOnFailure := claudeVersionAtLeast(ctx, cmd, 295)
 	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled(), DisableSuggestions: true,
-		EnableInterrupt: claudeSupportsInterrupt(ctx, cmd.Path, cmd.Env), BlockPromptFailure: blockOnFailure})
+		EnableInterrupt: claudeSupportsInterrupt(ctx, cmd), BlockPromptFailure: blockOnFailure})
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("claude session hooks: %w", err)
@@ -92,21 +92,33 @@ const ClaudeRemoteApprovalEnv = "BRIDGECTL_CLAUDE_REMOTE_APPROVAL"
 
 func claudeRemoteApprovalEnabled() bool { return os.Getenv(ClaudeRemoteApprovalEnv) != "0" }
 
-func claudeSupportsInterrupt(ctx context.Context, binary string, env []string) bool {
-	return claudeVersionAtLeast(ctx, binary, env, 335)
+func claudeSupportsInterrupt(ctx context.Context, cmd *exec.Cmd) bool {
+	return claudeVersionAtLeast(ctx, cmd, 335)
 }
 
-func claudeVersionAtLeast(ctx context.Context, binary string, env []string, minimumPatch int) bool {
+func claudeVersionAtLeast(ctx context.Context, launcher *exec.Cmd, minimumPatch int) bool {
+	if launcher == nil || launcher.Path == "" || len(launcher.Args) == 0 {
+		return false
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	probe := exec.CommandContext(probeCtx, binary, "--version")
-	probe.Env = env
+	// A configured Node launcher has a script before the provider arguments.
+	// Probing node alone would return Node's version and incorrectly enable
+	// Claude hooks that older Claude releases do not support.
+	prefix := codexLauncherPrefix(launcher)
+	if prefix > len(launcher.Args) {
+		return false
+	}
+	probeArgs := append(append([]string(nil), launcher.Args[1:prefix]...), "--version")
+	probe := exec.CommandContext(probeCtx, launcher.Path, probeArgs...)
+	probe.Env = launcher.Env
+	probe.Dir = launcher.Dir
 	output, err := probe.Output()
 	if err != nil {
 		return false
 	}
 	fields := strings.Fields(string(output))
-	if len(fields) == 0 {
+	if len(fields) != 3 || fields[1] != "(Claude" || fields[2] != "Code)" {
 		return false
 	}
 	parts := strings.Split(strings.TrimPrefix(fields[0], "v"), ".")

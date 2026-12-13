@@ -13,7 +13,9 @@ publishing these notes.
   2.1.295 or newer is required for remote prompt control because its blocking
   `UserPromptSubmit` hook prevents an unverified prompt from running if the
   verifier crashes, times out or is unavailable. An observed `SessionStart`
-  hook and the exact session hook configuration are required at runtime.
+  hook and the exact session hook configuration are required at runtime. The
+  version probe invokes the configured Claude launcher, including a Node
+  script when present, and accepts only Claude Code version output.
   Older or unrecognized versions retain normal local interactive use.
 - Codex interactive relay and direct app-server sessions expose the same
   provider-neutral operations where supported. The direct app-server provides

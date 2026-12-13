@@ -107,6 +107,7 @@ func agentPromptOutcome(event AgentEvent) string {
 		return ""
 	}
 	provider := event.Source == "provider"
+	hookFailure := event.Source == "provider-hook" && event.Verification == "observed_transition" && event.Type == "turn.failed"
 	observedTerminal := event.Source == "observation" && event.Verification == "observed_transition" &&
 		(event.Type == "turn.interrupted" || event.Type == "turn.completed")
 	streamFailure := event.Source == "observation" && event.Type == "turn.failed" &&
@@ -114,7 +115,7 @@ func agentPromptOutcome(event AgentEvent) string {
 	if event.Source == "observation" && event.Type == "prompt.delivery_unknown" {
 		return "delivery_unknown"
 	}
-	if !provider && !observedTerminal && !streamFailure {
+	if !provider && !hookFailure && !observedTerminal && !streamFailure {
 		return ""
 	}
 	switch event.Type {
