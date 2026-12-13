@@ -273,7 +273,7 @@ def iter_archive_events(manifest, data_dir, organization):
                         event = json.loads(raw)
                         if event.get("event_type") == "telemetry_fragment":
                             event = None
-                yield {"source_id": source, "key": None}, event if event is not None else {"event_type": "broken_fragment"}
+                yield {"source_id": source, "key": None, "fragment_digest": digest}, event if event is not None else {"event_type": "broken_fragment"}
         finally:
             fragments.close()
 
@@ -290,6 +290,8 @@ def connect_db(path):
     CREATE INDEX IF NOT EXISTS events_session_seq ON events (organization_id, source_id, session_id, sequence, occurred_at);
     CREATE TABLE IF NOT EXISTS conflicts (organization_id TEXT, source_id TEXT, session_id TEXT, event_id TEXT);
     CREATE TABLE IF NOT EXISTS indexed_objects (object_key TEXT PRIMARY KEY, checksum TEXT NOT NULL, source_id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS fragment_observations (source_id TEXT NOT NULL, fragment_digest TEXT NOT NULL,
+      PRIMARY KEY (source_id,fragment_digest));
     CREATE TABLE IF NOT EXISTS source_defects (source_id TEXT PRIMARY KEY, malformed_events INTEGER NOT NULL DEFAULT 0,
       broken_fragments INTEGER NOT NULL DEFAULT 0);
     """)
@@ -302,28 +304,15 @@ def build_index(manifest, data_dir, organization):
     indexed_rows = {key: (checksum, source) for key, checksum, source in
         db.execute("SELECT object_key,checksum,source_id FROM indexed_objects")}
     indexed = {key: value[0] for key, value in indexed_rows.items()}
+    observed_fragments = set(db.execute("SELECT source_id,fragment_digest FROM fragment_observations"))
     retained_keys = indexed.keys() - manifest["objects"].keys()
     retained_cached_count = sum(object_path(data_dir, key, organization).exists() for key in retained_keys)
     prior_path = data_dir / "index_quality.json"
     prior_counts = json.loads(prior_path.read_text()) if prior_path.exists() else {}
     existing_events = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-    # Upgrade the verified Phase 1 index in place. Rechecking the cached
-    # object digests avoids a large DELETE/WAL rewrite on a nearly full host.
     if existing_events and not indexed:
-        quality = data_dir / "quality.json"
-        counts = prior_counts
-        coverage = json.loads(quality.read_text()) if quality.exists() else {}
-        if (counts.get("events") != existing_events or counts.get("conflicts", counts.get("conflicting_duplicate_ids", 0))
-                or counts.get("broken_fragments", 0) or not coverage.get("full_archive_cached")
-                or coverage.get("objects_listed") != len(manifest["objects"])):
-            raise ValueError("legacy index cannot be safely bootstrapped; use a fresh private data directory")
-        for key, item in manifest["objects"].items():
-            decoded_object(object_path(data_dir, key, organization), item["checksum"])
-            db.execute("INSERT INTO indexed_objects VALUES (?,?,?)", (key, item["checksum"], item["source_id"]))
-        db.commit()
-        os.chmod(path, 0o600)
-        return db, {**prior_counts, "events": existing_events, "new_events": 0, "new_objects": 0,
-            "bootstrapped_verified_legacy_index": True}
+        db.close()
+        raise ValueError("legacy index has no object inventory; rebuild from the cached objects in a fresh private data directory")
     for key, item in manifest["objects"].items():
         if key in indexed and indexed[key] != item["checksum"]:
             raise ValueError("indexed object checksum changed")
@@ -362,6 +351,9 @@ def build_index(manifest, data_dir, organization):
         if item.get("key") not in new_objects and item.get("key") is not None:
             continue
         source = item["source_id"]
+        fragment_identity = (source, item["fragment_digest"]) if item.get("fragment_digest") else None
+        if fragment_identity in observed_fragments:
+            continue
         payload = event.get("payload", {})
         sequence = payload.get("sequence")
         if type(sequence) is not int:
@@ -375,8 +367,14 @@ def build_index(manifest, data_dir, organization):
             if existing[0] != digest:
                 counters["conflicts"] += 1
                 db.execute("INSERT INTO conflicts VALUES (?,?,?,?)", row[:4])
+            if fragment_identity:
+                db.execute("INSERT INTO fragment_observations VALUES (?,?)", fragment_identity)
+                observed_fragments.add(fragment_identity)
             continue
         db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?)", row)
+        if fragment_identity:
+            db.execute("INSERT INTO fragment_observations VALUES (?,?)", fragment_identity)
+            observed_fragments.add(fragment_identity)
         counters["new_events"] += 1
     for key, item in new_objects.items():
         db.execute("INSERT INTO indexed_objects VALUES (?,?,?)", (key, item["checksum"], item["source_id"]))

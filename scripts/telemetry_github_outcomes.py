@@ -3,6 +3,7 @@
 
 import argparse
 import collections
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,7 +48,12 @@ def mentions_pr(text, repo, number):
 
 def summarize(data_dir):
     data_dir = Path(data_dir).resolve()
-    rows = [json.loads(line) for line in (data_dir / "datasets/github_associations.jsonl").open()]
+    path = data_dir / "datasets/github_associations.jsonl"
+    github_quality = json.loads((data_dir / "github_quality.json").read_text())
+    association_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    if github_quality.get("association_sha256") != association_sha256:
+        raise ValueError("GitHub associations do not match completed enrichment")
+    rows = [json.loads(line) for line in path.open()]
     candidates = {(r["repository"], r["pr_number"]) for r in rows
                   if r.get("join") == "probable" and r.get("repository") and r.get("pr_number")}
     db = sqlite3.connect(f"file:{data_dir / 'telemetry_compact.sqlite'}?mode=ro", uri=True)
@@ -89,9 +95,9 @@ def summarize(data_dir):
             "limitations": "PR metadata is verified; session-to-PR outcome attribution remains probable only"})
     db.close()
     path = data_dir / "github_outcomes.json"
-    github_quality = json.loads((data_dir / "github_quality.json").read_text())
     generation = github_quality.get("manifest_generation") or 0
     path.write_text(json.dumps({"candidate_prs": len(candidates), "details": details,
+        "association_sha256": association_sha256,
         "manifest_generation": generation,
         "event_window_start": github_quality["event_window_start"],
         "event_window_end": github_quality["event_window_end"]}, indent=2))

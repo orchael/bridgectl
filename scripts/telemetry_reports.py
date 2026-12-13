@@ -69,6 +69,10 @@ def render(data_dir):
     required_datasets = tuple(dataset / f"{name}.jsonl" for name in dataset_names)
     if not all(path.is_file() for path in required_datasets):
         raise ValueError("required normalized dataset is missing; rerun the analysis stages")
+    association_sha256 = hashlib.sha256((dataset / "github_associations.jsonl").read_bytes()).hexdigest()
+    if (stage_metadata[3].get("association_sha256") != association_sha256
+            or stage_metadata[4].get("association_sha256") != association_sha256):
+        raise ValueError("GitHub association dataset does not match completed enrichment and outcomes")
     output = data_dir / "reports"
     output.mkdir(mode=0o700, exist_ok=True)
     os.chmod(output, 0o700)
@@ -111,7 +115,7 @@ def render(data_dir):
     for q in questions:
         if q.get("fingerprint"):
             fp_sessions[q["fingerprint"]].add(session_key(q))
-    classes = collections.Counter(q.get("class") for q in questions)
+    classes = collections.Counter(q.get("class") or "unknown" for q in questions)
     decisions = collections.Counter(a.get("decision") for a in answers)
     latency = [a["latency_ms"] for a in answers if type(a.get("latency_ms")) is int and 0 <= a["latency_ms"] <= 86400000]
     outlier_latency = sum(type(a.get("latency_ms")) is int and a["latency_ms"] > 86400000 for a in answers)
@@ -121,7 +125,7 @@ def render(data_dir):
     provider_sessions = collections.Counter(p for s in sessions for p in s.get("providers", []))
     repeated = sum(n > 1 for n in fp.values())
     cross_session = sum(len(v) > 1 for v in fp_sessions.values())
-    composite_fp = collections.Counter((*session_key(q), q.get("fingerprint")) for q in questions)
+    composite_fp = collections.Counter((*session_key(q), q["fingerprint"]) for q in questions if q.get("fingerprint"))
     question_fingerprints_by_session = collections.defaultdict(set)
     for organization, source, session, fingerprint in composite_fp:
         question_fingerprints_by_session[(organization, source, session)].add(fingerprint)
@@ -129,23 +133,27 @@ def render(data_dir):
     near_redraw = 0
     last_question = {}
     for q in sorted(questions, key=lambda row: (*session_key(row), dt.datetime.fromisoformat(row["occurred_at"].replace("Z", "+00:00")))):
+        if not q.get("fingerprint"):
+            continue
         key = *session_key(q), q.get("fingerprint")
         when = dt.datetime.fromisoformat(q["occurred_at"].replace("Z", "+00:00"))
         prior = last_question.get(key)
         if prior is not None and 0 <= (when - prior).total_seconds() <= 2:
             near_redraw += 1
         last_question[key] = when
-    question_pairs = {(*session_key(q), q.get("fingerprint")) for q in questions}
-    confirmed_answers = sum((*session_key(a), a.get("fingerprint")) in question_pairs for a in answers)
-    answer_pairs = {(*session_key(a), a.get("fingerprint")) for a in answers}
+    question_pairs = {(*session_key(q), q["fingerprint"]) for q in questions if q.get("fingerprint")}
+    confirmed_answers = sum(bool(a.get("fingerprint")) and
+        (*session_key(a), a["fingerprint"]) in question_pairs for a in answers)
+    answer_pairs = {(*session_key(a), a["fingerprint"]) for a in answers if a.get("fingerprint")}
     sample = []
     for label in sorted(classes):
-        group = [q for q in questions if q.get("class") == label]
+        group = [q for q in questions if (q.get("class") or "unknown") == label]
         for q in (group[:3] + group[-3:]):
             key = *session_key(q), q.get("fingerprint")
             sample.append({"class": label, "text_length": len(q.get("text") or ""),
                 "ends_question_mark": (q.get("text") or "").strip().endswith("?"),
-                "same_fingerprint_events_in_session": composite_fp[key], "matched_answer": key in answer_pairs})
+                "same_fingerprint_events_in_session": composite_fp.get(key, 0),
+                "matched_answer": bool(q.get("fingerprint")) and key in answer_pairs})
     safe_write(data_dir / "question_structural_review.json", json.dumps({"sample_size": len(sample),
         "selection": "first and last three per classifier class in deterministic dataset order",
         "features_only": sample, "semantic_precision": None}, indent=2))

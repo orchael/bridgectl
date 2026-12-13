@@ -15,7 +15,7 @@ from pathlib import Path
 import sqlite3
 import zlib
 
-ANALYZER_VERSION = "logical-question-v1"
+ANALYZER_VERSION = "logical-question-v2"
 REDRAW_GAP_SECONDS = 60
 
 
@@ -44,6 +44,7 @@ def reconstruct(events, organization, source, session, session_status, redraw_ga
     fingerprints but no question or answer text.
     """
     records = []
+    pending_by_fingerprint = {}
     duplicates = []
     orphan_answers = []
     active = {}
@@ -69,9 +70,10 @@ def reconstruct(events, organization, source, session, session_status, redraw_ga
             continue
         if kind == "answer":
             fingerprint = payload.get("fingerprint")
-            candidates = [r for r in records if r["fingerprint"] == fingerprint and r["answer_event_id"] is None]
+            fingerprint = fingerprint if isinstance(fingerprint, str) and fingerprint.strip() else None
+            candidates = pending_by_fingerprint.get(fingerprint) if fingerprint else None
             if candidates:
-                matched = candidates[-1]
+                matched = candidates.pop()
                 matched["answer_event_id"] = event["event_id"]
                 matched["answer_at"] = event["occurred_at"]
                 matched["decision"] = payload.get("decision")
@@ -81,16 +83,18 @@ def reconstruct(events, organization, source, session, session_status, redraw_ga
             else:
                 orphan_answers.append({"organization_id": organization, "source_id": source,
                     "session_id": session, "answer_event_id": event["event_id"],
-                    "fingerprint": fingerprint, "reason": "no_pending_fingerprint"})
+                    "fingerprint": fingerprint,
+                    "reason": "missing_fingerprint" if not fingerprint else "no_pending_fingerprint"})
             action_epoch += 1
             pending_input = False
             continue
         if kind != "question":
             continue
         fingerprint = payload.get("fingerprint")
+        fingerprint = fingerprint if isinstance(fingerprint, str) and fingerprint.strip() else None
         text = normalized_text(payload.get("text"))
         key = fingerprint, text
-        prior = active.get(key)
+        prior = active.get(key) if fingerprint else None
         gap = (when - parsed_time(prior["last_at"])).total_seconds() if prior else None
         same_epoch = bool(prior and prior["action_epoch"] == action_epoch and prior["answer_event_id"] is None)
         terminal_evidence = bool(last_snapshot_at and 0 <= (when - last_snapshot_at).total_seconds() <= 2)
@@ -120,8 +124,10 @@ def reconstruct(events, organization, source, session, session_status, redraw_ga
                 repeat_reason = "after_gap"
             else:
                 repeat_reason = "order_or_time_anomaly"
-        elif fingerprint in fingerprints_seen:
+        elif fingerprint and fingerprint in fingerprints_seen:
             repeat_reason = "similar_wording_new_question"
+        elif not fingerprint:
+            repeat_reason = "missing_fingerprint"
         record = {"organization_id": organization, "source_id": source, "session_id": session,
             "logical_question_id": question_id(organization, source, session, event["event_id"]),
             "analyzer_version": ANALYZER_VERSION, "first_event_id": event["event_id"],
@@ -136,10 +142,12 @@ def reconstruct(events, organization, source, session, session_status, redraw_ga
             "decision": None, "wait_ms": None, "resolution": None,
             "semantic_label": "unreviewed", "session_completeness": session_status}
         records.append(record)
-        active[key] = record
-        fingerprints_seen.add(fingerprint)
+        if fingerprint:
+            active[key] = record
+            fingerprints_seen.add(fingerprint)
+            pending_by_fingerprint.setdefault(fingerprint, []).append(record)
     for record in records:
-        if record["answer_event_id"] is None and session_status != "complete":
+        if not record["fingerprint"] or record["answer_event_id"] is None and session_status != "complete":
             record["resolution"] = "unverified"
         elif record["resolution"] is None:
             record["resolution"] = "unresolved"

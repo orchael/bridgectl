@@ -7,6 +7,7 @@ restricted SQLite archive and is never sent to GitHub.
 
 import argparse
 import collections
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -67,7 +68,7 @@ def classify_join(repository, start_verified, explicit_pr, pr_verified, source_k
     return "unavailable"
 
 
-def select_pr_candidate(repository, start_verified, verified_prs):
+def select_pr_candidate(repository, start_verified, verified_prs, verification_complete=True):
     probable, ambiguous = [], []
     for repo, number, kind, pr in verified_prs:
         classification = classify_join(repository, start_verified, (repo, number), True, kind)
@@ -76,6 +77,9 @@ def select_pr_candidate(repository, start_verified, verified_prs):
                 "pr_merged_at": pr.get("merged_at"), "join": classification,
                 "evidence": "explicit_pr_url_in_redacted_transcript_and_github_verified"}
             (probable if classification == "probable" else ambiguous).append(candidate)
+    if not verification_complete and (probable or ambiguous):
+        return {"repository": repository, "join": "ambiguous", "pr_candidates": probable + ambiguous,
+            "evidence": "pr_verification_budget_exhausted"}
     if len(probable) == 1:
         return probable[0]
     if probable or ambiguous:
@@ -120,6 +124,8 @@ def session_candidates(db, selected_sessions, max_text_events=2000000):
 
 def enrich(data_dir, mapping_file=None, max_remote_commits=100, max_remote_prs=100):
     data_dir = Path(data_dir).resolve()
+    for stale in ("github_quality.json", "github_outcomes.json", "analysis_complete.json"):
+        (data_dir / stale).unlink(missing_ok=True)
     mapping = json.loads(Path(mapping_file).read_text()) if mapping_file else {}
     if any(repo not in TARGETS for repo in mapping.values()):
         raise ValueError("mapping contains an out-of-scope repository")
@@ -148,21 +154,30 @@ def enrich(data_dir, mapping_file=None, max_remote_commits=100, max_remote_prs=1
                 if match:
                     repository, verified = match, True
         verified_prs = []
+        skipped_pr_references = 0
         for repo, number, kind in sorted(prs.get(key, [])):
             if (repo, number) not in pr_cache and len(pr_cache) < max_remote_prs:
                 pr_cache[(repo, number)] = gh_get(f"repos/{repo}/pulls/{number}")
+            if (repo, number) not in pr_cache:
+                skipped_pr_references += 1
+                continue
             pr = pr_cache.get((repo, number))
             if pr and pr.get("number") == number:
                 verified_prs.append((repo, number, kind, pr))
-        best = select_pr_candidate(repository, verified, verified_prs)
+        best = select_pr_candidate(repository, verified, verified_prs,
+            verification_complete=skipped_pr_references == 0)
         results.append({"organization_id": key[0], "source_id": key[1],
             "session_id": key[2], "repository_ref": ref, "start_commit": commit,
-            "start_verified": verified, "branch": branch, **best})
+            "start_verified": verified, "branch": branch,
+            "skipped_pr_references": skipped_pr_references, **best})
     target = data_dir / "datasets" / "github_associations.jsonl"
-    with target.open("w", encoding="utf-8") as out:
+    staging = target.with_name(target.name + ".part")
+    with staging.open("w", encoding="utf-8") as out:
+        os.chmod(staging, 0o600)
         for row in results:
             out.write(json.dumps(row, separators=(",", ":")) + "\n")
-    os.chmod(target, 0o600)
+    staging.replace(target)
+    association_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
     analysis_quality = json.loads((data_dir / "quality.json").read_text())
     summary = {"sessions": len(results), "joins": dict(collections.Counter(row["join"] for row in results)),
         "manifest_generation": json.loads((data_dir / "ballast-telemetry-manifest.json").read_text())["scan"].get("generation") or 0,
@@ -172,6 +187,8 @@ def enrich(data_dir, mapping_file=None, max_remote_commits=100, max_remote_prs=1
         "remote_commit_checks": remote_checks, "text_events_scanned": scanned,
         "verified_pr_identifiers": sum(bool(pr and pr.get("number") == number)
             for (_, number), pr in pr_cache.items()), "pr_lookups_attempted": len(pr_cache),
+        "association_sha256": association_sha256,
+        "pr_verification_truncated_sessions": sum(bool(row["skipped_pr_references"]) for row in results),
         "text_scan_truncated": truncated}
     quality_path = data_dir / "github_quality.json"
     quality_path.write_text(json.dumps(summary, indent=2))

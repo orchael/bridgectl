@@ -135,6 +135,22 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(third["events"], 2)
             db.close()
 
+    def test_legacy_index_without_object_inventory_rejects_equal_count_replacement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old_key, old_item = make_object(root, [event("old", 1)], "batch-old")
+            manifest = h.empty_manifest(ORG)
+            manifest["scan"]["complete"] = True
+            manifest["objects"] = {old_key: old_item}
+            db, _ = h.build_index(manifest, root, ORG)
+            db.execute("DELETE FROM indexed_objects")
+            db.commit()
+            db.close()
+            new_key, new_item = make_object(root, [event("new", 2)], "batch-new")
+            manifest["objects"] = {new_key: new_item}
+            with self.assertRaisesRegex(ValueError, "no object inventory"):
+                h.build_index(manifest, root, ORG)
+
     def test_missing_object_remains_unindexed_and_unverified(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -199,6 +215,16 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(second["retained_cached_objects"], 1)
             self.assertEqual(second["broken_fragments"], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE event_id='joined'").fetchone()[0], 1)
+            db.close()
+            unrelated = event("unrelated-part", 4, "telemetry_fragment")
+            unrelated["payload"]["fragment"] = {"sha256": "b" * 64, "index": 0,
+                "count": 2, "encoding": "base64-json", "data": base64.b64encode(b"partial").decode()}
+            third_key, third_item = make_object(root, [unrelated], "batch-third")
+            manifest["objects"][third_key] = third_item
+            db, third = h.build_index(manifest, root, ORG)
+            self.assertEqual(third.get("duplicates", 0), second.get("duplicates", 0))
+            self.assertEqual(third.get("conflicts", 0), second.get("conflicts", 0))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM fragment_observations").fetchone()[0], 1)
             db.close()
 
     def test_session_boundaries_parse_fractional_timestamps(self):

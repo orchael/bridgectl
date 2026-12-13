@@ -33,8 +33,9 @@ class ReportTests(unittest.TestCase):
                 "report_sha256": hashlib.sha256(b"{}").hexdigest()}))
             (root / "logical_question_quality.json").write_text(json.dumps({**provenance,
                 "analyzer_version": "synthetic-v1"}))
-            (root / "github_quality.json").write_text(json.dumps(provenance))
-            (root / "github_outcomes.json").write_text(json.dumps(provenance))
+            github_provenance = {**provenance, "association_sha256": hashlib.sha256(b"").hexdigest()}
+            (root / "github_quality.json").write_text(json.dumps(github_provenance))
+            (root / "github_outcomes.json").write_text(json.dumps(github_provenance))
             dataset = root / "datasets"
             dataset.mkdir()
             for name in ("objects", "sessions", "github_associations", "logical_questions",
@@ -63,11 +64,24 @@ class ReportTests(unittest.TestCase):
             self.assertIn("HUMAN_REVIEW_COMPLETE", report)
             baseline = (root / "reports/ballast-effectiveness-baseline.md").read_text()
             self.assertIn("{'agent': 1} reconstructed interaction turns", baseline)
+            question_base = {"organization_id": "org", "source_id": "source", "session_id": "session",
+                "occurred_at": "2026-12-01T00:00:00Z", "text": "Synthetic?", "fingerprint": None}
+            (dataset / "questions.jsonl").write_text(
+                json.dumps({**question_base, "class": None}) + "\n" +
+                json.dumps({**question_base, "class": "permission"}) + "\n")
+            render(root)
+            self.assertIn("'unknown': 1", (root / "reports/ballast-agent-interaction-analysis.md").read_text())
+            (dataset / "questions.jsonl").write_text("")
+            render(root)
             marker = json.loads((root / "analysis_complete.json").read_text())
             self.assertEqual(marker["manifest_generation"], 3)
             (review / "scores.json").write_text(json.dumps({**scores, "sample_id": "mismatch"}))
             render(root)
             self.assertIn("scores belong to a different sample", report_path.read_text())
+            (dataset / "github_associations.jsonl").write_text('{"unexpected":"partial"}\n')
+            with self.assertRaisesRegex(ValueError, "association dataset"):
+                render(root)
+            (dataset / "github_associations.jsonl").write_text("")
             (review / "scores.json").write_text(json.dumps(scores))
             logical_path = root / "logical_question_quality.json"
             original = logical_path.read_text()

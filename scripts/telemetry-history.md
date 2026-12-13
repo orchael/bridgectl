@@ -33,3 +33,7 @@ The JSONL datasets are readable directly with DuckDB's `read_ndjson_auto` for ad
 Run focused checks with `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s scripts -p 'test_telemetry_*.py' -v` and `go test ./internal/telemetry ./cmd/telemetry-history-report`.
 
 Classifier review batches and scores record the manifest generation, event window, analyzer version, and sample hash. Reports exclude scores from a different cohort. Missing normalized datasets cause report generation to fail; a legitimate empty dataset must exist as an empty JSONL file.
+
+An older SQLite index without `indexed_objects` cannot prove which object keys it consumed. The pipeline refuses to resume that index, even if its event and object counts match the current manifest. Preserve the old cache and rebuild the index from its cached objects in a separate private run directory. Keep the original until the new run passes completeness and report checks.
+
+GitHub association output is replaced atomically. Its SHA-256 checksum binds enrichment, outcome metadata, and final reports. An interrupted enrichment removes completion markers, so reports cannot certify a partial association dataset.

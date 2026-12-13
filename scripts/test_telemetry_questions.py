@@ -72,6 +72,26 @@ class LogicalQuestionTests(unittest.TestCase):
         self.assertEqual(len(duplicates), 0)
         self.assertEqual(len(orphans), 1)
 
+    def test_missing_fingerprints_never_create_exact_matches_or_redraws(self):
+        questions, duplicates, orphans = self.run_case([
+            event("question", "q1", 1, 1, text="Proceed?"),
+            event("question", "q2", 2, 2, text="Proceed?"),
+            event("answer", "a1", 3, 3, decision="accepted")])
+        self.assertEqual(len(questions), 2)
+        self.assertEqual(duplicates, [])
+        self.assertEqual([q["resolution"] for q in questions], ["unverified", "unverified"])
+        self.assertEqual(orphans[0]["reason"], "missing_fingerprint")
+
+    def test_answers_match_latest_pending_question_for_same_fingerprint(self):
+        questions, duplicates, orphans = self.run_case([
+            event("question", "q1", 1, 1, fingerprint="same", text="First?"),
+            event("question", "q2", 2, 2, fingerprint="same", text="Second?"),
+            event("answer", "a2", 3, 3, fingerprint="same"),
+            event("answer", "a1", 4, 4, fingerprint="same")])
+        self.assertEqual([q["answer_event_id"] for q in questions], ["a1", "a2"])
+        self.assertEqual(duplicates, [])
+        self.assertEqual(orphans, [])
+
 
 if __name__ == "__main__":
     unittest.main()

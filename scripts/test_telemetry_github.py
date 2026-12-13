@@ -30,6 +30,10 @@ class CorrelationTests(unittest.TestCase):
             ("orchael/bridgectl", 3, "provider_output", {})])
         self.assertEqual(repeated["join"], "ambiguous")
         self.assertEqual(len(repeated["pr_candidates"]), 3)
+        budget_limited = g.select_pr_candidate("orchael/bridgectl", True,
+            [candidates[1]], verification_complete=False)
+        self.assertEqual(budget_limited["join"], "ambiguous")
+        self.assertEqual(budget_limited["evidence"], "pr_verification_budget_exhausted")
 
     def test_text_budget_applies_only_to_selected_composite_sessions(self):
         db = sqlite3.connect(":memory:")
