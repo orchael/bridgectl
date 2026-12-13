@@ -15,8 +15,12 @@ import (
 func TestCodexDirectUsesPrivateSocket(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := NewCodexDirectProvider(StdioConfig{ProviderID: "codex", Binary: "codex"})
-	_, err := p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "private-socket", RepoPath: t.TempDir()})
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewCodexDirectProvider(StdioConfig{ProviderID: "codex", Binary: binary})
+	_, err = p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "private-socket", RepoPath: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
