@@ -254,11 +254,12 @@ acknowledgement. `InterruptTurnResponse` adds `terminal_input_delivered` and
 `provider_accepted=false`, `terminal_input_delivered=true`, and
 `verification=terminal_write`. On Claude Code v2.1.335+, a matching
 `Interrupt` hook confirms `turn.interrupted` with observational verification.
-On older versions, a fresh, stable empty composer can provide weaker
-observational confirmation; otherwise the outcome remains unknown and another
-remote prompt is refused. Claude may restore the cancelled remote prompt to
-its composer. Bridgectl clears only a draft whose digest matches that exact
-cancelled prompt and verifies that the composer became empty before a new
+On older versions, a fresh, stable empty composer or the exact remote prompt
+restored in the composer can provide weaker observational confirmation, provided
+the submitted prompt was hook-verified, no Stop candidate arrived, and no local
+writer took over. Otherwise the outcome remains unknown and another remote
+prompt is refused. Bridgectl clears only a restored draft whose digest matches
+that exact cancelled prompt and verifies that the composer became empty before a new
 remote submission. Changed or unrecognized drafts require human takeover.
 Native Codex and SDK responses continue to use
 `provider_accepted` where supported.
@@ -270,7 +271,9 @@ write leaves it false. A locally attached writer can take over a remote
 Claude turn. Bridgectl records `agent.error` with `code=local_takeover` and
 reports that turn's result as `unknown`. After a remote Bash rejection, the
 hook's deny response only establishes delivery. A new prompt is blocked until
-a fresh empty composer confirms the interrupted turn has settled. Pending
+a fresh empty composer confirms the interrupted turn has settled. Claude may
+report the denied tool as a `turn.interrupted` result; Bridge must not treat the
+approval rejection as successful external task completion. Pending
 Codex relay events retain request identity without command or question text;
 Bridge retrieves those details from the live pending-request operation.
 

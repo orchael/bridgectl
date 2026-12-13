@@ -13,6 +13,14 @@ import (
 
 type interruptedDraftProbe struct{ terminalControlProbe }
 
+type restoredInterruptProbe struct{ interruptedDraftProbe }
+
+func (p *restoredInterruptProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
+	view := p.interruptedDraftProbe.ObserveTerminal(snapshot)
+	view.WorkingIndicator = snapshot.Sequence == 1
+	return view
+}
+
 func (*interruptedDraftProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
 	line := strings.SplitN(snapshot.Text[strings.LastIndex(snapshot.Text, "❯")+len("❯"):], "\n", 2)[0]
 	content := strings.TrimSpace(line)
@@ -65,6 +73,65 @@ func TestInterruptedRemoteDraftOnlyClearsExactPrompt(t *testing.T) {
 	ms.mu.Unlock()
 	if key := <-done; key != 0x15 {
 		t.Fatalf("clear key = %#x", key)
+	}
+}
+
+func TestTerminalInterruptConfirmsExactRestoredRemoteDraft(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	claimed, _, err := store.ClaimAgentPrompt(AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "remote text"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed.Status, claimed.TurnID = "delivered", "p"
+	if err := store.UpdateAgentPrompt(claimed); err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Working\r\n❯ "), Cols: 80, Rows: 24})
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning,
+		Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionWorking}},
+		provider: &restoredInterruptProbe{}, ptmx: write, screen: screen,
+		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p", promptDigest: claimed.ContentDigest, acked: true}}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	if _, err := sup.InterruptTurnWithReceipt(context.Background(), "s", "p"); err != nil {
+		t.Fatal(err)
+	}
+	var key [1]byte
+	if _, err := read.Read(key[:]); err != nil || key[0] != 0x1b {
+		t.Fatalf("interrupt key = %q, %v", key, err)
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯ remote text"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	deadline := time.After(4 * time.Second)
+	for {
+		prompt, err := sup.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prompt.Status == "cancelled" {
+			ms.mu.Lock()
+			defer ms.mu.Unlock()
+			if ms.interruptedDraftDigest != claimed.ContentDigest {
+				t.Fatal("restored draft was not reserved for exact clearing")
+			}
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("exact restored draft did not confirm interrupt: %+v", prompt)
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 }
 

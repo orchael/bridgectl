@@ -364,6 +364,9 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 			t.Fatal("uncertain terminal interruption allowed a follow-up prompt")
 		}
 		t.Logf("Claude Ctrl+C input delivered, interruption outcome unknown; fail-closed interaction state=%s; follow-up refused: %v", info.Interaction.EffectiveState(), nextErr)
+		if os.Getenv("AGENT361_CLAUDE_DECISIONS") == "1" {
+			t.Fatal("complete decision workflow cannot continue after an unknown interruption")
+		}
 		return
 	}
 	waitIdle()
@@ -395,4 +398,118 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 		}
 	}
 	t.Log("interrupt confirmed; remote follow-up completed")
+	if os.Getenv("AGENT361_CLAUDE_DECISIONS") != "1" {
+		return
+	}
+	waitIdle()
+	// Keep this nondeterministic provider behavior separate from the ten-turn
+	// reliability sample. Every decision is bound to the live request metadata.
+	runRequest := func(label, content string, kind bridge.PendingRequestType, decision string) {
+		t.Helper()
+		promptID := uuid.NewString()
+		prompt, err := sup.SendAgentPrompt(ctx, bridge.AgentPrompt{SessionID: id, PromptID: promptID,
+			TaskID: "bosun-evaluation", IdempotencyKey: uuid.NewString(), Content: content})
+		if err != nil || prompt.Status != "delivered" {
+			t.Fatalf("%s prompt = %+v, %v", label, prompt, err)
+		}
+		var pending *bridge.AgentPendingRequest
+		for started := time.Now(); time.Since(started) < 40*time.Second; {
+			pending, err = sup.GetAgentPendingRequest(id)
+			if err != nil {
+				t.Fatalf("%s pending: %v", label, err)
+			}
+			if pending != nil {
+				break
+			}
+			state, stateErr := sup.GetAgentPrompt(id, promptID)
+			if stateErr != nil || state.Status == "completed" || state.Status == "failed" {
+				t.Fatalf("%s ended before provider request: %+v, %v", label, state, stateErr)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if pending == nil || pending.Type != kind || pending.Revision == 0 || len(pending.Digest) != 64 || pending.PromptID != promptID {
+			t.Fatalf("%s unexpected pending request: %+v", label, pending)
+		}
+		if kind == bridge.PendingRequestInput {
+			answer := "BLUE"
+			if len(pending.Choices) > 0 {
+				answer = pending.Choices[0]
+			}
+			response, answerErr := sup.AnswerAgentQuestion(ctx, bridge.AgentQuestionAnswer{SessionID: id,
+				RequestID: pending.ID, Revision: pending.Revision, Digest: pending.Digest,
+				Answers: []string{answer}, IdempotencyKey: uuid.NewString()})
+			if answerErr != nil || response.Status == "delivery_unknown" {
+				t.Fatalf("%s answer = %+v, %v", label, response, answerErr)
+			}
+		} else {
+			if !strings.Contains(pending.Command, `python3 -c 'print("BLUE")'`) || pending.WorkingDirectory != dir || pending.PermissionScope == "" {
+				t.Fatalf("%s unsafe approval request: %+v", label, pending)
+			}
+			response, decisionErr := sup.DecideAgentApproval(ctx, bridge.AgentApprovalDecision{SessionID: id,
+				RequestID: pending.ID, Revision: pending.Revision, Digest: pending.Digest,
+				Decision: decision, IdempotencyKey: uuid.NewString()})
+			if decisionErr != nil || response.Status == "delivery_unknown" {
+				t.Fatalf("%s decision = %+v, %v", label, response, decisionErr)
+			}
+		}
+		for started := time.Now(); time.Since(started) < 50*time.Second; {
+			state, stateErr := sup.GetAgentPrompt(id, promptID)
+			if stateErr != nil {
+				t.Fatal(stateErr)
+			}
+			if state.Status == "completed" || decision == "reject" && state.Status == "cancelled" {
+				expected := "completed"
+				if decision == "reject" {
+					expected = "interrupted" // Claude reports a denied tool as an interrupted turn.
+				}
+				if result, resultErr := sup.GetAgentTurnResult(id, prompt.TurnID); resultErr != nil || result.Status != expected {
+					t.Fatalf("%s turn = %+v, %v", label, result, resultErr)
+				}
+				t.Logf("%s request resolved: type=%s decision=%s", label, kind, decision)
+				waitIdle()
+				return
+			}
+			if state.Status == "failed" || state.Status == "delivery_unknown" {
+				t.Fatalf("%s prompt outcome: %+v", label, state)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		info, _ := sup.Get(id)
+		pendingAfter, _ := sup.GetAgentPendingRequest(id)
+		promptAfter, _ := sup.GetAgentPrompt(id, promptID)
+		page, _ := sup.GetAgentEvents(id, 0, 100)
+		var relevant []string
+		for _, event := range page.Events {
+			if event.PromptID == promptID {
+				relevant = append(relevant, event.Type+"/"+event.Source)
+			}
+		}
+		t.Logf("%s timeout: interaction=%+v prompt=%+v pending=%+v events=%v", label, info.Interaction, promptAfter, pendingAfter, relevant)
+		if snapshot, snapshotErr := sup.GetTerminalSnapshot(id); snapshotErr == nil {
+			t.Logf("%s terminal view=%+v cursor=%d,%d", label, claudeTerminalInterpreter(snapshot), snapshot.CursorCol, snapshot.CursorRow)
+			for row, line := range strings.Split(snapshot.Text, "\n") {
+				if strings.TrimSpace(line) != "" && row >= snapshot.CursorRow-5 {
+					t.Logf("terminal row %d: %q", row, line)
+				}
+			}
+		}
+		t.Fatalf("%s did not complete", label)
+	}
+	runRequest("question", "Use AskUserQuestion to ask which color, BLUE or GREEN, I want in a report. Wait for the answer. Reply with the choice. Do not use other tools.", bridge.PendingRequestInput, "")
+	runRequest("approve", `For this disposable repository evaluation, use Bash to run exactly python3 -c 'print("BLUE")'. Ask permission if needed, then report the output. Do not use other tools.`, bridge.PendingRequestApproval, "approve_once")
+	runRequest("reject", `For this disposable repository evaluation, use Bash to run exactly python3 -c 'print("BLUE")' again. Ask permission if needed, then report if it was denied. Do not use other tools.`, bridge.PendingRequestApproval, "reject")
+	continuedAfterReject, err := sup.SendAgentPrompt(ctx, bridge.AgentPrompt{SessionID: id, PromptID: uuid.NewString(),
+		TaskID: "bosun-evaluation", IdempotencyKey: uuid.NewString(), Content: "After the denied command, reply with exactly GREEN. Do not use tools."})
+	if err != nil || continuedAfterReject.Status != "delivered" {
+		t.Fatalf("follow-up after rejection = %+v, %v", continuedAfterReject, err)
+	}
+	for started := time.Now(); time.Since(started) < 50*time.Second; {
+		result, resultErr := sup.GetAgentTurnResult(id, continuedAfterReject.TurnID)
+		if resultErr == nil && result.Status == "completed" && strings.Contains(result.Text, "GREEN") {
+			t.Log("follow-up after remote rejection completed")
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("follow-up after rejection did not complete")
 }

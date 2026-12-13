@@ -231,9 +231,11 @@ func (s *Supervisor) awaitTerminalStop(sessionID, turnID string, stopSequence, s
 	}
 }
 
-// awaitTerminalInterrupt only confirms an interrupt after fresh PTY output
-// redraws a recognized empty composer. If that never happens, the operation
-// remains delivery-only and Bridge must treat its outcome as unknown.
+// awaitTerminalInterrupt confirms an interrupt only after fresh PTY output
+// redraws a stable empty composer or restores the exact remote prompt. Claude
+// may restore cancelled input in the latter case; the next prompt transaction
+// verifies and clears that draft under the writer fence. A changed draft or
+// a completed Stop candidate never proves cancellation.
 func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -262,7 +264,11 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 			if err == nil && ok {
 				view = observer.ObserveTerminal(snapshot)
 			}
-			ready := err == nil && ok && snapshot.Sequence > turn.interruptSequence && terminalPromptReadyLocked(ms, observer) && !view.WorkingIndicator
+			restoredExact := err == nil && ok && turn.acked && !turn.stopPending && turn.promptDigest != "" &&
+				view.ComposerRecognized && view.ComposerHasInput && view.ComposerDigest == turn.promptDigest &&
+				!ms.terminalInputDirty && ms.info.ActiveWriterClientID == ""
+			ready := err == nil && ok && snapshot.Sequence > turn.interruptSequence &&
+				(terminalPromptReadyLocked(ms, observer) || restoredExact) && !view.WorkingIndicator && !turn.stopPending
 			// RemoteRejected is a local hook reconciliation signal, not a
 			// provider-confirmed idle turn. It must take the stable-screen path.
 			hookIdle := ms.info.Interaction.EffectiveState() == InteractionIdle &&
@@ -272,7 +278,7 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 				if quietSequence != snapshot.Sequence {
 					quietSequence, quietSince = snapshot.Sequence, time.Now()
 				}
-				ready = time.Since(quietSince) >= 2*time.Second && view.ReadyForPrompt
+				ready = time.Since(quietSince) >= 2*time.Second && (view.ReadyForPrompt || restoredExact)
 			} else if !ready {
 				quietSequence, quietSince = 0, time.Time{}
 			}

@@ -58,8 +58,11 @@ simultaneous questions, ambiguous terminal states, and missing hook signals
 fail closed. A local writer owns the PTY and blocks new remote prompts;
 subsequent local input invalidates remote turn correlation. Terminal Ctrl+C
 delivery is not provider acceptance. On supported versions, the `Interrupt`
-hook confirms that the turn ended. Claude can restore the interrupted remote
-prompt into its composer; bridgectl clears it only when its digest exactly
+hook confirms that the turn ended. On older versions, a stable empty composer
+or the exact hook-verified remote prompt restored in the composer can confirm
+an observed interruption after Ctrl+C if no Stop candidate arrived. Claude
+can restore the interrupted remote prompt into its composer; bridgectl clears
+it only when its digest exactly
 matches the cancelled remote submission and verifies the composer is empty.
 A modified draft requires human takeover.
 
@@ -145,28 +148,40 @@ be unavailable to the account. The session's `model` option overrides it.
 - Real Claude Code 2.1.126 with subscription login passed an interactive
   `AskUserQuestion` hook answer, exact Bash approve-once and rejection, and
   the Bosun read-only `python3 -c 'print("BLUE")'` approval reproduction.
-  The Python command ran and Claude reported BLUE. A later Supervisor run
+  The Python command ran and Claude reported BLUE. A later Supervisor session
   completed ten consecutive remotely submitted turns, each with exact
   `UserPromptSubmit` hook verification and a structured result. The varied
   prompts included multiline text, Unicode, and a long collapsed paste.
-  Three of ten rendered composers differed from the submitted text, while
-  the hook verified the exact prompt. The newer Ctrl+C path produced an
-  observational terminal interrupt and a completed remote follow-up on
-  2.1.126; this version has no `Interrupt` hook, so the confirmation is weaker.
-  A client cursor saved after turn five replayed 34 events after the simulated
-  Bridge reconnect, without a retention gap. This validates event replay while
-  the agent and bridgectl remained running; it was not a bridgectl restart.
+  Four of ten rendered composers differed from the submitted text in the final
+  complete workflow. The same session then completed Ctrl+C interruption and
+  a remote follow-up, a typed question and remote answer, an exact Python
+  approve-once, an exact rejection, and a prompt after rejection. Claude
+  reported the rejected tool's turn as `interrupted`; bridgectl returned that
+  structured result. This version has no `Interrupt` hook, so Ctrl+C
+  confirmation is observational. A client cursor saved after turn five replayed
+  34 events after simulated Bridge reconnection without a gap. Bridgectl and
+  Claude remained running; this was not a bridgectl restart.
 - Real Claude Code 2.1.341 with subscription login completed ten consecutive
   remotely submitted turns with ten exact hook verifications and structured
   results; three rendered composers differed. The varied prompts included
-  multiline text, Unicode, and a long collapsed paste. A separate short run confirmed
-  Ctrl+C produces an `Interrupt` hook for the exact provider prompt ID.
-  Claude restored the cancelled remote prompt to the composer. Bridgectl
-  cleared only that matching draft and completed a subsequent remote turn.
-  The full varied ten-turn run also passed interruption and continuation. No prompt
-  was unexpectedly executed in these runs. The real multi-turn run did not
-  exercise an approval or question; those were previously tested on 2.1.126.
-  It replayed 34 events after a cursor saved at turn five, with no gap.
+  multiline text, Unicode, and a long collapsed paste. The same session then
+  completed Ctrl+C interruption with an `Interrupt` hook for the exact native
+  prompt ID, a follow-up, a typed question and remote answer, exact Python
+  approve-once and rejection, and a prompt after rejection. Claude restored
+  the cancelled remote prompt to the composer; bridgectl cleared only that
+  matching draft. It replayed 34 events after a cursor saved at turn five,
+  with no gap.
+- In the two final complete-workflow attempts (one per version), 32 remote
+  prompts were delivered, 20 initial-turn prompts were independently checked
+  against exact hook content, zero operations ended `delivery_unknown`, zero
+  unexpected prompts executed, and zero incorrect approval decisions were
+  observed. Earlier exploratory attempts are part of the record: they exposed
+  a missing journal source, stale native prompt correlation, collapsed-paste
+  framing, an `Esc` interrupt that did not stop the turn, one older-version
+  Ctrl+C outcome that remained unknown, and a test that wrongly expected
+  rejected tools to complete normally. Those probes were fixed or explicitly
+  fail closed. Their total attempt count was not retained, so the two-run
+  numbers are not a cumulative reliability estimate.
 - Bridgectl restart preserves prompt, decision, answer and event records but
   cannot reattach to either provider's old callback connection. Bridge can
   replay saved events and see `delivery_unknown`; it must start a new session
