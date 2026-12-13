@@ -100,6 +100,10 @@ session-local bridgectl receiver. A hook is stronger evidence than a rendered
 terminal frame but is not native provider acknowledgement. Consumers must
 use `verification` and must not promote local or observational events into
 provider acknowledgement.
+Claude `Stop` final messages and `StopFailure` results retain
+`source=provider-hook` and `verification=observed_transition`; neither is a
+native provider frame. A confirmed idle terminal supplies the separate
+observational turn-completion event.
 The Bolt journal assigns a monotonic sequence within each session, deduplicates
 by event ID, redacts string payloads, and stores at most 1024 events per
 session. `GetAgentEvents` returns at most 128 per call. A cursor below the

@@ -18,7 +18,9 @@ publishing these notes.
 - Codex interactive relay and direct app-server sessions expose the same
   provider-neutral operations where supported. The direct app-server provides
   native prompt and decision acknowledgements; interactive observations carry
-  their evidence source instead of claiming native acknowledgement.
+  their evidence source instead of claiming native acknowledgement. Both
+  Codex modes keep their app-server transport in a private Unix socket
+  directory instead of an unauthenticated loopback listener.
 - The optional Claude Agent SDK adapter remains available as a structured
   alternative. It requires Node.js 24+, the pinned SDK package, and separately
   billed Anthropic, Bedrock or Vertex credentials. Ordinary Claude supervision

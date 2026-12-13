@@ -3,7 +3,9 @@ package provider
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,11 +35,17 @@ func NewCodexDirectProvider(cfg StdioConfig) *CodexDirectProvider {
 }
 
 func (p *CodexDirectProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConfig) (*exec.Cmd, error) {
-	port, err := freeLocalPort()
+	dir, err := os.MkdirTemp("", "bridgectl-codex-")
 	if err != nil {
 		return nil, err
 	}
-	endpoint := fmt.Sprintf("ws://127.0.0.1:%d", port)
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	endpoint := "unix://" + filepath.Join(dir, "app.sock")
 	app, tui, err := p.launcher.launchCommands(ctx, cfg, endpoint)
 	if err != nil {
 		return nil, err
@@ -51,7 +59,14 @@ func (p *CodexDirectProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 	p.mu.Lock()
 	p.sessions[cfg.SessionID] = &codexDirectSession{endpoint: endpoint, questionsEnabled: codexQuestionFeatureEnabled(app.Args)}
 	p.mu.Unlock()
-	go func() { <-ctx.Done(); p.mu.Lock(); delete(p.sessions, cfg.SessionID); p.mu.Unlock() }()
+	go func() {
+		<-ctx.Done()
+		p.mu.Lock()
+		delete(p.sessions, cfg.SessionID)
+		p.mu.Unlock()
+		_ = os.RemoveAll(dir)
+	}()
+	keep = true
 	return app, nil
 }
 

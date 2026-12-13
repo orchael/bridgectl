@@ -1,11 +1,40 @@
 package provider
 
 import (
+	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/orchael/bridgectl/internal/bridge"
 )
+
+func TestCodexDirectUsesPrivateSocket(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := NewCodexDirectProvider(StdioConfig{ProviderID: "codex", Binary: "codex"})
+	_, err := p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "private-socket", RepoPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.session("private-socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(s.endpoint, "unix://") {
+		t.Fatalf("direct app-server exposed a nonprivate endpoint: %q", s.endpoint)
+	}
+	info, err := os.Stat(filepath.Dir(strings.TrimPrefix(s.endpoint, "unix://")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("socket directory mode = %v", info.Mode())
+	}
+}
 
 func TestStructuredCodexOptionsPreserveRestrictions(t *testing.T) {
 	app := exec.Command("codex", "app-server", "--listen", "ws://127.0.0.1:1")

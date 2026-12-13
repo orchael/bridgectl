@@ -19,6 +19,9 @@ The Codex direct adapter receives an authoritative `turn/start` RPC result;
 structured Codex launch flags for model, sandbox and approval policy are
 translated to app-server configuration. Unsupported or unsafe TUI-only flags
 fail session startup rather than being silently dropped.
+Both Codex modes use app-server Unix sockets inside a session-owned 0700
+directory. The interactive relay's socket has the same protection; no
+unauthenticated loopback listener is exposed by these production paths.
 Structured Claude translates supported CLI restrictions (`--permission-mode`,
 `--disallowedTools`, `--tools`, `--settings`, `--setting-sources`, and `--model`)
 to SDK options. Unsupported launch flags fail startup. A configured permission

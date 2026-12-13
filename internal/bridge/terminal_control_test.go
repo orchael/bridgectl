@@ -250,6 +250,22 @@ func TestTerminalPromptDeliveryAndHookLifecycle(t *testing.T) {
 	if err != nil || result.Text != "final" {
 		t.Fatalf("blocked Stop answer leaked into result: %+v, %v", result, err)
 	}
+	page, err = sup.GetAgentEvents("s", 0, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFinal := false
+	for _, event := range page.Events {
+		if event.Type == "assistant.message" && event.Payload["text"] == "final" {
+			foundFinal = true
+			if event.Source != "provider-hook" || event.Verification != "observed_transition" {
+				t.Fatalf("hook final message claimed native provider acknowledgement: %+v", event)
+			}
+		}
+	}
+	if !foundFinal {
+		t.Fatal("missing final message from Stop hook")
+	}
 	ms.mu.Lock()
 	ms.terminalInputDirty = true // a local writer has typed a draft
 	ms.screen = newLiveScreen()

@@ -30,6 +30,20 @@ func Proxy(ctx context.Context, upstream string, sessionIDs ...string) (string, 
 	if err != nil {
 		return "", nil, err
 	}
+	return proxyWithListener(ctx, upstream, listener, fmt.Sprintf("ws://%s", listener.Addr()), sessionIDs...)
+}
+
+// ProxyUnix exposes the relay only to processes able to traverse its
+// session-owned 0700 directory. The Codex TUI supports unix:// remote URLs.
+func ProxyUnix(ctx context.Context, upstream, socketPath string, sessionIDs ...string) (string, *ResponseClient, error) {
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return proxyWithListener(ctx, upstream, listener, "unix://"+socketPath, sessionIDs...)
+}
+
+func proxyWithListener(ctx context.Context, upstream string, listener net.Listener, endpoint string, sessionIDs ...string) (string, *ResponseClient, error) {
 	updates := make(chan bridge.Interaction, 64)
 	sessionID := ""
 	if len(sessionIDs) > 0 {
@@ -45,7 +59,7 @@ func Proxy(ctx context.Context, upstream string, sessionIDs ...string) (string, 
 		}
 		defer func() { _ = tui.CloseNow() }()
 		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, _, err := websocket.Dial(dialCtx, upstream, nil)
+		conn, err := DialAppServer(dialCtx, upstream)
 		cancel()
 		if err != nil {
 			slog.Warn("codexapp relay upstream dial failed", "error", err)
@@ -403,7 +417,7 @@ func Proxy(ctx context.Context, upstream string, sessionIDs ...string) (string, 
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	go func() { <-ctx.Done(); _ = server.Close() }()
-	return fmt.Sprintf("ws://%s", listener.Addr()), client, nil
+	return endpoint, client, nil
 }
 
 // publishInteractionLocked forwards the latest provider-derived state while

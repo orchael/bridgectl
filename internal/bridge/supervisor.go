@@ -550,7 +550,7 @@ func (s *Supervisor) reapIdleSessions() {
 				lastActivity = time.Unix(0, eventTime)
 			}
 		}
-		if ms.info.State == SessionStateRunning && len(ms.observers) == 0 && !agentBusy && time.Since(lastActivity) > s.idleTimeout {
+		if ms.info.State == SessionStateRunning && (ms.recovered || ms.cmd != nil && ms.cmd.Process != nil) && len(ms.observers) == 0 && !agentBusy && time.Since(lastActivity) > s.idleTimeout {
 			idle = append(idle, id)
 		}
 		ms.mu.Unlock()
@@ -1541,6 +1541,10 @@ func (s *Supervisor) StopContext(ctx context.Context, sessionID string, force bo
 		}()
 		return nil
 	}
+	if ms.cmd == nil || ms.cmd.Process == nil {
+		ms.mu.Unlock()
+		return fmt.Errorf("%w: session has no live process handle", ErrSessionNotRunning)
+	}
 	ms.info.State = SessionStateStopping
 	ms.forceStop = force
 	pid := ms.cmd.Process.Pid
@@ -1748,7 +1752,7 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 			}
 		case "StopFailure":
 			event.Type = "turn.failed"
-			event.Source, event.Verification = "provider", "native_provider"
+			event.Source, event.Verification = "provider-hook", "observed_transition"
 			ms.terminalTurn = nil
 		}
 		if event.Type != "" {
@@ -1812,7 +1816,7 @@ func (s *Supervisor) completeTerminalStop(sessionID, turnID string, stopSequence
 		message := event
 		message.Type = "assistant.message"
 		message.Payload = map[string]string{"text": turn.stopCandidate, "phase": "final_answer"}
-		message.Source, message.Verification = "provider", "native_provider"
+		message.Source, message.Verification = "provider-hook", "observed_transition"
 		if _, err := s.AppendAgentEvent(message); err != nil {
 			ms.mu.Unlock()
 			return

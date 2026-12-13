@@ -16,7 +16,7 @@ import (
 // structured execution mode; the interactive relay remains a separate path.
 func Direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error) (*ResponseClient, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	conn, _, err := websocket.Dial(dialCtx, endpoint, nil)
+	conn, err := DialAppServer(dialCtx, endpoint)
 	cancel()
 	if err != nil {
 		return nil, err

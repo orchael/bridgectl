@@ -166,6 +166,16 @@ func TestCodexAppServer_RealBinary_CompanionStartsAndObserverSeesIdle(t *testing
 	}
 	_ = sess
 	endpoint := tuiCmd.Args[2]
+	if !strings.HasPrefix(endpoint, "unix://") {
+		t.Fatalf("companion relay is not a private Unix socket: %q", endpoint)
+	}
+	info, err := os.Stat(filepath.Dir(strings.TrimPrefix(endpoint, "unix://")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("relay socket directory must be private: mode=%v", info.Mode())
+	}
 
 	simulateTUIThreadStart(t, endpoint)
 
@@ -191,7 +201,7 @@ func simulateTUIThreadStart(t *testing.T, wsURL string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	conn, err := codexapp.DialAppServer(ctx, wsURL)
 	if err != nil {
 		t.Fatalf("simulated TUI dial: %v", err)
 	}
