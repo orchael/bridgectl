@@ -317,9 +317,7 @@ func TestConfigVerifyCommandWiring(t *testing.T) {
 func writeRepoConfig(t *testing.T, body string) string {
 	t.Helper()
 	repo := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeTestGitRoot(t, repo)
 	if err := os.WriteFile(filepath.Join(repo, ".bridgectl.yaml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

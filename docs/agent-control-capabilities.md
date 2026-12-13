@@ -8,13 +8,13 @@ request's `available_decisions` before presenting an operation.
 | Execution mode | Prompt and messages | Questions | Exact approval | Turn interrupt | Durable replay | Restart resume |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code interactive PTY + hooks | Remote bracketed-paste prompts require v2.1.295+, an installed `onFailure=block` hook and an observed SessionStart; final assistant message from `Stop` | One `AskUserQuestion` via exact hook callback (choice, multi-choice, free text) | Bash `PermissionRequest` only; exact command/cwd digest, approve once or reject | Remote Ctrl+C requires remote prompt capability; v2.1.335+ `Interrupt` hook confirms cancellation, while older supported versions use terminal reconciliation | 1024-event bridgectl journal when durable store is active | No: PTY and hook listener cannot be reattached after bridgectl restart |
-| Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | `Bash` callback only, exact input digest, allow once or deny | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
+| Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | Unsupported: Bash callback requests are denied because effective cwd cannot be proven when settings override the child environment | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
 | Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question when `default_mode_request_user_input` is explicitly enabled or observed | Supported command approvals only | Exact active turn | Conditional 1024-event journal when durable storage and event sink are active; relay process owns live responses | No |
 | Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question when `default_mode_request_user_input` is explicitly enabled or a question has been observed | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |
 | OpenCode | Existing observation | No adapter | No adapter | No remote control adapter | No | No |
 
 The supported interactive Claude adapter and both structured adapters support a first-class prompt ledger, typed pending
-request API, request-bound answer and approval, and separate stop-session API.
+request API, and separate stop-session API. Only adapters that advertise exact approval expose remote approval decisions.
 The Codex direct adapter receives an authoritative `turn/start` RPC result;
 structured Codex launch flags for model, sandbox and approval policy are
 translated to app-server configuration. Unsupported or unsafe TUI-only flags
@@ -37,11 +37,13 @@ The Claude SDK adapter only acknowledges a prompt after model output or a tool
 callback proves the SDK consumed it. An HTTP response from its local adapter
 only means delivered. Claude's callback resolution does not prove that a tool
 was executed, so no provider acknowledgement is reported for that response.
-For SDK Bash approvals, bridgectl enforces Claude's supported
-`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` setting in the child process.
-The project directory appears in the pending request and its digest. This
-prevents a successful earlier `cd` from changing the base directory of a
-later relative command without a corresponding approval change.
+The SDK child environment excludes sidecar-only `BRIDGECTL_CLAUDE_SDK_*`
+control credentials. Bridgectl requests Claude's
+`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` setting, but Claude settings can
+override this value. The SDK therefore denies Bash callback requests and
+advertises `structured_approval_supported=false` until effective working
+directory evidence is available. Ordinary interactive Claude exact approvals
+remain supported through hooks.
 
 `control_level` is `partial` for both structured modes because callback scope,
 restart recovery and some provider operations are limited. Unsupported
@@ -159,8 +161,11 @@ be unavailable to the account. The session's `model` option overrides it.
   A separate real run reached an `AskUserQuestion` callback, delivered a
   typed answer and observed the tool result, but a later model request failed
   because the selected Bedrock model was unavailable to this account. Real
-  Claude approval, rejection and interruption remain unverified. The mock
-  test does not establish those provider outcomes.
+  Claude SDK remote approval is now deliberately unsupported; Bash callbacks
+  are denied because settings may override the effective working directory.
+  Real SDK interruption remains unverified. The mock test does not establish
+  provider outcomes. No API-billed SDK credential was available for this final
+  release gate.
 - Real Claude Code 2.1.126 with subscription login passed an interactive
   `AskUserQuestion` hook answer, exact Bash approve-once and rejection, and
   the Bosun read-only `python3 -c 'print("BLUE")'` approval reproduction.
@@ -218,6 +223,13 @@ be unavailable to the account. The session's `model` option overrides it.
   execution-mode wrapper: ten exact hook-verified turns, three differing
   rendered composers, 34 replayed events, interruption and continuation,
   question answer, approve-once, rejection, and a prompt after rejection.
+- On the final source candidate, a fresh Claude Code 2.1.346 run again passed
+  ten of ten exact hook-verified ordinary interactive turns, three rendered
+  composer differences, 34 replayed events, confirmed interruption and
+  continuation, typed question response, exact approve-once, exact rejection,
+  and a completed prompt after rejection. A real Codex 0.175.0 run passed
+  relay prompt/interruption, direct question acknowledgement, exact Python
+  approve-once with command completion, and exact rejection acknowledgement.
 - Real Claude Code 2.1.332, 2.1.341 and 2.1.346, using subscription authentication in
   isolated repositories, each blocked a harmless prompt before model output
   when the `UserPromptSubmit` verifier crashed, timed out, or was unavailable.

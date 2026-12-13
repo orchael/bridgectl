@@ -134,6 +134,7 @@ ready:
 }
 
 func TestIssue361RealClaudeSDKQuestionAndApproval(t *testing.T) {
+	t.Skip("SDK exact approvals are disabled until effective Bash cwd can be verified; use interactive Claude approval smoke tests")
 	if os.Getenv("AGENT361_CLAUDE_LIVE") != "1" {
 		t.Skip("set AGENT361_CLAUDE_LIVE=1 with API-billed credentials")
 	}
@@ -263,6 +264,7 @@ ready:
 }
 
 func TestIssue361RealClaudeSDKFirstApproval(t *testing.T) {
+	t.Skip("SDK exact approvals are disabled until effective Bash cwd can be verified; use interactive Claude approval smoke tests")
 	if os.Getenv("AGENT361_CLAUDE_LIVE") != "1" {
 		t.Skip("set AGENT361_CLAUDE_LIVE=1 with API-billed credentials")
 	}

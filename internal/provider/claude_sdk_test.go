@@ -142,7 +142,7 @@ func TestClaudeSDKControlTransport(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"turnId":"turn-1","providerAcknowledged":false}`))
 		case "/pending":
-			_, _ = w.Write([]byte(`{"request":{"id":"req-1","revision":2,"digest":"` + strings.Repeat("a", 64) + `","type":"approval","taskId":"task","promptId":"p","turnId":"turn-1","command":"python3 -c print(1)","workingDirectory":"/repo","permissionScope":"sandbox_escape","justification":"test","availableDecisions":["approve_once","reject"]}}`))
+			_, _ = w.Write([]byte(`{"request":{"id":"req-1","revision":2,"digest":"` + strings.Repeat("a", 64) + `","type":"input","taskId":"task","promptId":"p","turnId":"turn-1","question":"Choose a color","choices":["Blue","Red"]}}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
 		}
@@ -153,7 +153,7 @@ func TestClaudeSDKControlTransport(t *testing.T) {
 	provider.sessions["s"] = session
 	ctx := context.Background()
 	caps := provider.AgentControlCapabilities("s")
-	if caps.ControlLevel != "partial" || !caps.StructuredPromptSupported || !caps.EventReplaySupported || caps.SessionResumeSupported || provider.ActiveTurnID("s") != "turn-1" {
+	if caps.ControlLevel != "partial" || !caps.StructuredPromptSupported || !caps.EventReplaySupported || caps.SessionResumeSupported || caps.StructuredApprovalSupported || provider.ActiveTurnID("s") != "turn-1" {
 		t.Fatalf("unexpected capability/turn state: %+v", caps)
 	}
 	turn, err := provider.StartAgentTurn(ctx, bridge.AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", Content: "Review this code"})
@@ -161,29 +161,26 @@ func TestClaudeSDKControlTransport(t *testing.T) {
 		t.Fatalf("turn = %+v, %v", turn, err)
 	}
 	pending, err := provider.GetAgentPendingRequest("s")
-	if err != nil || pending.ID != "req-1" || pending.Revision != 2 || pending.Command == "" || pending.WorkingDirectory != "/repo" || len(pending.AvailableDecisions) != 2 {
+	if err != nil || pending.ID != "req-1" || pending.Revision != 2 || pending.Type != bridge.PendingRequestInput || pending.Question != "Choose a color" {
 		t.Fatalf("pending = %+v, %v", pending, err)
 	}
-	if err := provider.DecideExactApproval(ctx, "s", pending.ID, pending.Revision, pending.Digest, "approve_once"); err != nil {
-		t.Fatal(err)
+	if err := provider.DecideExactApproval(ctx, "s", pending.ID, pending.Revision, pending.Digest, "approve_once"); !errors.Is(err, bridge.ErrRemoteResponseUnsupported) {
+		t.Fatalf("SDK exact approval must fail closed: %v", err)
 	}
-	if err := provider.DecideApproval(ctx, "s", pending.ID, "cancel"); err != nil {
-		t.Fatal(err)
-	}
-	if err := provider.DecideApproval(ctx, "s", pending.ID, "always"); !errors.Is(err, bridge.ErrInvalidResponse) {
-		t.Fatalf("persistent decision = %v", err)
+	if err := provider.DecideApproval(ctx, "s", pending.ID, "cancel"); !errors.Is(err, bridge.ErrRemoteResponseUnsupported) {
+		t.Fatalf("SDK legacy approval must fail closed: %v", err)
 	}
 	if err := provider.AnswerExactQuestion(ctx, "s", pending.ID, pending.Revision, pending.Digest, []string{"yes"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := provider.RespondToInput(ctx, "s", pending.ID, "yes"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
-		t.Fatalf("answering approval as question = %v", err)
+	if err := provider.RespondToInput(ctx, "s", pending.ID, "yes"); err != nil {
+		t.Fatalf("answering question = %v", err)
 	}
 	if err := provider.InterruptTurn(ctx, "s", "turn-1"); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
-	if calls["/prompt"] != 1 || calls["/decision"] != 2 || calls["/answer"] != 1 || calls["/interrupt"] != 1 {
+	if calls["/prompt"] != 1 || calls["/decision"] != 0 || calls["/answer"] != 2 || calls["/interrupt"] != 1 {
 		t.Errorf("calls = %v", calls)
 	}
 	status = http.StatusConflict
@@ -200,8 +197,8 @@ func TestClaudeSDKControlTransport(t *testing.T) {
 	mu.Lock()
 	status = http.StatusConflict
 	mu.Unlock()
-	if err := provider.DecideExactApproval(ctx, "s", pending.ID, pending.Revision, pending.Digest, "reject"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
-		t.Fatalf("stale decision = %v", err)
+	if err := provider.DecideExactApproval(ctx, "s", pending.ID, pending.Revision, pending.Digest, "reject"); !errors.Is(err, bridge.ErrRemoteResponseUnsupported) {
+		t.Fatalf("unsupported decision = %v", err)
 	}
 	if err := provider.AnswerExactQuestion(ctx, "s", pending.ID, pending.Revision, pending.Digest, []string{"yes"}); !errors.Is(err, bridge.ErrStaleAgentRequest) {
 		t.Fatalf("stale answer = %v", err)

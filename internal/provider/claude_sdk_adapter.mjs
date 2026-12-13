@@ -33,10 +33,13 @@ function boundedText(value) {
 function digest(value) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 
 export function createAdapter({ query, cwd, token, permissionMode = 'default', sdkOptions = {} }) {
-  // Claude otherwise carries a successful Bash `cd` into later tool calls.
-  // Bind every remote approval to this fixed project directory and require
-  // the supported CLI setting that resets Bash there after each command.
   const projectCwd = resolve(cwd);
+  // The control token belongs only to this sidecar. A tool subprocess must
+  // never inherit credentials that authorize /pending or /decision.
+  const childEnv = { ...process.env, ...sdkOptions.env, CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' };
+  for (const name of Object.keys(childEnv)) {
+    if (name.startsWith('BRIDGECTL_CLAUDE_SDK_')) delete childEnv[name];
+  }
   // Streaming input is lazy: the SDK may not emit init until the first user
   // message. The sidecar is ready to accept that message once its queue exists.
   let ready = true;
@@ -92,44 +95,38 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
     ensureTurnStarted();
     const isQuestion = toolName === 'AskUserQuestion';
     const questions = isQuestion && Array.isArray(input.questions) ? input.questions : [];
-    const inputJSON = JSON.stringify(input);
-    const supported = isQuestion ? questions.length === 1 && typeof questions[0].question === 'string' : toolName === 'Bash' && typeof input.command === 'string' && inputJSON.length <= 16384 && input.command.length <= 16384;
+    // SDK settings can override options.env, so the effective Bash working
+    // directory cannot be bound to an exact remote approval request.
+    const supported = isQuestion && questions.length === 1 && typeof questions[0].question === 'string';
     if (!supported) {
       emit('agent.error', 'bridgectl', { code: 'unsupported_pending_request', toolName });
       return { behavior: 'deny', message: 'This exact request cannot be controlled remotely' };
     }
-    const request = { id: randomUUID(), revision: 1, type: isQuestion ? 'input' : 'approval', sessionId, taskId: current.taskId,
+    const request = { id: randomUUID(), revision: 1, type: 'input', sessionId, taskId: current.taskId,
       promptId: current.promptId, turnId: current.turnId, createdAt: new Date().toISOString(), toolName,
-      question: isQuestion && supported ? questions[0].question : '',
-      choices: isQuestion && supported ? (questions[0].options || []).map(o => o.label).filter(x => typeof x === 'string') : [],
-      multipleChoice: isQuestion && supported ? questions[0].multiSelect === true : false,
-      freeTextSupported: isQuestion && supported,
-      command: !isQuestion && supported ? input.command : '', workingDirectory: projectCwd,
-      permissionScope: !isQuestion ? inputJSON.slice(0, 16384) : '',
-      justification: !isQuestion && typeof input.description === 'string' ? input.description : '',
-      availableDecisions: !isQuestion && supported ? ['approve_once', 'reject'] : [] };
-    request.digest = digest({ toolName, input, turnId: current.turnId, workingDirectory: projectCwd });
+      question: questions[0].question,
+      choices: (questions[0].options || []).map(o => o.label).filter(x => typeof x === 'string'),
+      multipleChoice: questions[0].multiSelect === true,
+      freeTextSupported: true,
+      availableDecisions: [] };
+    request.digest = digest({ toolName, input, turnId: current.turnId });
     pending = request;
-    emit(isQuestion ? 'question.requested' : 'approval.requested', 'provider', { toolName }, current);
+    emit('question.requested', 'provider', { toolName }, current);
     try {
       const choice = await new Promise((resolve, reject) => {
         request.resolve = resolve;
         options.signal?.addEventListener('abort', () => reject(new Error('request_cancelled')), { once: true });
       });
-      if (isQuestion) {
-        emit('question.answered', 'bridgectl', {}, current);
-        return { behavior: 'allow', updatedInput: { ...input, answers: { [questions[0].question]: request.multipleChoice ? choice.answers : choice.answers[0] } } };
-      }
-      emit(choice.decision === 'approve_once' ? 'approval.approved' : 'approval.rejected', 'bridgectl', {}, current);
-      return choice.decision === 'approve_once' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Remote controller rejected this exact request' };
+      emit('question.answered', 'bridgectl', {}, current);
+      return { behavior: 'allow', updatedInput: { ...input, answers: { [questions[0].question]: request.multipleChoice ? choice.answers : choice.answers[0] } } };
     } catch {
-      emit(isQuestion ? 'question.expired' : 'approval.expired', 'provider', {}, current);
+      emit('question.expired', 'provider', {}, current);
       return { behavior: 'deny', message: 'Request was cancelled' };
     } finally { pending = null; }
   }
 
   const sdk = query({ prompt: messages(), options: { ...sdkOptions, cwd: projectCwd,
-    env: { ...process.env, ...sdkOptions.env, CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' },
+    env: childEnv,
     permissionMode: sdkOptions.permissionMode || permissionMode,
     model: process.env.BRIDGECTL_CLAUDE_SDK_MODEL || sdkOptions.model || undefined, canUseTool, includePartialMessages: true,
     settingSources: sdkOptions.settingSources || ['user', 'project', 'local'] } });
@@ -214,15 +211,11 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
         emit('prompt.delivered', 'bridgectl');
         return json(res, 200, { turnId: current.turnId, providerAcknowledged: false });
       }
-      if (url.pathname === '/answer' || url.pathname === '/decision') {
+      if (url.pathname === '/decision') return json(res, 400, { code: 'unsupported_decision' });
+      if (url.pathname === '/answer') {
         if (!pending || pending.id !== input.requestId || pending.revision !== input.revision || pending.digest !== input.digest) return json(res, 409, { code: 'stale_request' });
-        if (url.pathname === '/answer') {
-          if (pending.type !== 'input' || !Array.isArray(input.answers) || input.answers.length < 1 || (!pending.multipleChoice && input.answers.length !== 1) || input.answers.some(x => typeof x !== 'string' || !x.trim() || x.length > 16384 || (!pending.freeTextSupported && !pending.choices.includes(x)))) return json(res, 400, { code: 'invalid_answer' });
-          pending.resolve({ answers: input.answers });
-        } else {
-          if (pending.type !== 'approval' || !pending.availableDecisions.includes(input.decision)) return json(res, 400, { code: 'unsupported_decision' });
-          pending.resolve({ decision: input.decision });
-        }
+        if (pending.type !== 'input' || !Array.isArray(input.answers) || input.answers.length < 1 || (!pending.multipleChoice && input.answers.length !== 1) || input.answers.some(x => typeof x !== 'string' || !x.trim() || x.length > 16384 || (!pending.freeTextSupported && !pending.choices.includes(x)))) return json(res, 400, { code: 'invalid_answer' });
+        pending.resolve({ answers: input.answers });
         return json(res, 200, { delivered: true, providerAcknowledged: false });
       }
       if (url.pathname === '/interrupt') {

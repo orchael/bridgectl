@@ -15,14 +15,23 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func writeTestGitRoot(t *testing.T, repo string) {
+	t.Helper()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.MkdirAll(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProjectIdentityOverridesKeepProviderAndSecretsAligned(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	repo := filepath.Join(home, "repo")
-	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeTestGitRoot(t, repo)
 	configDir := filepath.Join(home, ".config", "bridgectl")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -221,9 +230,7 @@ func TestLaunchConfigAncestorDiscovery(t *testing.T) {
 	if err := os.MkdirAll(nested, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, ".git"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	writeTestGitRoot(t, root)
 	if err := os.WriteFile(filepath.Join(root, ".bridgectl.yaml"), []byte("project:\n  id: orchael/test\nagent:\n  provider: codex\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +247,10 @@ func TestLaunchConfigDoesNotReadParentOutsideGitRepository(t *testing.T) {
 	root := t.TempDir()
 	child := filepath.Join(root, "plain-directory")
 	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// An empty .git marker is not a repository and must not expose its config.
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, ".bridgectl.yaml"), []byte("agent:\n  provider: codex\n"), 0o600); err != nil {
@@ -375,9 +386,7 @@ func TestLaunchConfigPrecedenceAndOptionalRepoFile(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	repo := filepath.Join(home, "src", "project")
-	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	writeTestGitRoot(t, repo)
 	configDir := filepath.Join(home, ".config", "bridgectl")
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		t.Fatal(err)

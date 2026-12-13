@@ -544,7 +544,7 @@ func (s *claudeSDKSession) reconcileHealth(ctx context.Context, activeTurnID str
 }
 
 func (s *claudeSDKSession) publish(ctx context.Context, state bridge.InteractionStateValue, pending *bridge.PendingRequest) {
-	interaction := bridge.Interaction{State: state, Pending: pending, Evidence: bridge.InteractionEvidence{Source: "claude-agent-sdk", Capability: bridge.InteractionCapabilities{InteractionStateSupported: true, ApprovalStateSupported: true, PendingSummarySupported: true, RemoteResponseSupported: true, StructuredApprovalSupported: true}}}
+	interaction := bridge.Interaction{State: state, Pending: pending, Evidence: bridge.InteractionEvidence{Source: "claude-agent-sdk", Capability: bridge.InteractionCapabilities{InteractionStateSupported: true, PendingSummarySupported: true, RemoteResponseSupported: true}}}
 	select {
 	case s.updates <- interaction:
 	case <-ctx.Done():
@@ -586,7 +586,7 @@ func (s *claudeSDKSession) interactionFor(ctx context.Context, id string, event 
 }
 
 func (p *ClaudeSDKProvider) InteractionCapabilities() bridge.InteractionCapabilities {
-	return bridge.InteractionCapabilities{InteractionStateSupported: true, ApprovalStateSupported: true, PendingSummarySupported: true, RemoteResponseSupported: true, StructuredApprovalSupported: true}
+	return bridge.InteractionCapabilities{InteractionStateSupported: true, PendingSummarySupported: true, RemoteResponseSupported: true}
 }
 
 func (p *ClaudeSDKProvider) AgentControlCapabilities(id string) bridge.AgentControlCapabilities {
@@ -603,7 +603,7 @@ func (p *ClaudeSDKProvider) AgentControlCapabilities(id string) bridge.AgentCont
 		return bridge.AgentControlCapabilities{ControlLevel: "observation_only"}
 	}
 	return bridge.AgentControlCapabilities{ControlLevel: "partial", StructuredMessagesSupported: true, StructuredPromptSupported: true,
-		PromptAcknowledgementSupported: true, StructuredQuestionsSupported: true, StructuredApprovalSupported: true,
+		PromptAcknowledgementSupported: true, StructuredQuestionsSupported: true,
 		PendingSummarySupported: true, RemoteResponseSupported: true, TurnInterruptionSupported: true,
 		EventReplaySupported: s.sink != nil && !s.journalFailed, StructuredResultsSupported: true}
 }
@@ -688,43 +688,11 @@ func (p *ClaudeSDKProvider) GetAgentPendingRequest(id string) (*bridge.AgentPend
 }
 
 func (p *ClaudeSDKProvider) DecideExactApproval(ctx context.Context, id, requestID string, revision uint64, digest, decision string) error {
-	s, err := p.session(id)
-	if err != nil {
-		return err
-	}
-	if s.controlUnavailable() {
-		return bridge.ErrRemoteResponseUnsupported
-	}
-	code, err := s.request(ctx, http.MethodPost, "/decision", map[string]any{"requestId": requestID, "revision": revision, "digest": digest, "decision": decision}, nil)
-	if err != nil {
-		return bridge.ErrProviderDeliveryUnknown
-	}
-	if code == 409 {
-		return bridge.ErrStaleAgentRequest
-	}
-	if code != 200 {
-		return bridge.ErrRemoteResponseUnsupported
-	}
-	return nil
+	return bridge.ErrRemoteResponseUnsupported
 }
 
 func (p *ClaudeSDKProvider) DecideApproval(ctx context.Context, id, requestID, decision string) error {
-	pending, err := p.GetAgentPendingRequest(id)
-	if err != nil {
-		return err
-	}
-	if pending == nil || pending.ID != requestID {
-		return bridge.ErrStaleAgentRequest
-	}
-	switch decision {
-	case "accept":
-		decision = "approve_once"
-	case "cancel":
-		decision = "reject"
-	default:
-		return bridge.ErrInvalidResponse
-	}
-	return p.DecideExactApproval(ctx, id, requestID, pending.Revision, pending.Digest, decision)
+	return bridge.ErrRemoteResponseUnsupported
 }
 
 func (p *ClaudeSDKProvider) RespondToInput(ctx context.Context, id, requestID, text string) error {

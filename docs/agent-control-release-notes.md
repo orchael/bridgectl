@@ -34,8 +34,11 @@ publishing these notes.
 - The optional Claude Agent SDK adapter remains available as a structured
   alternative. It requires Node.js 24+, the pinned SDK package, and separately
   billed Anthropic, Bedrock or Vertex credentials. Ordinary Claude supervision
-  needs none of these extra requirements. SDK Bash approvals pin the project
-  working directory and bind it into the exact request digest.
+  needs none of these extra requirements. SDK Bash approval callbacks are
+  denied and the approval capability is disabled: Claude settings can override
+  the child working-directory setting, so the effective directory cannot be
+  bound to an exact remote decision. SDK child processes do not receive the
+  adapter's private control credentials.
 - A durable, bounded event journal and prompt and response ledgers support
   cursor replay, gap reporting, idempotency and explicit unknown delivery.
   Approval decisions bind to the exact request ID, revision and digest, and
@@ -84,6 +87,6 @@ reattach to a live PTY, SDK callback or app-server process. A Bridge network
 disconnect while bridgectl remains running can recover via cursor replay.
 Unknown prompt or decision delivery requires reconciliation or human takeover;
 never retry it blindly. Claude interactive approval is limited to exact Bash
-requests supplied by its hook. The Claude SDK adapter's real approval,
-rejection and interruption outcomes remain unverified. Turn completion does
+requests supplied by its hook. The Claude SDK adapter does not offer remote
+approval; real SDK interruption remains unverified. Turn completion does
 not imply completion of Bridge's external task.

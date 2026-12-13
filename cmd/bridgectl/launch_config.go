@@ -374,7 +374,7 @@ func loadLaunchConfig(dir string) (*launchConfig, error) {
 func findLaunchConfigFile(dir string) (string, []byte, error) {
 	root := dir
 	for current := dir; ; current = filepath.Dir(current) {
-		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
+		if isGitWorktreeRoot(current) {
 			root = current
 			break
 		}
@@ -401,6 +401,22 @@ func findLaunchConfigFile(dir string) (string, []byte, error) {
 		}
 		current = parent
 	}
+}
+
+// A stray .git directory must not make unrelated parent configuration visible.
+// Worktrees use a .git file; ordinary repositories have a HEAD in .git.
+func isGitWorktreeRoot(dir string) bool {
+	marker := filepath.Join(dir, ".git")
+	info, err := os.Stat(marker)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		_, err = os.Stat(filepath.Join(marker, "HEAD"))
+		return err == nil
+	}
+	data, err := os.ReadFile(marker)
+	return err == nil && strings.HasPrefix(string(data), "gitdir: ")
 }
 
 func resolveLaunch(dirArg, projectFlag, providerFlag string, directoryGiven, projectGiven, providerGiven, providerShortcut bool) (resolvedLaunch, error) {

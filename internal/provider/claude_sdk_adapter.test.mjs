@@ -11,7 +11,6 @@ function fakeQuery({ prompt, options }) {
     yield { type: 'system', subtype: 'init', session_id: 'sdk-session' };
     for await (const user of prompt) {
       if (user.message.content === 'approve' || user.message.content === 'reject') {
-        assert.equal(simulatedShellCwd, options.cwd, 'successful cd must not carry into an approved command');
         const decision = await options.canUseTool('Bash', { command: 'python3 -c "print(1)"', description: 'Run check' }, { signal: new AbortController().signal });
         yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: decision.behavior }] } };
       } else if (user.message.content === 'cd subdir') {
@@ -65,26 +64,21 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     const first = await call('/prompt', { content: 'approve', promptId: 'prompt-1', taskId: 'task' });
     assert.equal(first.status, 200);
     assert.equal(first.body.providerAcknowledged, false);
-    assert.equal((await call('/prompt', { content: 'duplicate', promptId: 'prompt-2', taskId: 'task' })).status, 409);
-    const approval = await until(async () => (await call('/pending')).body.request);
-    assert.equal(approval.command, 'python3 -c "print(1)"');
-    assert.equal(approval.workingDirectory, '/tmp');
-    assert.equal(approval.digest, createHash('sha256').update(JSON.stringify({ toolName: 'Bash',
-      input: { command: 'python3 -c "print(1)"', description: 'Run check' }, turnId: approval.turnId,
-      workingDirectory: '/tmp' })).digest('hex'));
-    assert.equal((await call('/decision', { requestId: approval.id, revision: 1, digest: 'wrong', decision: 'approve_once' })).status, 409);
-    assert.equal((await call('/decision', { requestId: approval.id, revision: 1, digest: approval.digest, decision: 'approve_once' })).status, 200);
+    await until(async () => (await call('/health')).body.ready);
+    assert.equal((await call('/pending')).body.request, null, 'Bash must never expose an unsafe approval');
+    assert.equal((await call('/decision', { requestId: 'anything', revision: 1, digest: 'anything', decision: 'approve_once' })).status, 400);
     await until(async () => (await call('/health')).body.ready);
     const second = await call('/prompt', { content: 'question', promptId: 'prompt-3', taskId: 'task' });
     assert.equal(second.status, 200);
     const question = await until(async () => (await call('/pending')).body.request);
     assert.deepEqual(question.choices, ['Blue', 'Green']);
+    assert.equal(question.digest, createHash('sha256').update(JSON.stringify({ toolName: 'AskUserQuestion',
+      input: { questions: [{ question: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], multiSelect: false }] },
+      turnId: question.turnId })).digest('hex'));
     assert.equal((await call('/answer', { requestId: question.id, revision: 1, digest: question.digest, answers: ['Blue'] })).status, 200);
     await until(async () => (await call('/health')).body.ready);
     const third = await call('/prompt', { content: 'reject', promptId: 'prompt-4', taskId: 'task' });
     assert.equal(third.status, 200);
-    const rejected = await until(async () => (await call('/pending')).body.request);
-    assert.equal((await call('/decision', { requestId: rejected.id, revision: rejected.revision, digest: rejected.digest, decision: 'reject' })).status, 200);
     await until(async () => (await call('/health')).body.ready);
     const fourth = await call('/prompt', { content: 'interrupt', promptId: 'prompt-5', taskId: 'task' });
     assert.equal(fourth.status, 200);
@@ -101,9 +95,9 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     await until(async () => (await call('/health')).body.ready);
     const page = (await call('/events?after=0')).body;
     assert.equal(page.gap, false);
-    assert.ok(page.events.some(e => e.type === 'approval.approved'));
     assert.ok(page.events.some(e => e.type === 'question.answered'));
-    assert.ok(page.events.some(e => e.type === 'approval.rejected'));
+    assert.ok(page.events.some(e => e.type === 'agent.error' && e.payload.code === 'unsupported_pending_request'));
+    assert.ok(!page.events.some(e => e.type.startsWith('approval.')));
     assert.ok(page.events.some(e => e.type === 'turn.interrupted'));
     assert.ok(page.events.some(e => e.type === 'tool.failed' && e.payload.itemId === 'tool-1'));
     assert.ok(page.events.some(e => e.type === 'assistant.message' && e.promptId === 'prompt-8' && e.payload.text === 'after failed tool'));
@@ -115,6 +109,20 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     assert.ok(page.events.some(e => e.type === 'assistant.message' && e.promptId === 'prompt-7' && e.payload.text.includes('omitted')));
     assert.ok(page.events.every(e => Object.values(e.payload).every(x => Buffer.byteLength(x, 'utf8') <= 2048)));
     assert.ok(!JSON.stringify(page).includes('hidden'));
+  } finally { adapter.close(); }
+});
+
+test('SDK child cannot inherit sidecar control credentials or expose a Bash approval', async () => {
+  let options;
+  const adapter = createAdapter({ query: args => { options = args.options; return fakeQuery(args); },
+    cwd: '/tmp', token: 'private-control-token', sdkOptions: { env: {
+      BRIDGECTL_CLAUDE_SDK_TOKEN: 'private-control-token', BRIDGECTL_CLAUDE_SDK_PORT: '12345',
+      ANTHROPIC_API_KEY: 'test-provider-credential' } } });
+  try {
+    assert.equal(options.env.BRIDGECTL_CLAUDE_SDK_TOKEN, undefined);
+    assert.equal(options.env.BRIDGECTL_CLAUDE_SDK_PORT, undefined);
+    assert.equal(options.env.ANTHROPIC_API_KEY, 'test-provider-credential');
+    assert.equal(options.canUseTool && (await options.canUseTool('Bash', { command: 'pwd' }, { signal: new AbortController().signal })).behavior, 'deny');
   } finally { adapter.close(); }
 });
 
