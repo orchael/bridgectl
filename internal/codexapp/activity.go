@@ -220,6 +220,10 @@ func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID s
 		return "", err
 	}
 	c.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return "", err
+	}
 	if c.closed || c.conn == nil || c.journalFailed || c.state.threadID == "" {
 		c.mu.Unlock()
 		return "", bridge.ErrRemoteResponseUnsupported
@@ -268,6 +272,10 @@ func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID s
 // status interrupted is the authoritative outcome.
 func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) error {
 	c.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
 	if c.closed || c.conn == nil || c.journalFailed || c.state.threadID == "" {
 		c.mu.Unlock()
 		return bridge.ErrRemoteResponseUnsupported

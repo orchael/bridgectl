@@ -56,6 +56,29 @@ func newAgentControlTestSupervisor(t *testing.T) (*Supervisor, *BoltSessionStore
 	return sup, store, provider
 }
 
+func TestAgentPromptCancelledWhileWaitingForInputLockIsNotClaimed(t *testing.T) {
+	sup, store, provider := newAgentControlTestSupervisor(t)
+	ms := sup.sessions["s"]
+	ms.inputMu.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := sup.SendAgentPrompt(ctx, AgentPrompt{SessionID: "s", PromptID: "queued", TaskID: "task", IdempotencyKey: "key", Content: "hello"})
+		done <- err
+	}()
+	cancel()
+	ms.inputMu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expired prompt = %v", err)
+	}
+	if _, err := store.GetAgentPrompt("s", "queued"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expired prompt was durably claimed: %v", err)
+	}
+	if provider.prompts != 0 {
+		t.Fatalf("expired prompt reached provider %d times", provider.prompts)
+	}
+}
+
 func TestAgentControlCancelledWhileWaitingForSessionLockDoesNotRespond(t *testing.T) {
 	t.Run("approval", func(t *testing.T) {
 		sup, store, provider := newAgentControlTestSupervisor(t)

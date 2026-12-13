@@ -71,6 +71,9 @@ func clearInterruptedRemoteDraftLocked(ctx context.Context, ms *managedSession, 
 	}
 	// Ctrl+U is a line-editing operation, never a submission. The resulting
 	// composer must be observed empty before another prompt can be claimed.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if n, writeErr := ms.ptmx.Write([]byte{0x15}); writeErr != nil || n != 1 {
 		ms.terminalInputDirty = true
 		return ErrTerminalStateUnknown
@@ -113,6 +116,9 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 	}
 	beforeView := observer.ObserveTerminal(before)
 	paste := []byte("\x1b[200~" + content + "\x1b[201~")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	n, err := ms.ptmx.Write(paste)
 	*ptyBytesWritten = n
 	if err != nil || n != len(paste) {
@@ -159,6 +165,9 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 		}
 		*observed = terminalPromptDeliveryObservation{RenderedMatches: strings.ReplaceAll(view.ComposerContent, "\n", "") == strings.ReplaceAll(content, "\n", ""),
 			ComposerBytes: len(view.ComposerContent), ComposerDigest: view.ComposerDigest, Sequence: snapshot.Sequence}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n, err := ms.ptmx.Write([]byte{'\r'})
 		if err != nil || n != 1 {
 			return ErrTerminalStateUnknown

@@ -251,6 +251,9 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	defer ms.inputMu.Unlock()
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return AgentPrompt{}, err
+	}
 	if previous, found, err := existingAgentPrompt(store, request); err != nil || found {
 		return previous, err
 	}
@@ -293,6 +296,9 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 			return AgentPrompt{}, ErrTerminalStateUnknown
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return AgentPrompt{}, err
+	}
 	prompt, claimed, err := store.ClaimAgentPrompt(request)
 	if err != nil || !claimed {
 		return prompt, err
@@ -320,6 +326,9 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	}
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
+	if err := callCtx.Err(); err != nil {
+		return prompt, err // The durable claim remains delivery_unknown for reconciliation.
+	}
 	var started AgentTurnStartResult
 	var terminalObserved terminalPromptDeliveryObservation
 	if terminalProvider && ms.ptmx != nil && !ms.streamJSON {

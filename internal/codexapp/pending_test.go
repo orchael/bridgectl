@@ -29,6 +29,32 @@ func TestPendingApprovalExposesExactScopeAndRejectsChangedDigest(t *testing.T) {
 	}
 }
 
+func TestCancelledResponseWaitingForClientLockKeepsRequestPending(t *testing.T) {
+	for _, approval := range []bool{false, true} {
+		t.Run(map[bool]string{false: "question", true: "approval"}[approval], func(t *testing.T) {
+			client := &ResponseClient{state: observerState{pending: &bridge.PendingRequest{ID: "pending"}}, questionID: "q", requestID: mustJSON(1), approval: approval}
+			client.mu.Lock()
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() {
+				if approval {
+					done <- client.Decide(ctx, "pending", "accept")
+				} else {
+					done <- client.Respond(ctx, "pending", "Yes")
+				}
+			}()
+			cancel()
+			client.mu.Unlock()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatalf("expired response = %v", err)
+			}
+			if client.submitted || client.remoteSubmitted || len(client.answered) != 0 {
+				t.Fatal("expired response consumed pending provider request")
+			}
+		})
+	}
+}
+
 func TestApprovalAllowsOneTimeAcceptWithSeparatePolicyHint(t *testing.T) {
 	p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Command: "python3 -c 'print(1)'", Cwd: "/repo",
 		ProposedAmendment: json.RawMessage(`["python3"]`), AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"decline"`), json.RawMessage(`"acceptForSession"`)}}

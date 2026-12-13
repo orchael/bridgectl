@@ -208,6 +208,9 @@ func (c *ResponseClient) Respond(ctx context.Context, pendingID, text string) er
 }
 
 func (c *ResponseClient) respondLocked(ctx context.Context, pendingID, text string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.closed || c.journalFailed || c.state.pending == nil || c.state.pending.ID != pendingID || c.questionID == "" || len(c.requestID) == 0 || c.submitted {
 		return bridge.ErrPendingRequestMismatch
 	}
@@ -252,6 +255,9 @@ func (c *ResponseClient) Decide(ctx context.Context, pendingID, decision string)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.closed || c.journalFailed || !c.approval || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
 		return bridge.ErrPendingRequestMismatch
 	}

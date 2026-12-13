@@ -149,6 +149,47 @@ func (*terminalControlProbe) ObserveTerminal(snapshot TerminalSnapshot) Terminal
 
 type ghostControlProbe struct{ terminalControlProbe }
 
+func TestTerminalPromptCancelledWhileWaitingForInputLockWritesNothing(t *testing.T) {
+	sup, store, _ := newAgentControlTestSupervisor(t)
+	ms := sup.sessions["s"]
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := read.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := write.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Error(err)
+		}
+	})
+	ms.provider = &terminalControlProbe{}
+	ms.ptmx = write
+	ms.inputMu.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := sup.SendAgentPrompt(ctx, AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "hello"})
+		done <- err
+	}()
+	cancel()
+	ms.inputMu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expired terminal prompt = %v", err)
+	}
+	if _, err := store.GetAgentPrompt("s", "p"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expired terminal prompt was claimed: %v", err)
+	}
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if n, err := read.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("expired terminal prompt wrote PTY byte: n=%d byte=%#x err=%v", n, b[0], err)
+	}
+}
+
 func TestTerminalInterruptCancelledWhileWaitingForInputLockWritesNothing(t *testing.T) {
 	sup, _, _ := newAgentControlTestSupervisor(t)
 	ms := sup.sessions["s"]
