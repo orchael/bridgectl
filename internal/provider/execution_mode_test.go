@@ -148,3 +148,66 @@ func TestExecutionModeDispatchesControlWithoutChangingProviderIdentity(t *testin
 		t.Fatalf("unknown session control = %v", err)
 	}
 }
+
+type guardedModeProbe struct {
+	*modeProbe
+	armed   string
+	content string
+	cancel  string
+}
+
+type requiredUnguardedModeProbe struct{ *modeProbe }
+
+func (p *requiredUnguardedModeProbe) ObserveTerminal(bridge.TerminalSnapshot) bridge.TerminalObservation {
+	return bridge.TerminalObservation{}
+}
+func (p *requiredUnguardedModeProbe) TerminalControlEnabled(string) bool      { return true }
+func (p *requiredUnguardedModeProbe) TerminalPromptGuardRequired(string) bool { return true }
+
+func (p *guardedModeProbe) ObserveTerminal(bridge.TerminalSnapshot) bridge.TerminalObservation {
+	return bridge.TerminalObservation{}
+}
+func (p *guardedModeProbe) TerminalControlEnabled(string) bool      { return true }
+func (p *guardedModeProbe) TerminalPromptGuardRequired(string) bool { return true }
+func (p *guardedModeProbe) ArmTerminalPrompt(_ string, promptID, content string) error {
+	p.armed, p.content = promptID, content
+	return nil
+}
+func (p *guardedModeProbe) CancelTerminalPrompt(_ string, promptID string) { p.cancel = promptID }
+
+func TestExecutionModeForwardsOnlySelectedTerminalPromptGuard(t *testing.T) {
+	guarded := &guardedModeProbe{modeProbe: newModeProbe()}
+	unguarded := newModeProbe()
+	p := NewExecutionModeProvider(guarded, unguarded)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "interactive"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.BuildCommand(ctx, bridge.SessionConfig{SessionID: "structured", Options: map[string]string{"execution_mode": "structured"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !p.TerminalPromptGuardAvailable("interactive") || !p.TerminalPromptGuardRequired("interactive") || !p.TerminalControlEnabled("interactive") {
+		t.Fatal("interactive prompt guard or terminal control was lost through execution-mode wrapper")
+	}
+	if err := p.ArmTerminalPrompt("interactive", "prompt", "exact content"); err != nil {
+		t.Fatal(err)
+	}
+	p.CancelTerminalPrompt("interactive", "prompt")
+	if guarded.armed != "prompt" || guarded.content != "exact content" || guarded.cancel != "prompt" {
+		t.Fatalf("guard was not forwarded: %+v", guarded)
+	}
+	if p.TerminalPromptGuardAvailable("structured") || p.TerminalPromptGuardRequired("structured") {
+		t.Fatal("unguarded structured adapter was incorrectly marked guarded")
+	}
+	if err := p.ArmTerminalPrompt("structured", "prompt", "content"); !errors.Is(err, bridge.ErrTerminalStateUnknown) {
+		t.Fatalf("missing guard did not fail closed: %v", err)
+	}
+	missing := NewExecutionModeProvider(&requiredUnguardedModeProbe{modeProbe: newModeProbe()}, unguarded)
+	if _, err := missing.BuildCommand(ctx, bridge.SessionConfig{SessionID: "missing-guard"}); err != nil {
+		t.Fatal(err)
+	}
+	if missing.TerminalControlEnabled("missing-guard") || missing.AgentControlCapabilities("missing-guard").StructuredPromptSupported {
+		t.Fatal("required guard absent but remote prompt control remained advertised")
+	}
+}

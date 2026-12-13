@@ -15,7 +15,10 @@ publishing these notes.
   verifier crashes, times out or is unavailable. An observed `SessionStart`
   hook and the exact session hook configuration are required at runtime. The
   version probe invokes the configured Claude launcher, including a Node
-  script when present, and accepts only Claude Code version output.
+  script when present, and accepts only Claude Code version output. The normal
+  execution-mode wrapper forwards the exact prompt guard; if the selected
+  adapter cannot provide that required guard, remote prompt control is
+  disabled while local interactive use remains available.
   Older or unrecognized versions retain normal local interactive use.
 - Codex interactive relay and direct app-server sessions expose the same
   provider-neutral operations where supported. The direct app-server provides

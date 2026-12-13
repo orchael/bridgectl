@@ -311,6 +311,21 @@ type TerminalPromptGuard interface {
 	CancelTerminalPrompt(sessionID, promptID string)
 }
 
+// TerminalPromptGuardAvailability lets a provider that dispatches sessions to
+// different adapters report whether the selected adapter has a prompt guard.
+// Without this distinction, implementing TerminalPromptGuard on a dispatcher
+// would incorrectly treat every terminal adapter as guarded.
+type TerminalPromptGuardAvailability interface {
+	TerminalPromptGuardAvailable(sessionID string) bool
+}
+
+// TerminalPromptGuardRequirement prevents an adapter whose remote prompt
+// safety depends on a pre-execution guard from falling back to screen-only
+// composer comparison if that guard becomes unavailable.
+type TerminalPromptGuardRequirement interface {
+	TerminalPromptGuardRequired(sessionID string) bool
+}
+
 // TerminalTurnInterrupter supplies a documented, provider-specific stop key.
 // An observer without one cannot advertise PTY interruption.
 type TerminalTurnInterrupter interface {

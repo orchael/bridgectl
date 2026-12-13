@@ -40,7 +40,7 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 		t.Fatal("BRIDGECTL_HOOK_TEST_BINARY must point to a freshly built bridgectl")
 	}
 	registry := bridge.NewRegistry()
-	if err := registry.Register(p); err != nil {
+	if err := registry.Register(NewExecutionModeProvider(p, p)); err != nil {
 		t.Fatal(err)
 	}
 	sup := bridge.NewSupervisor(registry, bridge.DefaultPolicy(), 65536, 0, bridge.WithStore(store))

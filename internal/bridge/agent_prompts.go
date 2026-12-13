@@ -330,7 +330,14 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 			err = ErrPendingRequestMismatch
 		} else {
 			guard, guarded := ms.provider.(TerminalPromptGuard)
+			if availability, ok := ms.provider.(TerminalPromptGuardAvailability); ok {
+				guarded = guarded && availability.TerminalPromptGuardAvailable(prompt.SessionID)
+			}
 			ptyBytesWritten := 0
+			if requirement, ok := ms.provider.(TerminalPromptGuardRequirement); ok &&
+				requirement.TerminalPromptGuardRequired(prompt.SessionID) && !guarded {
+				err = ErrTerminalStateUnknown
+			}
 			if guarded {
 				err = guard.ArmTerminalPrompt(prompt.SessionID, prompt.PromptID, request.Content)
 			}

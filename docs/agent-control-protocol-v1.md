@@ -123,6 +123,12 @@ prompt ledger records failure caused by process loss without claiming the
 provider completed the turn. A deterministic local HTTP 400 rejection is
 reported as an invalid prompt; transport uncertainty remains
 `delivery_unknown` and is never retried automatically.
+The Claude SDK poller journals `session.disconnected` when its health or event
+endpoint becomes unavailable and `session.reconnected` only after both are
+reachable again. These events have `source=observation` and
+`verification=observed_transition`; they are not native provider
+acknowledgements. A running turn has an unknown result during transport loss
+until a terminal provider event can be replayed.
 
 The event vocabulary is `session.started`, `session.ready`,
 `session.disconnected`, `session.reconnected`, `session.stopped`,

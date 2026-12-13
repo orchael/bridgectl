@@ -37,6 +37,7 @@ type claudeSDKSession struct {
 	client        *http.Client
 	sink          func(bridge.AgentEvent) error
 	connected     bool
+	disconnected  bool
 	journalFailed bool
 	activeTurnID  string
 	cursor        uint64
@@ -359,22 +360,19 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 		}
 		code, err := s.request(ctx, http.MethodGet, "/health", nil, &health)
 		if err != nil || code != 200 {
-			s.mu.Lock()
-			wasConnected := s.connected
-			s.connected = false
-			s.activeTurnID = ""
-			s.mu.Unlock()
-			if wasConnected {
-				s.publish(ctx, bridge.InteractionUnknown, nil)
+			if !s.noteTransportLoss(ctx, id) {
+				return
 			}
 			continue
 		}
 		s.mu.Lock()
 		wasConnected := s.connected
 		previousTurnID := s.activeTurnID
-		s.connected = !health.Failed
-		s.activeTurnID = health.ActiveTurnID
 		after := s.cursor
+		if health.Failed {
+			s.connected = false
+			s.activeTurnID = ""
+		}
 		s.mu.Unlock()
 		var page struct {
 			Events []claudeSDKEvent `json:"events"`
@@ -385,6 +383,9 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 		if err != nil || code != 200 {
 			if health.Failed {
 				s.publish(ctx, bridge.InteractionUnknown, nil)
+				return
+			}
+			if !s.noteTransportLoss(ctx, id) {
 				return
 			}
 			continue
@@ -404,6 +405,13 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 			}
 			continue
 		}
+		if !health.Failed && !s.noteTransportRecovery(ctx, id) {
+			return
+		}
+		s.mu.Lock()
+		s.connected = !health.Failed
+		s.activeTurnID = health.ActiveTurnID
+		s.mu.Unlock()
 		for _, event := range page.Events {
 			if event.Sequence <= after {
 				continue
@@ -452,6 +460,54 @@ func (s *claudeSDKSession) watch(ctx context.Context, id string) {
 			}
 		}
 	}
+}
+
+func (s *claudeSDKSession) noteTransportLoss(ctx context.Context, id string) bool {
+	s.mu.Lock()
+	emit := s.connected && !s.disconnected
+	s.disconnected = s.disconnected || s.connected
+	s.connected = false
+	s.activeTurnID = ""
+	sink := s.sink
+	s.mu.Unlock()
+	if emit && sink != nil {
+		if err := sink(bridge.AgentEvent{SessionID: id, Provider: "claude", Source: "observation",
+			Verification: "observed_transition", Type: "session.disconnected", Payload: map[string]string{"code": "sdk_transport_unavailable"}}); err != nil {
+			s.mu.Lock()
+			s.journalFailed = true
+			s.mu.Unlock()
+			s.publish(ctx, bridge.InteractionUnknown, nil)
+			return false
+		}
+	}
+	if emit {
+		s.publish(ctx, bridge.InteractionUnknown, nil)
+	}
+	return true
+}
+
+func (s *claudeSDKSession) noteTransportRecovery(ctx context.Context, id string) bool {
+	s.mu.Lock()
+	recovering := s.disconnected
+	sink := s.sink
+	s.mu.Unlock()
+	if !recovering {
+		return true
+	}
+	if sink != nil {
+		if err := sink(bridge.AgentEvent{SessionID: id, Provider: "claude", Source: "observation",
+			Verification: "observed_transition", Type: "session.reconnected"}); err != nil {
+			s.mu.Lock()
+			s.journalFailed = true
+			s.mu.Unlock()
+			s.publish(ctx, bridge.InteractionUnknown, nil)
+			return false
+		}
+	}
+	s.mu.Lock()
+	s.disconnected = false
+	s.mu.Unlock()
+	return true
 }
 
 func (s *claudeSDKSession) reconcileHealth(ctx context.Context, activeTurnID string) {

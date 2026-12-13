@@ -121,7 +121,17 @@ func (p *ExecutionModeProvider) WatchInteraction(ctx context.Context, id string,
 }
 func (p *ExecutionModeProvider) AgentControlCapabilities(id string) bridge.AgentControlCapabilities {
 	if c, ok := p.selected(id).(bridge.AgentControlCapabilityProvider); ok {
-		return c.AgentControlCapabilities(id)
+		caps := c.AgentControlCapabilities(id)
+		if p.TerminalPromptGuardRequired(id) && !p.TerminalPromptGuardAvailable(id) {
+			caps.StructuredPromptSupported = false
+			caps.TurnInterruptionSupported = false
+			if caps.StructuredQuestionsSupported || caps.StructuredApprovalSupported {
+				caps.ControlLevel = "partial"
+			} else {
+				caps.ControlLevel = "observation_only"
+			}
+		}
+		return caps
 	}
 	return bridge.AgentControlCapabilities{}
 }
@@ -135,8 +145,33 @@ func (p *ExecutionModeProvider) ObserveTerminal(snapshot bridge.TerminalSnapshot
 	return bridge.TerminalObservation{}
 }
 func (p *ExecutionModeProvider) TerminalControlEnabled(id string) bool {
-	observer, ok := p.selected(id).(bridge.TerminalInteractionProvider)
+	selected := p.selected(id)
+	observer, ok := selected.(bridge.TerminalInteractionProvider)
+	if requirement, required := selected.(bridge.TerminalPromptGuardRequirement); required &&
+		requirement.TerminalPromptGuardRequired(id) && !p.TerminalPromptGuardAvailable(id) {
+		return false
+	}
 	return ok && observer.TerminalControlEnabled(id)
+}
+func (p *ExecutionModeProvider) TerminalPromptGuardAvailable(id string) bool {
+	_, ok := p.selected(id).(bridge.TerminalPromptGuard)
+	return ok
+}
+func (p *ExecutionModeProvider) TerminalPromptGuardRequired(id string) bool {
+	requirement, ok := p.selected(id).(bridge.TerminalPromptGuardRequirement)
+	return ok && requirement.TerminalPromptGuardRequired(id)
+}
+func (p *ExecutionModeProvider) ArmTerminalPrompt(id, promptID, content string) error {
+	guard, ok := p.selected(id).(bridge.TerminalPromptGuard)
+	if !ok {
+		return bridge.ErrTerminalStateUnknown
+	}
+	return guard.ArmTerminalPrompt(id, promptID, content)
+}
+func (p *ExecutionModeProvider) CancelTerminalPrompt(id, promptID string) {
+	if guard, ok := p.selected(id).(bridge.TerminalPromptGuard); ok {
+		guard.CancelTerminalPrompt(id, promptID)
+	}
 }
 func (p *ExecutionModeProvider) TerminalInterruptSequence(id string) []byte {
 	interrupter, ok := p.selected(id).(bridge.TerminalTurnInterrupter)

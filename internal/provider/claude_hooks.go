@@ -179,6 +179,8 @@ func (p *ClaudeHooksProvider) ArmTerminalPrompt(sessionID, promptID, content str
 	return o.ArmPrompt(promptID, content)
 }
 
+func (p *ClaudeHooksProvider) TerminalPromptGuardRequired(string) bool { return true }
+
 func (p *ClaudeHooksProvider) CancelTerminalPrompt(sessionID, promptID string) {
 	p.mu.Lock()
 	o := p.sessions[sessionID]

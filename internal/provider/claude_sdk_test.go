@@ -445,3 +445,81 @@ func TestClaudeSDKPollerDrainsProviderErrorBeforeFailure(t *testing.T) {
 		t.Fatalf("failure cursor=%d controlUnavailable=%v", s.cursor, s.controlUnavailable())
 	}
 }
+
+func TestClaudeSDKTransportLossAndRecoveryAreDurableObservations(t *testing.T) {
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	eventsRequested := make(chan struct{}, 1)
+	releaseEvents := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ready":true,"activeTurnId":"turn"}`))
+		case "/events":
+			select {
+			case eventsRequested <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseEvents:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte(`{"events":[],"last":0}`))
+		case "/pending":
+			_, _ = w.Write([]byte(`{"request":null}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	recorded := make(chan bridge.AgentEvent, 4)
+	s := &claudeSDKSession{endpoint: server.URL, client: server.Client(), connected: true, activeTurnID: "turn",
+		updates: make(chan bridge.Interaction, 8), sink: func(event bridge.AgentEvent) error {
+			recorded <- event
+			return nil
+		}}
+	go s.watch(ctx, "s")
+	select {
+	case event := <-recorded:
+		if event.Type != "session.disconnected" || event.Verification != "observed_transition" || event.Source != "observation" {
+			t.Fatalf("loss event = %+v", event)
+		}
+	case <-ctx.Done():
+		t.Fatal("transport loss was not journaled")
+	}
+	if !s.controlUnavailable() {
+		t.Fatal("transport loss left SDK control available")
+	}
+	unavailable.Store(false)
+	select {
+	case <-eventsRequested:
+		if !s.controlUnavailable() {
+			t.Fatal("SDK control returned before the event endpoint recovered")
+		}
+	case <-ctx.Done():
+		t.Fatal("SDK event endpoint was not checked on recovery")
+	}
+	close(releaseEvents)
+	select {
+	case event := <-recorded:
+		if event.Type != "session.reconnected" || event.Verification != "observed_transition" {
+			t.Fatalf("recovery event = %+v", event)
+		}
+	case <-ctx.Done():
+		t.Fatal("transport recovery was not journaled")
+	}
+	for s.controlUnavailable() {
+		select {
+		case <-ctx.Done():
+			t.Fatal("recovered SDK control remained unavailable")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}

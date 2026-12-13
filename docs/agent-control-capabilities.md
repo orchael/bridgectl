@@ -202,6 +202,17 @@ be unavailable to the account. The session's `model` option overrides it.
   isolated retry completed in 75 seconds with zero unexpected submissions,
   incorrect decisions, or unknown outcomes. Startup hook availability is
   checked at runtime before remote prompt control is advertised.
+- The final release candidate repeated the complete 2.1.332 workflow through
+  the production execution-mode wrapper. It delivered ten turns with ten
+  exact hook verifications despite two differing rendered composers, replayed
+  34 events, and completed interruption, question response, approve-once,
+  rejection, and a prompt after rejection. The wrapper forwards the exact
+  guard only for adapters that provide it, and a missing required Claude
+  guard disables remote terminal control.
+- Claude Code 2.1.346 also passed the complete workflow through the production
+  execution-mode wrapper: ten exact hook-verified turns, three differing
+  rendered composers, 34 replayed events, interruption and continuation,
+  question answer, approve-once, rejection, and a prompt after rejection.
 - Real Claude Code 2.1.332, 2.1.341 and 2.1.346, using subscription authentication in
   isolated repositories, each blocked a harmless prompt before model output
   when the `UserPromptSubmit` verifier crashed, timed out, or was unavailable.
