@@ -2,12 +2,71 @@ package bridge
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+type interruptedDraftProbe struct{ terminalControlProbe }
+
+func (*interruptedDraftProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
+	line := strings.SplitN(snapshot.Text[strings.LastIndex(snapshot.Text, "❯")+len("❯"):], "\n", 2)[0]
+	content := strings.TrimSpace(line)
+	sum := sha256.Sum256([]byte(content))
+	return TerminalObservation{ComposerRecognized: true, ComposerHasInput: content != "", ComposerContent: content,
+		ComposerDigest: hex.EncodeToString(sum[:]), ReadyForPrompt: content == "" && snapshot.CursorCol == 2}
+}
+
+func TestInterruptedRemoteDraftOnlyClearsExactPrompt(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Ready\r\n❯ remote text"), Cols: 80, Rows: 24})
+	digest := sha256.Sum256([]byte("remote text"))
+	ms := &managedSession{screen: screen, ptmx: write, provider: &interruptedDraftProbe{},
+		info:                   SessionInfo{Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionIdle}},
+		interruptedDraftDigest: hex.EncodeToString(digest[:])}
+	ms.mu.Lock()
+	ms.interruptedDraftDigest = strings.Repeat("0", 64)
+	if err := clearInterruptedRemoteDraftLocked(context.Background(), ms, ms.provider.(TerminalInteractionProvider)); err != ErrTerminalStateUnknown {
+		t.Fatalf("changed draft was cleared: %v", err)
+	}
+	ms.interruptedDraftDigest = hex.EncodeToString(digest[:])
+	done := make(chan byte, 1)
+	go func() {
+		var key [1]byte
+		_, _ = read.Read(key[:])
+		done <- key[0]
+		ms.mu.Lock()
+		screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\x1b[2K❯ "), Cols: 80, Rows: 24})
+		ms.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := clearInterruptedRemoteDraftLocked(ctx, ms, ms.provider.(TerminalInteractionProvider)); err != nil {
+		if snapshot, snapshotErr := terminalSnapshotLocked(ms); snapshotErr == nil {
+			t.Logf("after clear: cursor=%d,%d text=%q view=%+v", snapshot.CursorCol, snapshot.CursorRow, snapshot.Text, ms.provider.(TerminalInteractionProvider).ObserveTerminal(snapshot))
+		}
+		ms.mu.Unlock()
+		t.Fatal(err)
+	}
+	if ms.interruptedDraftDigest != "" || ms.terminalInputDirty {
+		ms.mu.Unlock()
+		t.Fatal("cleared draft was not reconciled")
+	}
+	ms.mu.Unlock()
+	if key := <-done; key != 0x15 {
+		t.Fatalf("clear key = %#x", key)
+	}
+}
 
 type terminalControlProbe struct{ testProvider }
 

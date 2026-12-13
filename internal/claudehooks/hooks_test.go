@@ -1,6 +1,7 @@
 package claudehooks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -60,6 +61,8 @@ func TestHookReportingLifecycle(t *testing.T) {
 		{"PostToolUse", "AskUserQuestion", "question-1", bridge.InteractionWorking},
 		{"PermissionRequest", "Bash", "tool-2", bridge.InteractionWaitingForApproval},
 		{"PostToolUseFailure", "Bash", "tool-2", bridge.InteractionWorking},
+		{"Interrupt", "", "", bridge.InteractionIdle},
+		{"UserPromptSubmit", "", "", bridge.InteractionWorking},
 		{"Stop", "", "", bridge.InteractionIdle},
 		{"SessionEnd", "", "", bridge.InteractionUnknown},
 	} {
@@ -143,6 +146,13 @@ func TestConcurrentRequestsAndStaleEvents(t *testing.T) {
 	}
 	if got := apply("Stop", "", "", ""); got.State != bridge.InteractionIdle {
 		t.Fatal("completed turn is not idle")
+	}
+	_, _ = s.apply(Event{SessionID: "s", Name: "UserPromptSubmit", PromptID: "remote", ProviderPromptID: "native"})
+	if _, ok := s.apply(Event{SessionID: "s", Name: "Stop", ProviderPromptID: "stale"}); ok {
+		t.Fatal("stale provider prompt overwrote current turn")
+	}
+	if got, ok := s.apply(Event{SessionID: "s", Name: "Stop", ProviderPromptID: "native"}); !ok || got.State != bridge.InteractionIdle {
+		t.Fatalf("matching provider prompt did not complete: %+v, %t", got, ok)
 	}
 	if got, ok := s.apply(Event{SessionID: "s", Name: "Notification", Notification: "idle_prompt"}); !ok || got.Pending != nil || got.State != bridge.InteractionIdle {
 		t.Fatal("idle notification fabricated input request")
@@ -246,6 +256,102 @@ func TestHookTransportPrivacyAndAuthentication(t *testing.T) {
 	}
 	if err := Report(ctx, configPath, strings.NewReader(`{}`)); err == nil {
 		t.Fatal("nonlocal receiver accepted")
+	}
+}
+
+func TestRemotePromptGuardBlocksMismatchBeforeModelExecution(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	o, err := New(ctx, "bridgectl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.ArmPrompt("remote-1", "Reply with BLUE"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := ReportTo(ctx, o.ConfigPath, strings.NewReader(`{"session_id":"claude-session","hook_event_name":"UserPromptSubmit","prompt":"Reply with BLUE"}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("matching prompt emitted hook output: %q", out.String())
+	}
+	select {
+	case event := <-o.Updates:
+		if event.Evidence.Signal != "UserPromptSubmit" || !event.Evidence.PromptVerified || event.State != bridge.InteractionWorking {
+			t.Fatalf("matching hook = %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("matching hook was not observed")
+	}
+	if err := o.ArmPrompt("remote-2", "Reply with GREEN"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := ReportTo(ctx, o.ConfigPath, strings.NewReader(`{"session_id":"claude-session","hook_event_name":"UserPromptSubmit","prompt":"Reply with GREEX"}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"decision":"block"`) || strings.Contains(out.String(), "GREEX") {
+		t.Fatalf("mismatch did not produce a redacted block: %q", out.String())
+	}
+	select {
+	case event := <-o.Updates:
+		if event.Evidence.Signal != "PromptRejected" || event.State != bridge.InteractionIdle {
+			t.Fatalf("rejected hook = %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("mismatched hook was not observed")
+	}
+	// A subsequent local submission is not subject to the consumed remote guard.
+	out.Reset()
+	if err := ReportTo(ctx, o.ConfigPath, strings.NewReader(`{"session_id":"claude-session","hook_event_name":"UserPromptSubmit","prompt":"Local text"}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatal("local prompt was blocked")
+	}
+}
+
+func TestNormalizedSubmittedPromptOnlyRemovesDocumentedOuterFrame(t *testing.T) {
+	for _, tc := range []struct {
+		input, want, form string
+	}{
+		{"first\nsecond", "first\nsecond", "raw"},
+		{`<pasted_content id="abc-123">` + "\nfirst\nsecond\n</pasted_content>", "first\nsecond", "pasted_content"},
+		{"\n\n" + `<pasted_content id="1234">` + "\nfirst\nsecond\n</pasted_content id=\"1234\">\n", "first\nsecond", "pasted_content"},
+		{`<pasted_content id="bad id">` + "\nfirst\n</pasted_content>", `<pasted_content id="bad id">` + "\nfirst\n</pasted_content>", "pasted_unrecognized"},
+		{`<pasted_content id="abc">` + "\nfirst\n</pasted_content>\nextra", `<pasted_content id="abc">` + "\nfirst\n</pasted_content>\nextra", "pasted_unrecognized"},
+	} {
+		got, form := normalizedSubmittedPrompt(tc.input)
+		if got != tc.want || !strings.HasPrefix(form, tc.form) {
+			t.Fatalf("form %q normalized to %q/%q", tc.form, got, form)
+		}
+	}
+}
+
+func TestPromptVerifierFailureBlocksOnSupportedClaudeVersions(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	o, err := NewWithOptions(ctx, "bridgectl", Options{BlockPromptFailure: true, EnableInterrupt: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(o.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if settings.Hooks["UserPromptSubmit"][0].Hooks[0].OnFailure != "block" || len(settings.Hooks["Interrupt"]) != 1 {
+		t.Fatal("supported Claude hook safeguards were not configured")
 	}
 }
 

@@ -81,6 +81,49 @@ func TestAgentEventJournalRedactsAndBounds(t *testing.T) {
 	}
 }
 
+func TestAgentEventJournalPreservesHookEvidenceWithoutNativeAcknowledgement(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	event, err := store.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "claude", Source: "provider-hook", Type: "prompt.verified", PromptID: "p", Verification: "observed_transition"})
+	if err != nil || event.Source != "provider-hook" || event.Verification != "observed_transition" {
+		t.Fatalf("hook evidence = %+v, %v", event, err)
+	}
+	if _, err := store.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "claude", Source: "provider-hook", Type: "prompt.acknowledged", Verification: "native_provider"}); !errors.Is(err, ErrAgentEventInvalid) {
+		t.Fatalf("hook claimed native acknowledgement: %v", err)
+	}
+}
+
+func TestHookContentMismatchCannotRegressToDelivered(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	prompt, _, err := store.ClaimAgentPrompt(AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "expected"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt.Status, prompt.Code = "delivery_unknown", "delivery_unknown"
+	if err := store.UpdateAgentPrompt(prompt); err != nil {
+		t.Fatal(err)
+	}
+	s := &Supervisor{store: store}
+	if _, err := s.AppendAgentEvent(AgentEvent{SessionID: "s", Provider: "claude", Source: "observation", Type: "prompt.delivery_unknown", PromptID: "p", Payload: map[string]string{"code": "hook_content_mismatch"}}); err != nil {
+		t.Fatal(err)
+	}
+	prompt.Status, prompt.Code = "delivered", ""
+	if err := store.UpdateAgentPrompt(prompt); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetAgentPrompt("s", "p")
+	if err != nil || got.Status != "delivery_unknown" || got.Code != "hook_content_mismatch" {
+		t.Fatalf("rejected prompt was promoted to delivered: %+v, %v", got, err)
+	}
+}
+
 func TestObservedSDKStreamLossSettlesPromptWithoutProviderAcknowledgement(t *testing.T) {
 	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
 	if err != nil {

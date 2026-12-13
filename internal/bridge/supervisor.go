@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -202,9 +203,10 @@ type managedSession struct {
 
 	// screen tracks the current PTY screen for gap checkpoints. Nil for
 	// stream-JSON, recovered and history sessions. Protected by ms.mu.
-	screen             *liveScreen
-	terminalTurn       *terminalTurnCorrelation
-	terminalInputDirty bool // local input may have left an unsubmitted draft
+	screen                 *liveScreen
+	terminalTurn           *terminalTurnCorrelation
+	interruptedDraftDigest string // exact remote prompt restored by provider after interruption
+	terminalInputDirty     bool   // local input may have left an unsubmitted draft
 }
 
 func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTimeout time.Duration, opts ...SupervisorOption) *Supervisor {
@@ -1602,9 +1604,13 @@ func (s *Supervisor) WriteInput(sessionID, clientID string, data []byte) (int, e
 		return 0, ErrClientMismatch
 	}
 	if turn := ms.terminalTurn; turn != nil {
+		if guard, ok := ms.provider.(TerminalPromptGuard); ok {
+			guard.CancelTerminalPrompt(sessionID, turn.promptID)
+		}
 		// A human now owns the terminal. Keep the remote prompt's durable
 		// delivery record, but stop attributing subsequent hooks to it.
 		ms.terminalTurn = nil
+		ms.interruptedDraftDigest = ""
 		ms.refreshActiveTurnLocked()
 		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: sessionID, Provider: ms.info.Provider,
 			TaskID: turn.taskID, PromptID: turn.promptID, TurnID: turn.turnID,
@@ -1692,6 +1698,18 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 		event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
 			PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition"}
 		switch next.Evidence.Signal {
+		case "Interrupt":
+			if turn.interruptRequested && next.EffectiveState() == InteractionIdle {
+				event.Type = "turn.interrupted"
+				ms.interruptedDraftDigest = turn.promptDigest
+				ms.terminalTurn = nil
+			}
+		case "PromptRejected":
+			event.Type = "prompt.delivery_unknown"
+			event.Payload = map[string]string{"code": "hook_content_mismatch", "enter_sent": "true", "hook_prompt_form": next.Evidence.PromptForm,
+				"hook_prompt_bytes": strconv.Itoa(next.Evidence.PromptLength), "trim_leading_newline_matches": strconv.FormatBool(next.Evidence.PromptTrimLeadingMatch),
+				"trim_trailing_newline_matches": strconv.FormatBool(next.Evidence.PromptTrimTrailingMatch), "human_intervention_required": "true"}
+			ms.terminalInputDirty = true
 		case "RemoteRejected":
 			// Claude's hook returned deny with interrupt=true, but that only
 			// proves delivery to its hook helper. Reconcile a fresh idle UI
@@ -1702,6 +1720,15 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 				observeRejectedTurn = turn.turnID
 			}
 		case "UserPromptSubmit":
+			if next.Evidence.PromptVerified {
+				verified := event
+				verified.Type, verified.Source = "prompt.verified", "provider-hook"
+				verified.Payload = map[string]string{"hook_prompt_form": next.Evidence.PromptForm}
+				if _, err := s.AppendAgentEvent(verified); err != nil {
+					ms.mu.Unlock()
+					return err
+				}
+			}
 			if !turn.acked {
 				// UserPromptSubmit runs before prompt policy checks finish;
 				// Claude may still block the prompt. This is progress evidence,
@@ -1739,6 +1766,7 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 			return err
 		}
 		ms.terminalTurn = nil
+		ms.interruptedDraftDigest = turn.promptDigest
 	}
 	ms.refreshActiveTurnLocked()
 	info := ms.info

@@ -94,8 +94,12 @@ SDK's callback handoff is only delivery unless later SDK evidence is available.
 ```
 
 `source=provider` means an authoritative provider frame; `bridgectl` means
-local acceptance or lifecycle; `observation` is an inferred signal. Consumers
-must not promote local or observational events into provider acknowledgement.
+local acceptance or lifecycle; `observation` is an inferred signal;
+`provider-hook` means a provider hook reported an observation through the
+session-local bridgectl receiver. A hook is stronger evidence than a rendered
+terminal frame but is not native provider acknowledgement. Consumers must
+use `verification` and must not promote local or observational events into
+provider acknowledgement.
 The Bolt journal assigns a monotonic sequence within each session, deduplicates
 by event ID, redacts string payloads, and stores at most 1024 events per
 session. `GetAgentEvents` returns at most 128 per call. A cursor below the
@@ -118,7 +122,7 @@ reported as an invalid prompt; transport uncertainty remains
 
 The event vocabulary is `session.started`, `session.ready`,
 `session.disconnected`, `session.reconnected`, `session.stopped`,
-`prompt.accepted`, `prompt.delivered`, `prompt.acknowledged`, `prompt.failed`, `turn.started`,
+`prompt.accepted`, `prompt.delivered`, `prompt.verified`, `prompt.acknowledged`, `prompt.failed`, `turn.started`,
 `turn.completed`, `turn.failed`, `turn.interrupted`, `assistant.message`,
 `assistant.message.delta`, `tool.started`, `tool.completed`, `tool.failed`,
 `question.requested`, `question.answered`, `question.expired`,
@@ -161,6 +165,12 @@ Stable error concepts are `unsupported`, `busy`, `writer_conflict`,
 `ledger_unavailable`. The gRPC API maps these to appropriate status codes;
 `status`/`code` fields carry nonterminal delivery uncertainty. A provider
 process termination is a session failure, not a Bridge network disconnect.
+For Claude terminal translation, `prompt.delivery_unknown` can include
+`code=hook_content_mismatch` or `code=terminal_delivery_unverified`, prompt
+length and digest, PTY bytes written, whether Enter was sent, terminal
+dimensions, observed composer length and digest, and `hook_prompt_form`.
+These fields contain no raw prompt. A hook mismatch is retained as
+`delivery_unknown` even if a delayed local PTY write reports `delivered`.
 
 ## Bridge #93 handoff
 
@@ -174,7 +184,7 @@ snapshots or escalates. The existing Bridge `instruct` command must not be
 used as a substitute for `SendAgentPrompt`. Bridge may add a persistent
 supervisor separately; none runs inside bridgectl.
 
-## Interactive translation and evidence (2026-12-11 revision)
+## Interactive translation and evidence (2026-12-12 revision)
 
 Native structured execution is optional. The ordinary Claude Code session
 uses the existing PTY, bounded `x/vt` emulator, and session-local Claude
@@ -182,22 +192,43 @@ hooks. The ordinary Codex TUI uses its existing app-server relay. Bridge
 calls the same gRPC operations for each session and uses capabilities and
 request details to decide which operations are available.
 
+For a Claude prompt, Bridge should wait for `prompt.verified` before treating
+the submitted text as exact. `prompt.delivered` proves only a terminal write;
+neither event is native provider acknowledgement. A later `turn.completed`
+and `GetAgentTurnResult` prove an observed result. A missing verification,
+`prompt.delivery_unknown`, or an event gap requires reconciliation or human
+takeover. Bridge must never blindly resubmit the same task with a new
+idempotency key. Claude Code before v2.1.295 cannot block a timed-out verifier
+hook and should be offered only within a delegated scope that accepts this
+residual risk. Bridge needs no provider-specific prompt parsing.
+
 For Claude PTY prompt delivery, bridgectl requires an unowned writer slot, an
-idle Claude hook report, a complete VT parser state, and a recognized empty
-composer at the cursor between Claude's separator rows. A provider-rendered
-ghost suggestion at the empty cursor is allowed only when bridgectl has no
-local draft. It durably claims the prompt before writing
-bracketed paste, waits for the complete visible prompt to appear, and then sends Enter.
-If the composer cannot be verified, delivery remains unknown and no Enter is
-sent. A successful write
-produces `prompt.delivered` with `source=bridgectl` and
-`verification=terminal_write`. The `UserPromptSubmit` hook fires before
-all prompt checks finish, so it produces an observational `turn.started`,
-never native prompt acknowledgement. The `Stop` hook supplies a bounded
+idle Claude hook report, a complete VT parser state, and a recognized composer
+at the cursor between Claude's separator rows. A provider-rendered ghost
+suggestion at the empty cursor is allowed only when bridgectl has no local
+draft. Bridgectl arms a session-local exact-content guard, durably claims the
+prompt, writes bracketed paste, waits for a stable recognized composer, and
+sends Enter. The blocking `UserPromptSubmit` hook compares a keyed digest of
+Claude's submitted `prompt` to the expected content before model execution.
+For a collapsed paste it removes only one complete provider-added
+`<pasted_content id="…">` frame with a matching closing ID, then compares
+the expanded inner bytes. No other edits, trimming inside the frame, or
+terminal-rendered substitutions are accepted.
+The hook blocks a mismatch; Claude Code v2.1.295+ also blocks hook failure or
+timeout with `onFailure=block`. Older versions can fail open on hook timeout,
+so Bridge should treat them as partial control. A successful PTY write produces
+`prompt.delivered` with `verification=terminal_write`. Exact hook content
+verification produces `prompt.verified` with `source=provider-hook` and
+`verification=observed_transition`; it is not native provider acknowledgement
+because a later hook can still block the prompt. Visual composer length and
+digest are diagnostic evidence, never an authorization substitute. If the
+composer cannot be recognized before Enter, delivery remains unknown and
+Enter is withheld. The `Stop` hook supplies a bounded
 final assistant message as a completion candidate. Bridgectl waits for a
 stable idle composer observed after the hook before emitting observational `turn.completed`;
 another hook can still block the Stop and resume work. The interactive turn ID equals
-the prompt ID as a local correlation key; it is not a provider ID. Unknown
+the prompt ID as a local correlation key; it is not Claude's `prompt_id`.
+Bridgectl tracks both identifiers and rejects stale provider hooks. Unknown
 terminal state fails closed. A second prompt is refused while the correlated
 turn is active.
 
@@ -219,14 +250,17 @@ The session-local response hook is enabled by default and can be disabled with
 `observed_transition`, or `local`. Its meaning is independent of event type:
 terminal input delivery must never be promoted to native provider
 acknowledgement. `InterruptTurnResponse` adds `terminal_input_delivered` and
-`verification`. A translated Claude `Esc` (the documented interactive
-stop-turn key) returns
+`verification`. A translated Claude `Ctrl+C` returns
 `provider_accepted=false`, `terminal_input_delivered=true`, and
-`verification=terminal_write`. A later observational `turn.interrupted`
-requires fresh PTY output and a recognized empty composer. It is confirmed
-by an idle Claude hook state or a stable empty composer without a working
-indicator for two seconds. Without those signals, the outcome remains unknown and another
-remote prompt is refused. Native Codex and SDK responses continue to use
+`verification=terminal_write`. On Claude Code v2.1.335+, a matching
+`Interrupt` hook confirms `turn.interrupted` with observational verification.
+On older versions, a fresh, stable empty composer can provide weaker
+observational confirmation; otherwise the outcome remains unknown and another
+remote prompt is refused. Claude may restore the cancelled remote prompt to
+its composer. Bridgectl clears only a draft whose digest matches that exact
+cancelled prompt and verifies that the composer became empty before a new
+remote submission. Changed or unrecognized drafts require human takeover.
+Native Codex and SDK responses continue to use
 `provider_accepted` where supported.
 
 The legacy Bridge control-command interrupt path also carries

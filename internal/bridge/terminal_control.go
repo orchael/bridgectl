@@ -31,6 +31,13 @@ type TerminalObservation struct {
 	Evidence           string
 }
 
+type terminalPromptDeliveryObservation struct {
+	RenderedMatches bool
+	ComposerBytes   int
+	ComposerDigest  string
+	Sequence        uint64
+}
+
 func terminalPromptReadyLocked(ms *managedSession, observer TerminalInteractionProvider) bool {
 	snapshot, err := terminalSnapshotLocked(ms)
 	if err != nil {
@@ -40,11 +47,66 @@ func terminalPromptReadyLocked(ms *managedSession, observer TerminalInteractionP
 	return (view.ReadyForPrompt || view.ComposerRecognized && snapshot.CursorCol == 2) && !ms.terminalInputDirty
 }
 
+// Claude may restore the just-interrupted remote prompt to its composer. Only
+// that exact draft may be cleared automatically, and only while the input
+// fence is held. A changed draft belongs to a human and requires takeover.
+func clearInterruptedRemoteDraftLocked(ctx context.Context, ms *managedSession, observer TerminalInteractionProvider) error {
+	if ms.interruptedDraftDigest == "" {
+		return nil
+	}
+	snapshot, err := terminalSnapshotLocked(ms)
+	if err != nil || ms.terminalInputDirty || ms.info.ActiveWriterClientID != "" || ms.info.Interaction.EffectiveState() != InteractionIdle {
+		return ErrTerminalStateUnknown
+	}
+	view := observer.ObserveTerminal(snapshot)
+	if !view.ComposerRecognized {
+		return ErrTerminalStateUnknown
+	}
+	if view.ComposerDigest != ms.interruptedDraftDigest {
+		if terminalPromptReadyLocked(ms, observer) {
+			ms.interruptedDraftDigest = ""
+			return nil // the provider cleared the remote draft itself
+		}
+		return ErrTerminalStateUnknown
+	}
+	// Ctrl+U is a line-editing operation, never a submission. The resulting
+	// composer must be observed empty before another prompt can be claimed.
+	if n, writeErr := ms.ptmx.Write([]byte{0x15}); writeErr != nil || n != 1 {
+		ms.terminalInputDirty = true
+		return ErrTerminalStateUnknown
+	}
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for {
+		ms.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			ms.mu.Lock()
+			ms.terminalInputDirty = true
+			return ctx.Err()
+		case <-deadline.C:
+			ms.mu.Lock()
+			ms.terminalInputDirty = true
+			return ErrTerminalStateUnknown
+		case <-time.After(25 * time.Millisecond):
+		}
+		ms.mu.Lock()
+		if ms.info.ActiveWriterClientID != "" || ms.info.Interaction.EffectiveState() != InteractionIdle {
+			ms.terminalInputDirty = true
+			return ErrTerminalStateUnknown
+		}
+		if next, snapshotErr := terminalSnapshotLocked(ms); snapshotErr == nil && next.Sequence > snapshot.Sequence && terminalPromptReadyLocked(ms, observer) {
+			ms.interruptedDraftDigest = ""
+			return nil
+		}
+	}
+}
+
 // deliverTerminalPromptLocked keeps the input fence while allowing the PTY
 // reader to update the emulated screen between paste and Enter. It returns
 // with managedSession.mu held on every path. After any paste write error the
 // caller must retain delivery_unknown: the provider may have partial input.
-func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observer TerminalInteractionProvider, content string) error {
+func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observer TerminalInteractionProvider, content string, guarded bool, ptyBytesWritten *int, observed *terminalPromptDeliveryObservation) error {
 	before, err := terminalSnapshotLocked(ms)
 	if err != nil || !terminalPromptReadyLocked(ms, observer) {
 		return ErrTerminalStateUnknown
@@ -52,11 +114,14 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 	beforeView := observer.ObserveTerminal(before)
 	paste := []byte("\x1b[200~" + content + "\x1b[201~")
 	n, err := ms.ptmx.Write(paste)
+	*ptyBytesWritten = n
 	if err != nil || n != len(paste) {
 		return ErrTerminalStateUnknown
 	}
 	deadline := time.NewTimer(3 * time.Second)
 	defer deadline.Stop()
+	var settledSequence uint64
+	var settledSince time.Time
 	for {
 		ms.mu.Unlock()
 		select {
@@ -79,9 +144,21 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 		view := observer.ObserveTerminal(snapshot)
 		if !view.ComposerRecognized || !view.ComposerHasInput || (snapshot.CursorCol <= 2 && snapshot.CursorRow <= before.CursorRow) ||
 			(view.ComposerDigest == beforeView.ComposerDigest && snapshot.CursorRow == before.CursorRow && snapshot.CursorCol == before.CursorCol) ||
-			strings.ReplaceAll(view.ComposerContent, "\n", "") != strings.ReplaceAll(content, "\n", "") {
+			(!guarded && strings.ReplaceAll(view.ComposerContent, "\n", "") != strings.ReplaceAll(content, "\n", "")) {
+			settledSequence, settledSince = 0, time.Time{}
 			continue
 		}
+		if guarded {
+			if settledSequence != snapshot.Sequence {
+				settledSequence, settledSince = snapshot.Sequence, time.Now()
+				continue
+			}
+			if time.Since(settledSince) < 250*time.Millisecond {
+				continue
+			}
+		}
+		*observed = terminalPromptDeliveryObservation{RenderedMatches: strings.ReplaceAll(view.ComposerContent, "\n", "") == strings.ReplaceAll(content, "\n", ""),
+			ComposerBytes: len(view.ComposerContent), ComposerDigest: view.ComposerDigest, Sequence: snapshot.Sequence}
 		n, err := ms.ptmx.Write([]byte{'\r'})
 		if err != nil || n != 1 {
 			return ErrTerminalStateUnknown
@@ -93,6 +170,7 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 type terminalTurnCorrelation struct {
 	taskID             string
 	promptID           string
+	promptDigest       string
 	turnID             string
 	acked              bool
 	stopPending        bool
@@ -215,6 +293,16 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 type TerminalInteractionProvider interface {
 	TerminalControlEnabled(sessionID string) bool
 	ObserveTerminal(TerminalSnapshot) TerminalObservation
+}
+
+// TerminalPromptGuard arms a provider-supported pre-execution prompt check.
+// A guarded terminal prompt may be submitted when the rendered composer is
+// ambiguous: the provider hook must block content that differs from the
+// claimed prompt before the model receives it. The guard never applies to
+// ordinary local terminal input outside the remote input transaction.
+type TerminalPromptGuard interface {
+	ArmTerminalPrompt(sessionID, promptID, content string) error
+	CancelTerminalPrompt(sessionID, promptID string)
 }
 
 // TerminalTurnInterrupter supplies a documented, provider-specific stop key.

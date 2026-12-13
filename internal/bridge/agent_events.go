@@ -92,7 +92,7 @@ func (s *Supervisor) AppendAgentEvent(event AgentEvent) (AgentEvent, error) {
 			}
 		}
 	}
-	if outcome := agentPromptOutcome(appended); outcome != "" {
+	if outcome := agentPromptOutcome(appended); outcome != "" && outcome != "delivery_unknown" {
 		if prompts, ok := s.store.(AgentPromptStore); ok {
 			if err := prompts.CompleteAgentPrompt(appended.SessionID, appended.PromptID, outcome, appended.TurnID); err != nil {
 				return appended, err
@@ -111,6 +111,9 @@ func agentPromptOutcome(event AgentEvent) string {
 		(event.Type == "turn.interrupted" || event.Type == "turn.completed")
 	streamFailure := event.Source == "observation" && event.Type == "turn.failed" &&
 		(event.Payload["code"] == "sdk_stream_ended" || event.Payload["code"] == "sdk_stream_failed")
+	if event.Source == "observation" && event.Type == "prompt.delivery_unknown" {
+		return "delivery_unknown"
+	}
 	if !provider && !observedTerminal && !streamFailure {
 		return ""
 	}
@@ -164,7 +167,7 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 	if event.SessionID == "" || len(event.SessionID) > 256 || event.Provider == "" || len(event.Provider) > 64 ||
 		len(event.Type) == 0 || len(event.Type) > 64 || len(event.TaskID) > 256 || len(event.PromptID) > 256 ||
 		len(event.TurnID) > 256 || len(event.RequestID) > 256 ||
-		(event.Source != "provider" && event.Source != "bridgectl" && event.Source != "observation") || len(event.Payload) > 16 ||
+		(event.Source != "provider" && event.Source != "bridgectl" && event.Source != "observation" && event.Source != "provider-hook") || len(event.Payload) > 16 ||
 		(event.Verification != "" && event.Verification != "native_provider" && event.Verification != "terminal_write" && event.Verification != "observed_transition" && event.Verification != "local") {
 		return AgentEvent{}, ErrAgentEventInvalid
 	}
@@ -172,14 +175,14 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 		switch event.Source {
 		case "provider":
 			event.Verification = "native_provider"
-		case "observation":
+		case "observation", "provider-hook":
 			event.Verification = "observed_transition"
 		default:
 			event.Verification = "local"
 		}
 	}
 	if event.Source == "provider" && event.Verification != "native_provider" ||
-		event.Source == "observation" && event.Verification != "observed_transition" ||
+		(event.Source == "observation" || event.Source == "provider-hook") && event.Verification != "observed_transition" ||
 		event.Source == "bridgectl" && event.Verification != "local" && event.Verification != "terminal_write" {
 		return AgentEvent{}, ErrAgentEventInvalid
 	}
@@ -290,6 +293,9 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 			return err
 		}
 		if outcome := agentPromptOutcome(event); outcome != "" {
+			if outcome == "delivery_unknown" {
+				return markAgentPromptUnknownTx(tx, event.SessionID, event.PromptID, event.Payload["code"])
+			}
 			return completeAgentPromptTx(tx, event.SessionID, event.PromptID, outcome, event.TurnID, true)
 		}
 		return nil

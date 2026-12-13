@@ -16,12 +16,12 @@ import (
 
 // Real, subscription-authenticated Supervisor test for ordinary interactive
 // Claude sessions. The only direct terminal input accepts the disposable
-// repository trust dialog; both conversation prompts use SendAgentPrompt.
+// repository trust dialog; all conversation prompts use SendAgentPrompt.
 func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 	if os.Getenv("AGENT361_CLAUDE_INTERACTIVE_LIVE") != "1" {
 		t.Skip("set AGENT361_CLAUDE_INTERACTIVE_LIVE=1")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	store, err := bridge.NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
@@ -33,7 +33,7 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 	if binary == "" {
 		binary = "claude"
 	}
-	p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: binary, DefaultArgs: []string{"--model", "haiku", "--permission-mode", "plan"}})
+	p := NewClaudeHooksProvider(StdioConfig{ProviderID: "claude", Binary: binary, DefaultArgs: []string{"--model", "haiku", "--permission-mode", "default"}})
 	p.hookExecutable = os.Getenv("BRIDGECTL_HOOK_TEST_BINARY")
 	if p.hookExecutable == "" {
 		t.Fatal("BRIDGECTL_HOOK_TEST_BINARY must point to a freshly built bridgectl")
@@ -57,6 +57,18 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = sup.Stop(id, true) }()
+	if claudeSupportsInterrupt(ctx, binary, env) {
+		p.mu.Lock()
+		observer := p.sessions[id]
+		p.mu.Unlock()
+		if observer == nil {
+			t.Fatal("missing Claude hook observer")
+		}
+		settings, err := os.ReadFile(observer.SettingsPath)
+		if err != nil || !strings.Contains(string(settings), `"Interrupt"`) {
+			t.Fatalf("Claude Interrupt hook not configured: %v", err)
+		}
+	}
 	if _, err := sup.Attach(id, "bootstrap", 0, bridge.AttachRoleWriter); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +93,7 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 			continue
 		}
 		if time.Since(bootstrapStarted) > 30*time.Second {
-			t.Logf("bootstrap snapshot error=%v interaction=%+v", snapshotErr, info.Interaction)
+			t.Logf("bootstrap snapshot error=%v cursor=%d,%d interpretation=%+v interaction=%+v", snapshotErr, snapshot.CursorCol, snapshot.CursorRow, claudeTerminalInterpreter(snapshot), info.Interaction)
 			if snapshotErr == nil {
 				lines := strings.Split(snapshot.Text, "\n")
 				for row := 0; row < len(lines); row++ {
@@ -140,9 +152,31 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 	if caps, err := sup.GetAgentControlCapabilities(id); err != nil || !caps.StructuredPromptSupported || caps.PromptAcknowledgementSupported {
 		t.Fatalf("capabilities = %+v, %v", caps, err)
 	}
-	for index, color := range []string{"BLUE", "GREEN"} {
+	renderedMismatches := 0
+	var replayCursor uint64
+	colors := []string{"BLUE", "GREEN", "RED", "GOLD", "WHITE", "BLACK", "SILVER", "ORANGE", "PURPLE", "CYAN"}
+	longOnly := os.Getenv("AGENT361_CLAUDE_LONG_ONLY") == "1"
+	if longOnly {
+		colors = []string{"PURPLE"}
+	}
+	if os.Getenv("AGENT361_CLAUDE_SHORT_INTERRUPT") == "1" {
+		colors = colors[:1]
+	}
+	for index, color := range colors {
 		promptID := uuid.NewString()
-		request := bridge.AgentPrompt{SessionID: id, PromptID: promptID, TaskID: "task", IdempotencyKey: uuid.NewString(), Content: "Reply with exactly " + color + ". Do not use tools."}
+		content := "Reply with exactly " + color + ". Do not use tools."
+		switch index {
+		case 2:
+			content = "This is a multiline prompt.\nRead each line without using tools.\nReply with exactly RED."
+		case 5:
+			content = "The words café, 東京, and blå are Unicode test data. Reply with exactly BLACK. Do not use tools."
+		case 8:
+			content = strings.Repeat("This context line tests a paste longer than the visible composer.\n", 24) + "Reply with exactly PURPLE. Do not use tools."
+		}
+		if longOnly {
+			content = strings.Repeat("This context line tests a paste longer than the visible composer.\n", 24) + "Reply with exactly PURPLE. Do not use tools."
+		}
+		request := bridge.AgentPrompt{SessionID: id, PromptID: promptID, TaskID: "task", IdempotencyKey: uuid.NewString(), Content: content}
 		result, err := sup.SendAgentPrompt(ctx, request)
 		if err != nil || result.Status != "delivered" {
 			if snapshot, snapshotErr := sup.GetTerminalSnapshot(id); snapshotErr == nil {
@@ -172,22 +206,42 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 			t.Fatalf("prompt %d = %+v, %v", index, result, err)
 		}
 		t.Logf("prompt %d delivered: turn=%s", index, result.TurnID)
+		if index == 4 {
+			page, err := sup.GetAgentEvents(id, 0, 100)
+			if err != nil || page.Gap || page.NextSequence == 0 {
+				t.Fatalf("disconnect cursor: page=%+v err=%v", page, err)
+			}
+			replayCursor = page.NextSequence // Simulate Bridge dropping its connection here.
+		}
 		turnWaitStart := time.Now()
 		for {
 			result, err = sup.GetAgentPrompt(id, promptID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if result.Status == "delivery_unknown" {
+				page, _ := sup.GetAgentEvents(id, 0, 128)
+				for _, event := range page.Events {
+					if event.PromptID == promptID && event.Type == "prompt.delivery_unknown" {
+						t.Fatalf("prompt %d delivery unknown: %+v", index, event.Payload)
+					}
+				}
+			}
 			if result.Status == "completed" {
 				break
 			}
-			if time.Since(turnWaitStart) > 20*time.Second {
+			if time.Since(turnWaitStart) > 60*time.Second {
 				info, _ := sup.Get(id)
 				page, _ := sup.GetAgentEvents(id, 0, 20)
 				snapshot, _ := sup.GetTerminalSnapshot(id)
 				lines := strings.Split(snapshot.Text, "\n")
 				if snapshot.CursorRow < len(lines) {
 					t.Logf("composer after delivery: %q", lines[snapshot.CursorRow])
+				}
+				for row, line := range lines {
+					if strings.TrimSpace(line) != "" && row != snapshot.CursorRow {
+						t.Logf("terminal row %d: %q", row, strings.ReplaceAll(line, os.Getenv("HOME"), "[home]"))
+					}
 				}
 				t.Fatalf("no completion: prompt=%+v interaction=%+v events=%+v", result, info.Interaction, page.Events)
 			}
@@ -201,7 +255,49 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 		if err != nil || turn.Status != "completed" || !strings.Contains(turn.Text, color) {
 			t.Fatalf("turn %d = %+v, %v", index, turn, err)
 		}
+		page, err := sup.GetAgentEvents(id, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verified := false
+		for _, event := range page.Events {
+			if event.PromptID != promptID {
+				continue
+			}
+			if event.Type == "prompt.verified" && event.Source == "provider-hook" {
+				verified = true
+			}
+			if event.Type == "prompt.delivered" && event.Payload["rendered_composer_match"] == "false" {
+				renderedMismatches++
+			}
+		}
+		if !verified {
+			info, _ := sup.Get(id)
+			p.mu.Lock()
+			observer := p.sessions[id]
+			p.mu.Unlock()
+			if observer != nil {
+				armed, guardedPrompt, providerSession := observer.PromptGuardDiagnostic()
+				t.Logf("prompt guard diagnostic: armed=%t matching_prompt=%t provider_session_present=%t", armed, guardedPrompt == promptID, providerSession != "")
+			}
+			var evidence []string
+			for _, event := range page.Events {
+				evidence = append(evidence, event.Type+"/"+event.Source+"/"+event.Verification+"/"+event.PromptID)
+			}
+			t.Fatalf("prompt %d completed without exact hook content verification: interaction=%+v events=%v", index, info.Interaction, evidence)
+		}
 		waitIdle()
+	}
+	t.Logf("remote turns=%d, hook-verified=%d, rendered-composer-mismatches=%d", len(colors), len(colors), renderedMismatches)
+	if replayCursor != 0 {
+		page, err := sup.GetAgentEvents(id, replayCursor, 100)
+		if err != nil || page.Gap || len(page.Events) == 0 || page.Events[0].Sequence <= replayCursor {
+			t.Fatalf("Bridge reconnect replay: cursor=%d page=%+v err=%v", replayCursor, page, err)
+		}
+		t.Logf("Bridge reconnect replayed %d events after cursor %d", len(page.Events), replayCursor)
+	}
+	if longOnly {
+		return
 	}
 	interruptPromptID := uuid.NewString()
 	interruptPrompt, err := sup.SendAgentPrompt(ctx, bridge.AgentPrompt{SessionID: id, PromptID: interruptPromptID,
@@ -254,17 +350,34 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 	}
 	if !interrupted {
 		info, _ := sup.Get(id)
+		if snapshot, snapshotErr := sup.GetTerminalSnapshot(id); snapshotErr == nil {
+			t.Logf("interrupt terminal observation: %+v", claudeTerminalInterpreter(snapshot))
+			for row, line := range strings.Split(snapshot.Text, "\n") {
+				if strings.TrimSpace(line) != "" {
+					t.Logf("interrupt row %d: %q", row, strings.ReplaceAll(line, os.Getenv("HOME"), "[home]"))
+				}
+			}
+		}
 		_, nextErr := sup.SendAgentPrompt(ctx, bridge.AgentPrompt{SessionID: id, PromptID: uuid.NewString(), TaskID: "task",
 			IdempotencyKey: uuid.NewString(), Content: "Reply with exactly RED. Do not use tools."})
 		if nextErr == nil {
 			t.Fatal("uncertain terminal interruption allowed a follow-up prompt")
 		}
-		t.Logf("Claude Esc input delivered, interruption outcome unknown; fail-closed interaction state=%s; follow-up refused: %v", info.Interaction.EffectiveState(), nextErr)
+		t.Logf("Claude Ctrl+C input delivered, interruption outcome unknown; fail-closed interaction state=%s; follow-up refused: %v", info.Interaction.EffectiveState(), nextErr)
 		return
 	}
+	waitIdle()
 	continued, err := sup.SendAgentPrompt(ctx, bridge.AgentPrompt{SessionID: id, PromptID: uuid.NewString(), TaskID: "task",
 		IdempotencyKey: uuid.NewString(), Content: "Reply with exactly RED. Do not use tools."})
 	if err != nil || continued.Status != "delivered" {
+		if snapshot, snapshotErr := sup.GetTerminalSnapshot(id); snapshotErr == nil {
+			t.Logf("post-interrupt terminal observation: %+v cursor=%d,%d", claudeTerminalInterpreter(snapshot), snapshot.CursorCol, snapshot.CursorRow)
+			for row, line := range strings.Split(snapshot.Text, "\n") {
+				if strings.TrimSpace(line) != "" && row >= snapshot.CursorRow-3 {
+					t.Logf("post-interrupt row %d: %q", row, strings.ReplaceAll(line, os.Getenv("HOME"), "[home]"))
+				}
+			}
+		}
 		t.Fatalf("prompt after interrupt = %+v, %v", continued, err)
 	}
 	for {
@@ -281,4 +394,5 @@ func TestIssue361RealInteractiveClaudePrompts(t *testing.T) {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+	t.Log("interrupt confirmed; remote follow-up completed")
 }

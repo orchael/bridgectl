@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -78,6 +79,25 @@ func completeAgentPromptTx(tx *bolt.Tx, sessionID, promptID, outcome, turnID str
 	if turnID != "" {
 		prompt.TurnID = turnID
 	}
+	encoded, _ := json.Marshal(prompt)
+	return bucket.Put(key, encoded)
+}
+
+func markAgentPromptUnknownTx(tx *bolt.Tx, sessionID, promptID, code string) error {
+	bucket := tx.Bucket(agentPromptsBucket)
+	key := promptKey(sessionID, promptID)
+	raw := bucket.Get(key)
+	if raw == nil {
+		return nil
+	}
+	var prompt AgentPrompt
+	if json.Unmarshal(raw, &prompt) != nil {
+		return ErrPromptConflict
+	}
+	if prompt.Status == "completed" || prompt.Status == "failed" || prompt.Status == "cancelled" {
+		return nil
+	}
+	prompt.Status, prompt.Code = "delivery_unknown", code
 	encoded, _ := json.Marshal(prompt)
 	return bucket.Put(key, encoded)
 }
@@ -156,7 +176,8 @@ func (s *BoltSessionStore) UpdateAgentPrompt(prompt AgentPrompt) error {
 		if prompt.Status != "provider_acknowledged" && prompt.Status != "delivered" && prompt.Status != "failed" && prompt.Status != "delivery_unknown" {
 			return ErrInvalidArgument
 		}
-		if agentPromptRank(old.Status) >= agentPromptRank(prompt.Status) {
+		if old.Status == "delivery_unknown" && old.Code != "" && old.Code != "delivery_unknown" && prompt.Status == "delivered" ||
+			agentPromptRank(old.Status) >= agentPromptRank(prompt.Status) {
 			return nil // A provider event already advanced this exact claim.
 		}
 		encoded, _ := json.Marshal(prompt)
@@ -255,6 +276,9 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 		if ms.info.Interaction.EffectiveState() != InteractionIdle || ms.info.Interaction.Evidence.Source == "" {
 			return AgentPrompt{}, ErrTerminalStateUnknown
 		}
+		if err := clearInterruptedRemoteDraftLocked(ctx, ms, terminal); err != nil {
+			return AgentPrompt{}, err
+		}
 		// Local input can leave a draft in Claude's composer. Only the
 		// provider-owned empty composer can prove that a later remote paste
 		// will not overwrite or append to that draft.
@@ -297,6 +321,7 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	var started AgentTurnStartResult
+	var terminalObserved terminalPromptDeliveryObservation
 	if terminalProvider && ms.ptmx != nil && !ms.streamJSON {
 		// Recheck after the durable claim and before touching the terminal.
 		// A local writer or redraw cannot slip between this check and the write:
@@ -304,11 +329,43 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 		if ms.info.Interaction.EffectiveState() != InteractionIdle || !terminalPromptReadyLocked(ms, terminal) {
 			err = ErrPendingRequestMismatch
 		} else {
-			err = deliverTerminalPromptLocked(callCtx, ms, terminal, request.Content)
+			guard, guarded := ms.provider.(TerminalPromptGuard)
+			ptyBytesWritten := 0
+			if guarded {
+				err = guard.ArmTerminalPrompt(prompt.SessionID, prompt.PromptID, request.Content)
+			}
+			if err == nil {
+				// Correlation must exist before Enter: the provider hook may
+				// report the submitted prompt before the PTY write returns.
+				ms.terminalTurn = &terminalTurnCorrelation{taskID: prompt.TaskID, promptID: prompt.PromptID, promptDigest: prompt.ContentDigest, turnID: prompt.PromptID}
+				err = deliverTerminalPromptLocked(callCtx, ms, terminal, request.Content, guarded, &ptyBytesWritten, &terminalObserved)
+				if err != nil {
+					payload := map[string]string{
+						"code": "terminal_delivery_unverified", "expected_prompt_bytes": strconv.Itoa(len(request.Content)),
+						"expected_prompt_digest": prompt.ContentDigest, "pty_bytes_written": strconv.Itoa(ptyBytesWritten),
+						"paste_mode": "bracketed", "enter_sent": "false", "execution_may_have_started": "unknown",
+						"human_intervention_required": "true", "terminal_cols": strconv.FormatUint(uint64(ms.info.Cols), 10),
+						"terminal_rows": strconv.FormatUint(uint64(ms.info.Rows), 10), "hook_signal": ms.info.Interaction.Evidence.Signal,
+					}
+					if snapshot, snapshotErr := terminalSnapshotLocked(ms); snapshotErr == nil {
+						view := terminal.ObserveTerminal(snapshot)
+						payload["observed_composer_bytes"] = strconv.Itoa(len(view.ComposerContent))
+						payload["observed_composer_digest"] = view.ComposerDigest
+						payload["composer_recognized"] = strconv.FormatBool(view.ComposerRecognized)
+					}
+					_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID,
+						PromptID: prompt.PromptID, TurnID: prompt.PromptID, Source: "bridgectl", Verification: "terminal_write",
+						Type: "prompt.delivery_unknown", Payload: payload})
+					if guarded {
+						guard.CancelTerminalPrompt(prompt.SessionID, prompt.PromptID)
+					}
+					ms.terminalTurn = nil
+					ms.terminalInputDirty = true
+				}
+			}
 			if err == nil {
 				started.TurnID = prompt.PromptID // local correlation, never a provider ID
-				ms.terminalTurn = &terminalTurnCorrelation{taskID: prompt.TaskID, promptID: prompt.PromptID, turnID: started.TurnID}
-				ms.info.ActiveTurnID = started.TurnID
+				ms.refreshActiveTurnLocked()
 			}
 		}
 	} else {
@@ -318,10 +375,15 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 		prompt.TurnID = started.TurnID
 		prompt.Status, prompt.Code = "delivered", ""
 		verification := "local"
+		var deliveryPayload map[string]string
 		if terminalProvider && ms.ptmx != nil && !ms.streamJSON {
 			verification = "terminal_write"
+			deliveryPayload = map[string]string{"rendered_composer_match": strconv.FormatBool(terminalObserved.RenderedMatches),
+				"observed_composer_bytes":  strconv.Itoa(terminalObserved.ComposerBytes),
+				"observed_composer_digest": terminalObserved.ComposerDigest,
+				"terminal_sequence":        strconv.FormatUint(terminalObserved.Sequence, 10)}
 		}
-		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, TurnID: started.TurnID, Source: "bridgectl", Verification: verification, Type: "prompt.delivered"})
+		_, _ = s.AppendAgentEvent(AgentEvent{SessionID: prompt.SessionID, Provider: ms.info.Provider, TaskID: prompt.TaskID, PromptID: prompt.PromptID, TurnID: started.TurnID, Source: "bridgectl", Verification: verification, Type: "prompt.delivered", Payload: deliveryPayload})
 		if started.ProviderAcknowledged {
 			prompt.Status = "provider_acknowledged"
 		}
@@ -335,7 +397,7 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 	if current, readErr := store.GetAgentPrompt(prompt.SessionID, prompt.PromptID); readErr != nil {
 		return prompt, readErr
 	} else if current.Status == "completed" || current.Status == "failed" || current.Status == "cancelled" || current.Status == "provider_acknowledged" ||
-		(current.Status == "delivery_unknown" && prompt.Status == "delivery_unknown") {
+		(current.Status == "delivery_unknown" && (prompt.Status == "delivery_unknown" || current.Code != "" && current.Code != "delivery_unknown")) {
 		return current, nil
 	}
 	if persistErr := store.UpdateAgentPrompt(prompt); persistErr != nil {

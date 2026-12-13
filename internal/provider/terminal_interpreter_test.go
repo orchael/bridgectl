@@ -16,6 +16,8 @@ func TestClaudeTerminalInterpreterFailsClosed(t *testing.T) {
 	}{
 		{"Welcome\n" + divider + "\n❯\n" + divider + "\nplan mode on (shift+tab to cycle)", true},
 		{"Welcome\n" + divider + "\n❯\u00a0Try \"fix tests\"\n" + divider + "\nplan mode on (shift+tab to cycle)", false},
+		{"Welcome\n" + divider + "\n❯\u00a0 Claude Code\n" + divider + "\n  -- INSERT -- ⏸ manual mode on", false},
+		{"Welcome\n" + divider + "\n❯\u00a0[Pasted text #1 +24 lines]\n" + divider + "\n  paste again to expand", false},
 		{"The assistant wrote ❯", false},
 		{"Approve this command?\n" + divider + "\n❯ 1. Yes\n" + divider, false},
 		{"x\n" + divider + "\n❯ typed content\n" + divider, false},

@@ -36,18 +36,29 @@ func Capabilities() bridge.InteractionCapabilities { return capabilities }
 // Event excludes prompts and tool arguments/results. The bounded final
 // assistant message is forwarded only for Stop and redacted by the journal.
 type Event struct {
-	SessionID     string `json:"session_id"`
-	Name          string `json:"hook_event_name"`
-	Tool          string `json:"tool_name,omitempty"`
-	ToolID        string `json:"tool_use_id,omitempty"`
-	ToolKey       string `json:"tool_key,omitempty"`
-	AgentID       string `json:"agent_id,omitempty"`
-	PromptID      string `json:"prompt_id,omitempty"`
-	Source        string `json:"source,omitempty"`
-	Notification  string `json:"notification_type,omitempty"`
-	ElicitationID string `json:"elicitation_id,omitempty"`
-	Server        string `json:"mcp_server_name,omitempty"`
-	FinalMessage  string `json:"last_assistant_message,omitempty"`
+	SessionID string `json:"session_id"`
+	Name      string `json:"hook_event_name"`
+	Tool      string `json:"tool_name,omitempty"`
+	ToolID    string `json:"tool_use_id,omitempty"`
+	ToolKey   string `json:"tool_key,omitempty"`
+	AgentID   string `json:"agent_id,omitempty"`
+	// Claude's prompt_id is a provider correlation key, distinct from the
+	// bridgectl prompt ID assigned to a remote submission.
+	ProviderPromptID string `json:"prompt_id,omitempty"`
+	PromptID         string `json:"-"`
+	PromptMAC        string `json:"prompt_mac,omitempty"`
+	PromptLength     int    `json:"prompt_length,omitempty"`
+	PromptForm       string `json:"prompt_form,omitempty"`
+	TrimTrailingMAC  string `json:"trim_trailing_mac,omitempty"`
+	TrimLeadingMAC   string `json:"trim_leading_mac,omitempty"`
+	PromptVerified   bool   `json:"-"`
+	Source           string `json:"source,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	Via              string `json:"via,omitempty"`
+	Notification     string `json:"notification_type,omitempty"`
+	ElicitationID    string `json:"elicitation_id,omitempty"`
+	Server           string `json:"mcp_server_name,omitempty"`
+	FinalMessage     string `json:"last_assistant_message,omitempty"`
 }
 
 type clientConfig struct {
@@ -68,6 +79,11 @@ type Options struct {
 	// DisableSuggestions keeps the remotely controlled composer visually
 	// empty. User-supplied CLI settings can still override this preference.
 	DisableSuggestions bool
+	// EnableInterrupt registers Claude Code's v2.1.335+ Interrupt hook.
+	EnableInterrupt bool
+	// BlockPromptFailure requires Claude Code v2.1.295+. It prevents a
+	// timeout or failed verifier process from executing a remote prompt.
+	BlockPromptFailure bool
 }
 
 const (
@@ -84,10 +100,110 @@ type Observer struct {
 	Done         <-chan struct{}
 	// RemoteApprovalEnabled is fixed for this observer's lifetime.
 	RemoteApprovalEnabled bool
+	promptKey             []byte
 
 	mu      *sync.Mutex
 	state   *state
 	publish func(bridge.Interaction)
+}
+
+type promptGuard struct {
+	id     string
+	mac    string
+	length int
+}
+
+// ArmPrompt binds the next remote terminal submission to its exact content.
+// Only a keyed digest is retained; local prompts outside an armed transaction
+// continue through the same hook without a remote content policy.
+func (o *Observer) ArmPrompt(promptID, content string) error {
+	if promptID == "" || content == "" {
+		return bridge.ErrInvalidArgument
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state.guard != nil {
+		return bridge.ErrPromptConflict
+	}
+	o.state.guard = &promptGuard{id: promptID, mac: promptMAC(o.promptKey, content), length: len(content)}
+	return nil
+}
+
+func (o *Observer) CancelPrompt(promptID string) {
+	o.mu.Lock()
+	if o.state.guard != nil && o.state.guard.id == promptID {
+		o.state.guard = nil
+	}
+	o.mu.Unlock()
+}
+
+// PromptGuardDiagnostic reports only metadata for troubleshooting an interactive
+// prompt transaction. It never exposes the prompt or the guard key.
+func (o *Observer) PromptGuardDiagnostic() (armed bool, promptID string, providerSession string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state.guard != nil {
+		armed, promptID = true, o.state.guard.id
+	}
+	return armed, promptID, o.state.session
+}
+
+func promptMAC(key []byte, content string) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(content))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// Claude expands a collapsed paste before UserPromptSubmit. Some versions
+// additionally frame the expanded text with documented pasted_content tags.
+// Strip only a single complete, well-formed outer frame; any other change
+// remains a digest mismatch and is blocked by the armed guard.
+func normalizedSubmittedPrompt(prompt string) (string, string) {
+	const prefix = `<pasted_content id="`
+	for _, candidate := range []string{prompt, strings.Trim(prompt, "\r\n")} {
+		if !strings.HasPrefix(candidate, prefix) {
+			continue
+		}
+		end := strings.Index(candidate[len(prefix):], `">`+"\n")
+		if end <= 0 || end > 128 {
+			continue
+		}
+		id := candidate[len(prefix) : len(prefix)+end]
+		validID := true
+		for _, r := range id {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' {
+				validID = false
+				break
+			}
+		}
+		if validID {
+			contentStart := len(prefix) + end + len(`">`+"\n")
+			for _, suffix := range []string{"\n</pasted_content>", "\n</pasted_content id=\"" + id + "\">"} {
+				if strings.HasSuffix(candidate, suffix) && contentStart <= len(candidate)-len(suffix) {
+					return candidate[contentStart : len(candidate)-len(suffix)], "pasted_content"
+				}
+			}
+		}
+	}
+	if strings.Contains(prompt, "<pasted_content") || strings.Contains(prompt, "</pasted_content>") {
+		open, close := strings.Index(prompt, "<pasted_content"), strings.Index(prompt, "</pasted_content")
+		openLineEnd := -1
+		if open >= 0 {
+			if relative := strings.IndexByte(prompt[open:], '\n'); relative >= 0 {
+				openLineEnd = open + relative
+			}
+		}
+		closeTag := "none"
+		if marker := strings.LastIndex(prompt, "</"); marker >= 0 {
+			end := marker + 2
+			for end < len(prompt) && end-marker < 34 && (prompt[end] >= 'a' && prompt[end] <= 'z' || prompt[end] == '_') {
+				end++
+			}
+			closeTag = prompt[marker+2 : end]
+		}
+		return prompt, fmt.Sprintf("pasted_unrecognized:o%d:c%d:n%d:s%d:t%s", open, close, openLineEnd, len(prompt)-close, closeTag)
+	}
+	return prompt, "raw"
 }
 
 // Decide delivers a remote approval decision ("accept" or "cancel") to the
@@ -311,12 +427,28 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 	command := quote(filepath.ToSlash(executable)) + " session report-claude-hook --config " + quote(filepath.ToSlash(configPath))
 	hooks := make(map[string]any)
-	for _, name := range []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd", "Elicitation", "ElicitationResult", "SubagentStop"} {
+	hookNames := []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd", "Elicitation", "ElicitationResult", "SubagentStop"}
+	if opts.EnableInterrupt {
+		hookNames = append(hookNames, "Interrupt")
+	}
+	for _, name := range hookNames {
 		timeout := 2
+		hookCommand := command
+		if name == "UserPromptSubmit" {
+			// Claude Code before v2.1.295 does not support onFailure:block.
+			// Exit 2 is documented to block a prompt on every supported
+			// version when the local verifier cannot be reached.
+			timeout = 10
+			hookCommand += " || exit 2"
+		}
 		if name == "PermissionRequest" && opts.RemoteApproval {
 			timeout = remoteHookTimeoutSeconds
 		}
-		hooks[name] = []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": timeout}}}}
+		hook := map[string]any{"type": "command", "command": hookCommand, "timeout": timeout}
+		if name == "UserPromptSubmit" && opts.BlockPromptFailure {
+			hook["onFailure"] = "block"
+		}
+		hooks[name] = []any{map[string]any{"hooks": []any{hook}}}
 	}
 	generatedSettings := map[string]any{"hooks": hooks}
 	if opts.DisableSuggestions {
@@ -368,7 +500,31 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			return
 		}
 		mu.Lock()
-		if next, emit := s.apply(event); emit {
+		if event.Name == "UserPromptSubmit" && s.guard != nil {
+			guard := s.guard
+			s.guard = nil
+			event.PromptID = guard.id
+			if s.session != "" && event.SessionID != s.session || event.PromptLength != guard.length || subtle.ConstantTimeCompare([]byte(event.PromptMAC), []byte(guard.mac)) != 1 {
+				s.base = bridge.InteractionIdle
+				next := s.current()
+				next.Evidence.Signal = "PromptRejected"
+				next.Evidence.PromptForm = event.PromptForm
+				next.Evidence.PromptLength = event.PromptLength
+				next.Evidence.PromptTrimLeadingMatch = event.TrimLeadingMAC != "" && subtle.ConstantTimeCompare([]byte(event.TrimLeadingMAC), []byte(guard.mac)) == 1
+				next.Evidence.PromptTrimTrailingMatch = event.TrimTrailingMAC != "" && subtle.ConstantTimeCompare([]byte(event.TrimTrailingMAC), []byte(guard.mac)) == 1
+				publish(next)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"decision": "block", "reason": "Bridgectl blocked a remote prompt whose submitted content changed", "hookSpecificOutput": map[string]any{"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": true}})
+				return
+			}
+			event.PromptVerified = true
+		}
+		next, emit := s.apply(event)
+		if emit {
+			next.Evidence.PromptVerified = event.PromptVerified
+			next.Evidence.PromptForm = event.PromptForm
+			next.Evidence.PromptLength = event.PromptLength
 			publish(next)
 		}
 		mu.Unlock()
@@ -528,7 +684,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 		close(done)
 	}()
 	ok = true
-	return &Observer{SettingsPath: settingsPath, ConfigPath: configPath, Updates: updates, Done: done, RemoteApprovalEnabled: opts.RemoteApproval, mu: &mu, state: s, publish: publish}, nil
+	return &Observer{SettingsPath: settingsPath, ConfigPath: configPath, Updates: updates, Done: done, RemoteApprovalEnabled: opts.RemoteApproval, promptKey: []byte(cfg.Token), mu: &mu, state: s, publish: publish}, nil
 }
 
 // Report forwards only whitelisted hook metadata to the local session observer.
@@ -573,11 +729,27 @@ func ReportTo(ctx context.Context, configPath string, input io.Reader, out io.Wr
 	var inputFields struct {
 		ToolInput json.RawMessage `json:"tool_input"`
 		Cwd       string          `json:"cwd"`
+		Prompt    *string         `json:"prompt"`
 	}
 	if err := json.Unmarshal(data, &inputFields); err != nil {
 		return errors.New("invalid hook input")
 	}
 	event.ToolKey = ""
+	if event.Name == "UserPromptSubmit" {
+		if inputFields.Prompt == nil {
+			return errors.New("prompt hook omitted submitted text")
+		}
+		content, form := normalizedSubmittedPrompt(*inputFields.Prompt)
+		event.PromptMAC = promptMAC([]byte(cfg.Token), content)
+		event.PromptLength = len(content)
+		event.PromptForm = form
+		if strings.HasSuffix(content, "\n") {
+			event.TrimTrailingMAC = promptMAC([]byte(cfg.Token), strings.TrimSuffix(content, "\n"))
+		}
+		if strings.HasPrefix(content, "\n") {
+			event.TrimLeadingMAC = promptMAC([]byte(cfg.Token), strings.TrimPrefix(content, "\n"))
+		}
+	}
 	if len(inputFields.ToolInput) > 0 {
 		var value any
 		decoder := json.NewDecoder(bytes.NewReader(inputFields.ToolInput))
@@ -633,6 +805,19 @@ func ReportTo(ctx context.Context, configPath string, input io.Reader, out io.Wr
 		return errors.New("local session observer unavailable")
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusOK && event.Name == "UserPromptSubmit" {
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2049))
+		var decision struct {
+			Decision string `json:"decision"`
+		}
+		if readErr != nil || len(body) > 2048 || json.Unmarshal(body, &decision) != nil || decision.Decision != "block" {
+			return errors.New("invalid prompt guard decision")
+		}
+		if _, err := out.Write(body); err != nil {
+			return errors.New("could not deliver prompt block decision")
+		}
+		return nil
+	}
 	if resp.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("local session observer returned HTTP %d", resp.StatusCode)
 	}
@@ -767,11 +952,13 @@ type pending struct {
 	registered bool
 }
 type state struct {
-	session string
-	prompt  string
-	base    bridge.InteractionStateValue
-	pending map[string]pending
-	tools   map[string]string
+	session        string
+	prompt         string
+	providerPrompt string
+	guard          *promptGuard
+	base           bridge.InteractionStateValue
+	pending        map[string]pending
+	tools          map[string]string
 	// waiters holds the hook helpers currently waiting for a remote decision,
 	// by pending request ID (remote-approval mode only).
 	waiters map[string]*waiter
@@ -795,7 +982,7 @@ func (s *state) keyFor(e Event) string {
 func (s *state) apply(e Event) (bridge.Interaction, bool) {
 	if e.Name == "SessionStart" && e.AgentID == "" {
 		if s.session != e.SessionID || e.Source != "compact" {
-			s.session, s.prompt, s.base = e.SessionID, "", bridge.InteractionIdle
+			s.session, s.prompt, s.providerPrompt, s.base = e.SessionID, "", "", bridge.InteractionIdle
 			clear(s.pending)
 			clear(s.tools)
 		}
@@ -808,8 +995,12 @@ func (s *state) apply(e Event) (bridge.Interaction, bool) {
 		}
 		if e.Name == "UserPromptSubmit" && e.AgentID == "" {
 			s.prompt = e.PromptID
+			s.providerPrompt = e.ProviderPromptID
 		}
 		if e.PromptID != "" && s.prompt != "" && e.PromptID != s.prompt {
+			return bridge.Interaction{}, false
+		}
+		if e.ProviderPromptID != "" && s.providerPrompt != "" && e.ProviderPromptID != s.providerPrompt {
 			return bridge.Interaction{}, false
 		}
 		toolKey := e.AgentID + "/" + e.Tool + "/" + e.ToolKey
@@ -838,6 +1029,13 @@ func (s *state) apply(e Event) (bridge.Interaction, bool) {
 			clear(s.pending)
 			clear(s.tools)
 			s.base = bridge.InteractionWorking
+		case "Interrupt":
+			if e.AgentID != "" {
+				return bridge.Interaction{}, false
+			}
+			clear(s.pending)
+			clear(s.tools)
+			s.base = bridge.InteractionIdle
 		case "PreToolUse":
 			s.base = bridge.InteractionWorking
 			if e.Tool == "AskUserQuestion" {

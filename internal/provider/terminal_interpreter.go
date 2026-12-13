@@ -40,7 +40,14 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 	}
 	// Menus can also have separator rows and a leading selection glyph.
 	// Require Claude's composer mode footer before any terminal control.
-	if bottom+1 >= len(lines) || !strings.Contains(lines[bottom+1], "shift+tab to cycle") {
+	if bottom+1 >= len(lines) {
+		return bridge.TerminalObservation{}
+	}
+	footer := lines[bottom+1]
+	composerFooter := strings.Contains(footer, "shift+tab to cycle") ||
+		strings.Contains(footer, "-- INSERT --") && strings.Contains(footer, "mode on") ||
+		strings.Contains(footer, "paste again to expand")
+	if !composerFooter {
 		return bridge.TerminalObservation{}
 	}
 	parts := append([]string(nil), lines[first:bottom]...)

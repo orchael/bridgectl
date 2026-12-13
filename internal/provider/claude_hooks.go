@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,8 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 		}
 	}
 	observerCtx, cancel := context.WithCancel(ctx)
-	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled(), DisableSuggestions: true})
+	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled(), DisableSuggestions: true,
+		EnableInterrupt: claudeSupportsInterrupt(ctx, cmd.Path, cmd.Env), BlockPromptFailure: claudeVersionAtLeast(ctx, cmd.Path, cmd.Env, 295)})
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("claude session hooks: %w", err)
@@ -80,6 +82,52 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 const ClaudeRemoteApprovalEnv = "BRIDGECTL_CLAUDE_REMOTE_APPROVAL"
 
 func claudeRemoteApprovalEnabled() bool { return os.Getenv(ClaudeRemoteApprovalEnv) != "0" }
+
+func claudeSupportsInterrupt(ctx context.Context, binary string, env []string) bool {
+	return claudeVersionAtLeast(ctx, binary, env, 335)
+}
+
+func claudeVersionAtLeast(ctx context.Context, binary string, env []string, minimumPatch int) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(probeCtx, binary, "--version")
+	probe.Env = env
+	output, err := probe.Output()
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(string(output))
+	if len(fields) == 0 {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(fields[0], "v"), ".")
+	if len(parts) < 3 {
+		return false
+	}
+	major, majorErr := strconv.Atoi(parts[0])
+	minor, minorErr := strconv.Atoi(parts[1])
+	patch, patchErr := strconv.Atoi(parts[2])
+	return majorErr == nil && minorErr == nil && patchErr == nil && (major > 2 || major == 2 && (minor > 1 || minor == 1 && patch >= minimumPatch))
+}
+
+func (p *ClaudeHooksProvider) ArmTerminalPrompt(sessionID, promptID, content string) error {
+	p.mu.Lock()
+	o := p.sessions[sessionID]
+	p.mu.Unlock()
+	if o == nil {
+		return bridge.ErrTerminalStateUnknown
+	}
+	return o.ArmPrompt(promptID, content)
+}
+
+func (p *ClaudeHooksProvider) CancelTerminalPrompt(sessionID, promptID string) {
+	p.mu.Lock()
+	o := p.sessions[sessionID]
+	p.mu.Unlock()
+	if o != nil {
+		o.CancelPrompt(promptID)
+	}
+}
 
 // DecideApproval delivers a remote decision to the session's waiting hook
 // helper. The observer refuses it unless a helper is waiting for exactly this
@@ -172,8 +220,10 @@ func (p *ClaudeHooksProvider) ObserveTerminal(snapshot bridge.TerminalSnapshot) 
 	return claudeTerminalInterpreter(snapshot)
 }
 
-// Esc is Claude Code's documented stop-turn key in interactive mode.
-func (p *ClaudeHooksProvider) TerminalInterruptSequence(string) []byte { return []byte{0x1b} }
+// Ctrl+C is handled as a stop-turn request by Claude Code's interactive
+// terminal. A lone Esc can be consumed as the start of a terminal key
+// sequence while Claude streams output, leaving the turn running.
+func (p *ClaudeHooksProvider) TerminalInterruptSequence(string) []byte { return []byte{0x03} }
 
 func (p *ClaudeHooksProvider) TerminalControlEnabled(sessionID string) bool {
 	p.mu.Lock()
