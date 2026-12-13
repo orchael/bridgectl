@@ -15,6 +15,10 @@ import (
 func TestCodexDirectUsesPrivateSocket(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	t.Setenv("CODEX_HOME", t.TempDir())
+	// BuildCommand validates auth but this test never starts Codex or sends a
+	// provider request. Use a disposable placeholder so CI needs no credential.
+	t.Setenv("CODEX_API_KEY", "test-key-not-used")
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
