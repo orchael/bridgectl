@@ -219,10 +219,19 @@ func normalizedSubmittedPrompt(prompt string) (string, string) {
 // when nothing is waiting: remote approval is off, the request was already
 // answered (locally or remotely), or it timed out.
 func (o *Observer) Decide(pendingID, decision string) error {
+	return o.DecideContext(context.Background(), pendingID, decision)
+}
+
+// DecideContext does not consume a waiting hook after the caller's deadline.
+func (o *Observer) DecideContext(ctx context.Context, pendingID, decision string) error {
 	if decision != "accept" && decision != "cancel" {
 		return bridge.ErrInvalidResponse
 	}
 	o.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return err
+	}
 	w := o.state.takeWaiter(pendingID)
 	if w == nil {
 		o.mu.Unlock()
@@ -241,11 +250,22 @@ func (o *Observer) Decide(pendingID, decision string) error {
 		return nil
 	case <-time.After(5 * time.Second):
 		return errDecisionUnconfirmed
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
 func (o *Observer) AnswerQuestion(requestID string, answers []string) error {
+	return o.AnswerQuestionContext(context.Background(), requestID, answers)
+}
+
+// AnswerQuestionContext keeps an expired response from consuming a waiter.
+func (o *Observer) AnswerQuestionContext(ctx context.Context, requestID string, answers []string) error {
 	o.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return err
+	}
 	pending := o.pendingQuestionLocked("")
 	if pending == nil || pending.ID != requestID || len(answers) == 0 || (!pending.MultipleChoice && len(answers) != 1) {
 		o.mu.Unlock()
@@ -264,6 +284,10 @@ func (o *Observer) AnswerQuestion(requestID string, answers []string) error {
 			return bridge.ErrInvalidResponse
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return err
+	}
 	w := o.state.takeWaiter(requestID)
 	if w == nil {
 		o.mu.Unlock()
@@ -279,6 +303,8 @@ func (o *Observer) AnswerQuestion(requestID string, answers []string) error {
 		return nil
 	case <-time.After(5 * time.Second):
 		return errDecisionUnconfirmed
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

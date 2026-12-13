@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +148,53 @@ func (*terminalControlProbe) ObserveTerminal(snapshot TerminalSnapshot) Terminal
 }
 
 type ghostControlProbe struct{ terminalControlProbe }
+
+func TestTerminalInterruptCancelledWhileWaitingForInputLockWritesNothing(t *testing.T) {
+	sup, _, _ := newAgentControlTestSupervisor(t)
+	ms := sup.sessions["s"]
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := read.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := write.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Error(err)
+		}
+	})
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Working\r\n❯ "), Cols: 80, Rows: 24})
+	ms.provider = &terminalControlProbe{}
+	ms.ptmx = write
+	ms.screen = screen
+	ms.info.Cols, ms.info.Rows = 80, 24
+	ms.info.Interaction = Interaction{State: InteractionWorking}
+	ms.terminalTurn = &terminalTurnCorrelation{turnID: "turn"}
+	ms.inputMu.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := sup.InterruptTurnWithReceipt(ctx, "s", "turn")
+		done <- err
+	}()
+	cancel()
+	ms.inputMu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expired interrupt = %v", err)
+	}
+	if ms.terminalTurn.interruptRequested {
+		t.Fatal("expired interrupt marked turn as interrupted")
+	}
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if n, err := read.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("expired interrupt wrote PTY byte: n=%d byte=%#x err=%v", n, b[0], err)
+	}
+}
 
 func (*ghostControlProbe) ObserveTerminal(TerminalSnapshot) TerminalObservation {
 	return TerminalObservation{ComposerRecognized: true}

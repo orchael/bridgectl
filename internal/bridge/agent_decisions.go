@@ -138,6 +138,9 @@ func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentAppro
 	}
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return AgentApprovalDecision{}, err
+	}
 	if previous, found, err := store.GetAgentDecision(request.SessionID, request.RequestID); err != nil {
 		return AgentApprovalDecision{}, err
 	} else if found {
@@ -173,6 +176,9 @@ func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentAppro
 	if !allowed {
 		return AgentApprovalDecision{}, ErrRemoteResponseUnsupported
 	}
+	if err := ctx.Err(); err != nil {
+		return AgentApprovalDecision{}, err
+	}
 	decision, claimed, err := store.ClaimAgentDecision(request)
 	if err != nil || !claimed {
 		return decision, err
@@ -180,6 +186,9 @@ func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentAppro
 	decision.Status, decision.Code = "delivery_unknown", "delivery_unknown"
 	if err := store.UpdateAgentDecision(decision); err != nil {
 		return decision, err
+	}
+	if err := ctx.Err(); err != nil {
+		return decision, err // Claimed but never dispatched; retain conservative unknown state.
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

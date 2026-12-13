@@ -193,14 +193,14 @@ func (p *ClaudeHooksProvider) CancelTerminalPrompt(sessionID, promptID string) {
 // DecideApproval delivers a remote decision to the session's waiting hook
 // helper. The observer refuses it unless a helper is waiting for exactly this
 // request, so a request already answered in the terminal is never re-answered.
-func (p *ClaudeHooksProvider) DecideApproval(_ context.Context, sessionID, pendingID, decision string) error {
+func (p *ClaudeHooksProvider) DecideApproval(ctx context.Context, sessionID, pendingID, decision string) error {
 	p.mu.Lock()
 	o := p.sessions[sessionID]
 	p.mu.Unlock()
 	if o == nil {
 		return bridge.ErrPendingRequestMismatch
 	}
-	return o.Decide(pendingID, decision)
+	return o.DecideContext(ctx, pendingID, decision)
 }
 
 // Legacy hook approvals remain available through the interactive API, but the
@@ -241,7 +241,7 @@ func (p *ClaudeHooksProvider) GetAgentPendingRequest(sessionID string) (*bridge.
 	return question, nil
 }
 
-func (p *ClaudeHooksProvider) AnswerExactQuestion(_ context.Context, sessionID, requestID string, revision uint64, digest string, answers []string) error {
+func (p *ClaudeHooksProvider) AnswerExactQuestion(ctx context.Context, sessionID, requestID string, revision uint64, digest string, answers []string) error {
 	p.mu.Lock()
 	o := p.sessions[sessionID]
 	p.mu.Unlock()
@@ -253,10 +253,10 @@ func (p *ClaudeHooksProvider) AnswerExactQuestion(_ context.Context, sessionID, 
 		(!pending.ExpiresAt.IsZero() && !pending.ExpiresAt.After(time.Now())) {
 		return bridge.ErrStaleAgentRequest
 	}
-	return o.AnswerQuestion(requestID, answers)
+	return o.AnswerQuestionContext(ctx, requestID, answers)
 }
 
-func (p *ClaudeHooksProvider) DecideExactApproval(_ context.Context, sessionID, requestID string, revision uint64, digest, decision string) error {
+func (p *ClaudeHooksProvider) DecideExactApproval(ctx context.Context, sessionID, requestID string, revision uint64, digest, decision string) error {
 	p.mu.Lock()
 	o := p.sessions[sessionID]
 	p.mu.Unlock()
@@ -270,9 +270,9 @@ func (p *ClaudeHooksProvider) DecideExactApproval(_ context.Context, sessionID, 
 	}
 	switch decision {
 	case "approve_once":
-		return o.Decide(requestID, "accept")
+		return o.DecideContext(ctx, requestID, "accept")
 	case "reject":
-		return o.Decide(requestID, "cancel")
+		return o.DecideContext(ctx, requestID, "cancel")
 	default:
 		return bridge.ErrInvalidResponse
 	}

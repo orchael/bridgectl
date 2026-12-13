@@ -2,6 +2,8 @@ module github.com/orchael/bridgectl
 
 go 1.26.0
 
+retract v1.12.0 // Automation created this unreleased tag before an approval deadline race was found.
+
 require (
 	github.com/aws/aws-sdk-go-v2 v1.47.0
 	github.com/aws/aws-sdk-go-v2/config v1.32.16
