@@ -12,6 +12,33 @@ import (
 	"github.com/orchael/bridgectl/internal/bridge"
 )
 
+func TestCancelledTurnRPCWaitingForClientLockCreatesNoInFlightState(t *testing.T) {
+	for _, interrupt := range []bool{false, true} {
+		t.Run(map[bool]string{false: "start", true: "interrupt"}[interrupt], func(t *testing.T) {
+			client := &ResponseClient{state: observerState{threadID: "thread"}}
+			client.mu.Lock()
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() {
+				if interrupt {
+					done <- client.Interrupt(ctx, "turn")
+				} else {
+					_, err := client.StartTurn(ctx, "hello")
+					done <- err
+				}
+			}()
+			cancel()
+			client.mu.Unlock()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatalf("expired turn RPC = %v", err)
+			}
+			if client.promptInFlight || client.interruptInFlight || len(client.instructionResults) != 0 {
+				t.Fatal("expired turn RPC reserved in-flight state")
+			}
+		})
+	}
+}
+
 func TestMAR95ActivityPrivacyAndThreadBinding(t *testing.T) {
 	c := &ResponseClient{state: observerState{threadID: "owner"}}
 	for _, kind := range []string{"reasoning", "agentMessage", "commandExecution", "fileChange", "mcpToolCall"} {

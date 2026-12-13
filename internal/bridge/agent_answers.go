@@ -182,6 +182,9 @@ func (s *Supervisor) AnswerAgentQuestion(ctx context.Context, request AgentQuest
 	}
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return AgentQuestionAnswer{}, err
+	}
 	if prior, found, err := store.GetAgentAnswer(request.SessionID, request.RequestID); err != nil {
 		return AgentQuestionAnswer{}, err
 	} else if found {
@@ -214,6 +217,9 @@ func (s *Supervisor) AnswerAgentQuestion(ctx context.Context, request AgentQuest
 	if err := validateAgentAnswers(pending, request.Answers); err != nil {
 		return AgentQuestionAnswer{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return AgentQuestionAnswer{}, err
+	}
 	answers := append([]string(nil), request.Answers...)
 	answer, claimed, err := store.ClaimAgentAnswer(request)
 	if err != nil || !claimed {
@@ -222,6 +228,9 @@ func (s *Supervisor) AnswerAgentQuestion(ctx context.Context, request AgentQuest
 	answer.Status, answer.Code = "delivery_unknown", "delivery_unknown"
 	if err := store.UpdateAgentAnswer(answer); err != nil {
 		return answer, err
+	}
+	if err := ctx.Err(); err != nil {
+		return answer, err // Claimed but never dispatched; retain conservative unknown state.
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

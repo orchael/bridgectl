@@ -176,6 +176,9 @@ func (s *Supervisor) InterruptTurnWithReceipt(ctx context.Context, sessionID, tu
 	defer ms.inputMu.Unlock()
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return InterruptReceipt{}, err
+	}
 	if ms.recovered {
 		return InterruptReceipt{}, ErrSessionRecoveryUnavailable
 	}
@@ -202,6 +205,9 @@ func (s *Supervisor) InterruptTurnWithReceipt(ctx context.Context, sessionID, tu
 			return InterruptReceipt{}, ErrTerminalStateUnknown
 		}
 		sequence := interrupter.TerminalInterruptSequence(sessionID)
+		if err := ctx.Err(); err != nil {
+			return InterruptReceipt{}, err
+		}
 		n, err := ms.ptmx.Write(sequence)
 		if err != nil || n != len(sequence) {
 			return InterruptReceipt{}, ErrTerminalStateUnknown

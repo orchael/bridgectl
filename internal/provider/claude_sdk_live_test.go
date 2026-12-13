@@ -133,8 +133,7 @@ ready:
 	}
 }
 
-func TestIssue361RealClaudeSDKQuestionAndApproval(t *testing.T) {
-	t.Skip("SDK exact approvals are disabled until effective Bash cwd can be verified; use interactive Claude approval smoke tests")
+func TestIssue361RealClaudeSDKQuestion(t *testing.T) {
 	if os.Getenv("AGENT361_CLAUDE_LIVE") != "1" {
 		t.Skip("set AGENT361_CLAUDE_LIVE=1 with API-billed credentials")
 	}
@@ -243,24 +242,6 @@ ready:
 		t.Fatalf("answer question: %v", err)
 	}
 	waitTurn(questionTurn)
-	rejectTurn := start("reject", "For a permission test, use the Bash tool to run exactly python3 -c 'print(\"BLUE\")'. Wait for tool permission. If rejected, report that and stop. Do not run other commands.")
-	reject := waitPending(bridge.PendingRequestApproval)
-	if reject.Command == "" || reject.Digest == "" || len(reject.AvailableDecisions) == 0 {
-		t.Fatalf("approval detail: %+v", reject)
-	}
-	if err := p.DecideExactApproval(ctx, cfg.SessionID, reject.ID, reject.Revision, reject.Digest, "reject"); err != nil {
-		t.Fatalf("reject approval: %v", err)
-	}
-	waitTurn(rejectTurn)
-	approveTurn := start("approve", "For a permission test, use the Bash tool to run exactly python3 -c 'print(\"GREEN\")'. Wait for tool permission, then briefly report the result. Do not run other commands.")
-	approve := waitPending(bridge.PendingRequestApproval)
-	if approve.ID == reject.ID || approve.Digest == "" {
-		t.Fatalf("approval not a fresh request: %+v", approve)
-	}
-	if err := p.DecideExactApproval(ctx, cfg.SessionID, approve.ID, approve.Revision, approve.Digest, "approve_once"); err != nil {
-		t.Fatalf("approve once: %v", err)
-	}
-	waitTurn(approveTurn)
 }
 
 func TestIssue361RealClaudeSDKFirstApproval(t *testing.T) {

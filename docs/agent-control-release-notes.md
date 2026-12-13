@@ -1,9 +1,11 @@
-# Agent control release notes (planned v1.12.0)
+# Agent control release notes (planned v1.12.1)
 
-The next minor release introduces the provider-neutral agent-control protocol
-for Bridge #93 and bridgectl #361. The release automation selects the final
-version from the latest published tag; verify that it remains v1.12.0 before
-publishing these notes.
+The next patch release introduces the provider-neutral agent-control protocol
+for Bridge #93 and bridgectl #361. Automation created a v1.12.0 source tag,
+but publication was canceled after a review found a response-deadline race.
+That tag did not have a GitHub release or apt package and is retracted in the
+module. The release automation selects the final version from the latest tag;
+verify that it selects v1.12.1 before publishing these notes.
 
 ## Highlights
 

@@ -212,6 +212,69 @@ func TestRemoteApprovalDecisions(t *testing.T) {
 	}
 }
 
+func TestCancelledRemoteApprovalKeepsHookPending(t *testing.T) {
+	o, cancel := remoteObserver(t)
+	defer cancel()
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- ReportTo(context.Background(), o.ConfigPath, strings.NewReader(permissionInput("python3 -c 'print(1)'")), &out)
+	}()
+	u := nextUpdate(t, o)
+	if u.Pending == nil {
+		t.Fatal("approval request missing")
+	}
+	o.mu.Lock()
+	ctx, cancelDecision := context.WithCancel(context.Background())
+	attempt := make(chan error, 1)
+	go func() { attempt <- o.DecideContext(ctx, u.Pending.ID, "accept") }()
+	cancelDecision()
+	o.mu.Unlock()
+	if err := <-attempt; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expired decision = %v", err)
+	}
+	if pending := o.PendingExact("s"); pending == nil || pending.ID != u.Pending.ID {
+		t.Fatalf("cancelled decision consumed hook request: %+v", pending)
+	}
+	if err := o.Decide(u.Pending.ID, "cancel"); err != nil {
+		t.Fatalf("valid rejection after cancelled attempt: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelledRemoteQuestionKeepsHookPending(t *testing.T) {
+	o, cancel := remoteObserver(t)
+	defer cancel()
+	input := `{"session_id":"s","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_use_id":"tool-q","tool_input":{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":false}]}}`
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- ReportTo(context.Background(), o.ConfigPath, strings.NewReader(input), &out) }()
+	u := nextUpdate(t, o)
+	if u.Pending == nil {
+		t.Fatal("question request missing")
+	}
+	o.mu.Lock()
+	ctx, cancelAnswer := context.WithCancel(context.Background())
+	attempt := make(chan error, 1)
+	go func() { attempt <- o.AnswerQuestionContext(ctx, u.Pending.ID, []string{"Blue"}) }()
+	cancelAnswer()
+	o.mu.Unlock()
+	if err := <-attempt; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expired answer = %v", err)
+	}
+	if pending := o.PendingQuestion("s"); pending == nil || pending.ID != u.Pending.ID {
+		t.Fatalf("cancelled answer consumed hook request: %+v", pending)
+	}
+	if err := o.AnswerQuestion(u.Pending.ID, []string{"Green"}); err != nil {
+		t.Fatalf("valid answer after expired attempt: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The person answered in the terminal: Claude Code kills the hook, which the
 // observer sees as the waiter's request ending. A late remote decision is refused.
 func TestRemoteApprovalLocalAnswerWins(t *testing.T) {

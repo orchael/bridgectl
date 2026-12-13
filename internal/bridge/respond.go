@@ -69,6 +69,9 @@ func (s *Supervisor) pendingOperation(ctx context.Context, sessionID, pendingID,
 	}
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if ms.recovered {
 		return ErrSessionRecoveryUnavailable
 	}

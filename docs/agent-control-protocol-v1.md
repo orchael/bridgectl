@@ -297,6 +297,12 @@ report the denied tool as a `turn.interrupted` result; Bridge must not treat the
 approval rejection as successful external task completion. Pending
 Codex relay events retain request identity without command or question text;
 Bridge retrieves those details from the live pending-request operation.
+Expired controller contexts are checked after acquiring session, provider and
+hook locks, before claiming a prompt, answer or decision, and immediately
+before terminal paste, submit and interrupt writes. A context that expires
+after a durable claim but before provider dispatch leaves a conservative
+`delivery_unknown` ledger entry when cancellation is observed before the
+call; Bridge must reconcile it before retry.
 
 Bridge #93 should expose the same MCP tools for native and translated
 sessions, use `verification` and delivery state in its UI and supervisor,

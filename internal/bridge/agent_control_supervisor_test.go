@@ -56,6 +56,78 @@ func newAgentControlTestSupervisor(t *testing.T) (*Supervisor, *BoltSessionStore
 	return sup, store, provider
 }
 
+func TestAgentPromptCancelledWhileWaitingForInputLockIsNotClaimed(t *testing.T) {
+	sup, store, provider := newAgentControlTestSupervisor(t)
+	ms := sup.sessions["s"]
+	ms.inputMu.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := sup.SendAgentPrompt(ctx, AgentPrompt{SessionID: "s", PromptID: "queued", TaskID: "task", IdempotencyKey: "key", Content: "hello"})
+		done <- err
+	}()
+	cancel()
+	ms.inputMu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expired prompt = %v", err)
+	}
+	if _, err := store.GetAgentPrompt("s", "queued"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expired prompt was durably claimed: %v", err)
+	}
+	if provider.prompts != 0 {
+		t.Fatalf("expired prompt reached provider %d times", provider.prompts)
+	}
+}
+
+func TestAgentControlCancelledWhileWaitingForSessionLockDoesNotRespond(t *testing.T) {
+	t.Run("approval", func(t *testing.T) {
+		sup, store, provider := newAgentControlTestSupervisor(t)
+		digest := strings.Repeat("a", 64)
+		provider.pending = &AgentPendingRequest{ID: "approval", Revision: 1, Digest: digest, Type: PendingRequestApproval,
+			SessionID: "s", AvailableDecisions: []string{"approve_once", "reject"}}
+		ms := sup.sessions["s"]
+		ms.mu.Lock()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, err := sup.DecideAgentApproval(ctx, AgentApprovalDecision{SessionID: "s", RequestID: "approval", Revision: 1,
+				Digest: digest, Decision: "approve_once", IdempotencyKey: "key"})
+			done <- err
+		}()
+		cancel()
+		ms.mu.Unlock()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("expired approval = %v", err)
+		}
+		if _, found, err := store.GetAgentDecision("s", "approval"); err != nil || found || provider.decisions != 0 {
+			t.Fatalf("expired approval claimed or delivered: found=%t calls=%d err=%v", found, provider.decisions, err)
+		}
+	})
+	t.Run("question", func(t *testing.T) {
+		sup, store, provider := newAgentControlTestSupervisor(t)
+		digest := strings.Repeat("b", 64)
+		provider.pending = &AgentPendingRequest{ID: "question", Revision: 1, Digest: digest, Type: PendingRequestInput,
+			SessionID: "s", Choices: []string{"Yes", "No"}}
+		ms := sup.sessions["s"]
+		ms.mu.Lock()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, err := sup.AnswerAgentQuestion(ctx, AgentQuestionAnswer{SessionID: "s", RequestID: "question", Revision: 1,
+				Digest: digest, Answers: []string{"Yes"}, IdempotencyKey: "key"})
+			done <- err
+		}()
+		cancel()
+		ms.mu.Unlock()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("expired answer = %v", err)
+		}
+		if _, found, err := store.GetAgentAnswer("s", "question"); err != nil || found || provider.answers != 0 {
+			t.Fatalf("expired answer claimed or delivered: found=%t calls=%d err=%v", found, provider.answers, err)
+		}
+	})
+}
+
 func TestAgentControlPromptLifecycleAndWriterFence(t *testing.T) {
 	sup, store, provider := newAgentControlTestSupervisor(t)
 	request := AgentPrompt{SessionID: "s", PromptID: "prompt-1", TaskID: "task-1", IdempotencyKey: "key-1", Content: "Review the code"}
