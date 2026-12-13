@@ -129,6 +129,13 @@ reachable again. These events have `source=observation` and
 `verification=observed_transition`; they are not native provider
 acknowledgements. A running turn has an unknown result during transport loss
 until a terminal provider event can be replayed.
+For Claude SDK Bash approvals, bridgectl sets
+`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` in the SDK subprocess and binds
+the fixed project directory into each request digest. This supported Claude
+setting resets the effective Bash working directory after every command;
+without it, a successful `cd` could make a later relative command execute
+from a different directory than the approval displays. The SDK adapter passes
+the enforced environment explicitly to the provider process.
 
 The event vocabulary is `session.started`, `session.ready`,
 `session.disconnected`, `session.reconnected`, `session.stopped`,

@@ -155,9 +155,9 @@ func (p *ClaudeSDKProvider) BuildCommand(ctx context.Context, cfg bridge.Session
 		env = FilterEnv(os.Environ())
 	}
 	// The SDK must use API-billed credentials, never a subscription login.
-	filtered := make([]string, 0, len(env)+5)
+	filtered := make([]string, 0, len(env)+6)
 	for _, entry := range env {
-		if !strings.HasPrefix(entry, "CLAUDE_CODE_OAUTH_TOKEN=") {
+		if !strings.HasPrefix(entry, "CLAUDE_CODE_OAUTH_TOKEN=") && !strings.HasPrefix(entry, "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=") {
 			filtered = append(filtered, entry)
 		}
 	}
@@ -169,7 +169,8 @@ func (p *ClaudeSDKProvider) BuildCommand(ctx context.Context, cfg bridge.Session
 		return nil, errors.New("claude SDK structured mode requires API-billed Anthropic, Bedrock or Vertex credentials")
 	}
 	filtered = append(filtered, "BRIDGECTL_CLAUDE_SDK_MODULE_ROOT="+root, "BRIDGECTL_CLAUDE_SDK_TOKEN="+token,
-		fmt.Sprintf("BRIDGECTL_CLAUDE_SDK_PORT=%d", port), "BRIDGECTL_CLAUDE_SDK_CWD="+cfg.RepoPath)
+		fmt.Sprintf("BRIDGECTL_CLAUDE_SDK_PORT=%d", port), "BRIDGECTL_CLAUDE_SDK_CWD="+cfg.RepoPath,
+		"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1")
 	filtered = append(filtered, "BRIDGECTL_CLAUDE_SDK_OPTIONS="+string(encodedOptions))
 	if model := cfg.Options["model"]; model != "" && len(model) <= 256 {
 		filtered = append(filtered, "BRIDGECTL_CLAUDE_SDK_MODEL="+model)

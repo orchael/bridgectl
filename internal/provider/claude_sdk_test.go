@@ -246,13 +246,14 @@ func TestClaudeSDKLaunchRequiresBillingAndPreservesPreset(t *testing.T) {
 	if _, err := provider.BuildCommand(ctx, base); err == nil || !strings.Contains(err.Error(), "API-billed") {
 		t.Fatalf("subscription-only launch = %v", err)
 	}
-	base.Env = append(base.Env, "ANTHROPIC_API_KEY=example-test-key")
+	base.Env = append(base.Env, "ANTHROPIC_API_KEY=example-test-key", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=0")
 	command, err := provider.BuildCommand(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(command.Env, "\n")
-	if strings.Contains(joined, "CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(joined, "BRIDGECTL_CLAUDE_PERMISSION_MODE=plan") || !strings.Contains(joined, "BRIDGECTL_CLAUDE_SDK_MODEL=test-model") {
+	if strings.Contains(joined, "CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(joined, "BRIDGECTL_CLAUDE_PERMISSION_MODE=plan") || !strings.Contains(joined, "BRIDGECTL_CLAUDE_SDK_MODEL=test-model") ||
+		envValue(command.Env, "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR") != "1" {
 		t.Fatal("launch lost auth or preset isolation")
 	}
 	if provider.Binary() != "node" {

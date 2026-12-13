@@ -9,7 +9,7 @@ request's `available_decisions` before presenting an operation.
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code interactive PTY + hooks | Remote bracketed-paste prompts require v2.1.295+, an installed `onFailure=block` hook and an observed SessionStart; final assistant message from `Stop` | One `AskUserQuestion` via exact hook callback (choice, multi-choice, free text) | Bash `PermissionRequest` only; exact command/cwd digest, approve once or reject | Remote Ctrl+C requires remote prompt capability; v2.1.335+ `Interrupt` hook confirms cancellation, while older supported versions use terminal reconciliation | 1024-event bridgectl journal when durable store is active | No: PTY and hook listener cannot be reattached after bridgectl restart |
 | Claude Agent SDK structured | Streaming, multi-turn, assistant text and result | One `AskUserQuestion` callback at a time; choice, multi-choice, free text | `Bash` callback only, exact input digest, allow once or deny | SDK `interrupt()` for active turn | 1024-event bridgectl journal while process lives | No: SDK process and callback cannot be reattached after bridgectl restart |
-| Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question | Supported command approvals only | Exact active turn | Conditional 1024-event journal when durable storage and event sink are active; relay process owns live responses | No |
+| Codex interactive TUI relay | Bounded app-server activity, follow-up prompt while idle | One non-secret `requestUserInput` question when `default_mode_request_user_input` is explicitly enabled or observed | Supported command approvals only | Exact active turn | Conditional 1024-event journal when durable storage and event sink are active; relay process owns live responses | No |
 | Codex direct structured app-server | Provider item/turn events, follow-up prompt while idle | One non-secret `requestUserInput` question when `default_mode_request_user_input` is explicitly enabled or a question has been observed | Complete provider command request with cwd, scope, reason, digest and supported decisions | Exact active turn | 1024-event bridgectl journal while process lives | No: owning app-server process is tied to bridgectl session |
 | OpenCode | Existing observation | No adapter | No adapter | No remote control adapter | No | No |
 
@@ -37,6 +37,11 @@ The Claude SDK adapter only acknowledges a prompt after model output or a tool
 callback proves the SDK consumed it. An HTTP response from its local adapter
 only means delivered. Claude's callback resolution does not prove that a tool
 was executed, so no provider acknowledgement is reported for that response.
+For SDK Bash approvals, bridgectl enforces Claude's supported
+`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` setting in the child process.
+The project directory appears in the pending request and its digest. This
+prevents a successful earlier `cd` from changing the base directory of a
+later relative command without a corresponding approval change.
 
 `control_level` is `partial` for both structured modes because callback scope,
 restart recovery and some provider operations are limited. Unsupported

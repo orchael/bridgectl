@@ -33,6 +33,10 @@ function boundedText(value) {
 function digest(value) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 
 export function createAdapter({ query, cwd, token, permissionMode = 'default', sdkOptions = {} }) {
+  // Claude otherwise carries a successful Bash `cd` into later tool calls.
+  // Bind every remote approval to this fixed project directory and require
+  // the supported CLI setting that resets Bash there after each command.
+  const projectCwd = resolve(cwd);
   // Streaming input is lazy: the SDK may not emit init until the first user
   // message. The sidecar is ready to accept that message once its queue exists.
   let ready = true;
@@ -100,11 +104,11 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
       choices: isQuestion && supported ? (questions[0].options || []).map(o => o.label).filter(x => typeof x === 'string') : [],
       multipleChoice: isQuestion && supported ? questions[0].multiSelect === true : false,
       freeTextSupported: isQuestion && supported,
-      command: !isQuestion && supported ? input.command : '', workingDirectory: cwd,
+      command: !isQuestion && supported ? input.command : '', workingDirectory: projectCwd,
       permissionScope: !isQuestion ? inputJSON.slice(0, 16384) : '',
       justification: !isQuestion && typeof input.description === 'string' ? input.description : '',
       availableDecisions: !isQuestion && supported ? ['approve_once', 'reject'] : [] };
-    request.digest = digest({ toolName, input, turnId: current.turnId });
+    request.digest = digest({ toolName, input, turnId: current.turnId, workingDirectory: projectCwd });
     pending = request;
     emit(isQuestion ? 'question.requested' : 'approval.requested', 'provider', { toolName }, current);
     try {
@@ -124,7 +128,9 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
     } finally { pending = null; }
   }
 
-  const sdk = query({ prompt: messages(), options: { ...sdkOptions, cwd, permissionMode: sdkOptions.permissionMode || permissionMode,
+  const sdk = query({ prompt: messages(), options: { ...sdkOptions, cwd: projectCwd,
+    env: { ...process.env, ...sdkOptions.env, CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' },
+    permissionMode: sdkOptions.permissionMode || permissionMode,
     model: process.env.BRIDGECTL_CLAUDE_SDK_MODEL || sdkOptions.model || undefined, canUseTool, includePartialMessages: true,
     settingSources: sdkOptions.settingSources || ['user', 'project', 'local'] } });
   emit('session.ready', 'bridgectl');

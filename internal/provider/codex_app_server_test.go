@@ -59,6 +59,26 @@ func TestCodexAppServer_BuildCommand_MissingBinary(t *testing.T) {
 	}
 }
 
+func TestCodexRelayForwardsExplicitQuestionFeature(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("CODEX_API_KEY", "test-key-not-used")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewCodexAppServerProvider(StdioConfig{ProviderID: "codex", Binary: binary, StartupProbe: "none",
+		DefaultArgs: []string{"--enable", "default_mode_request_user_input"}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app, _, err := p.launchCommands(ctx, bridge.SessionConfig{SessionID: "questions", RepoPath: t.TempDir()}, "unix:///tmp/test.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !codexQuestionFeatureEnabled(app.Args) {
+		t.Fatalf("explicitly enabled question feature was lost before relay startup: %q", app.Args)
+	}
+}
+
 func TestFreeLocalPort_ReturnsUsablePort(t *testing.T) {
 	port, err := freeLocalPort()
 	if err != nil {

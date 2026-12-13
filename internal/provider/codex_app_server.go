@@ -81,6 +81,7 @@ func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 	if err != nil {
 		return nil, err
 	}
+	questionsEnabled := codexQuestionFeatureEnabled(appServerCmd.Args)
 	if len(cfg.SecretWrapper) > 0 {
 		args := append(append([]string(nil), cfg.SecretWrapper[1:]...), appServerCmd.Path)
 		args = append(args, appServerCmd.Args[1:]...)
@@ -114,6 +115,7 @@ func (p *CodexAppServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 		_ = appServerCmd.Wait()
 		return nil, err
 	}
+	observer.SetQuestionSupport(questionsEnabled)
 	p.mu.Lock()
 	p.sessions[cfg.SessionID] = &codexAppServerSession{endpoint: endpoint, cmd: appServerCmd, observer: observer}
 	p.mu.Unlock()

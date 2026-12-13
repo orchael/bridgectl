@@ -34,7 +34,8 @@ publishing these notes.
 - The optional Claude Agent SDK adapter remains available as a structured
   alternative. It requires Node.js 24+, the pinned SDK package, and separately
   billed Anthropic, Bedrock or Vertex credentials. Ordinary Claude supervision
-  needs none of these extra requirements.
+  needs none of these extra requirements. SDK Bash approvals pin the project
+  working directory and bind it into the exact request digest.
 - A durable, bounded event journal and prompt and response ledgers support
   cursor replay, gap reporting, idempotency and explicit unknown delivery.
   Approval decisions bind to the exact request ID, revision and digest, and

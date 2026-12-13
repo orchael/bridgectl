@@ -1,16 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { createAdapter, readBody } from './claude_sdk_adapter.mjs';
 
 function fakeQuery({ prompt, options }) {
   let interrupted = false;
+  let simulatedShellCwd = options.cwd;
   const stream = (async function* () {
     yield { type: 'system', subtype: 'init', session_id: 'sdk-session' };
     for await (const user of prompt) {
       if (user.message.content === 'approve' || user.message.content === 'reject') {
+        assert.equal(simulatedShellCwd, options.cwd, 'successful cd must not carry into an approved command');
         const decision = await options.canUseTool('Bash', { command: 'python3 -c "print(1)"', description: 'Run check' }, { signal: new AbortController().signal });
         yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: decision.behavior }] } };
+      } else if (user.message.content === 'cd subdir') {
+        simulatedShellCwd = options.env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR === '1' ? options.cwd : `${options.cwd}/subdir`;
+        yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: 'directory changed' }] } };
       } else if (user.message.content === 'question') {
         const answer = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], multiSelect: false }] }, { signal: new AbortController().signal });
         yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: answer.updatedInput.answers['Which color?'] }] } };
@@ -54,12 +60,18 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
   const until = async (fn) => { for (let i = 0; i < 100; i++) { const value = await fn(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 10)); } throw new Error('timed out'); };
   try {
     await until(async () => (await call('/health')).body.ready);
+    assert.equal((await call('/prompt', { content: 'cd subdir', promptId: 'prompt-cd', taskId: 'task' })).status, 200);
+    await until(async () => (await call('/health')).body.ready);
     const first = await call('/prompt', { content: 'approve', promptId: 'prompt-1', taskId: 'task' });
     assert.equal(first.status, 200);
     assert.equal(first.body.providerAcknowledged, false);
     assert.equal((await call('/prompt', { content: 'duplicate', promptId: 'prompt-2', taskId: 'task' })).status, 409);
     const approval = await until(async () => (await call('/pending')).body.request);
     assert.equal(approval.command, 'python3 -c "print(1)"');
+    assert.equal(approval.workingDirectory, '/tmp');
+    assert.equal(approval.digest, createHash('sha256').update(JSON.stringify({ toolName: 'Bash',
+      input: { command: 'python3 -c "print(1)"', description: 'Run check' }, turnId: approval.turnId,
+      workingDirectory: '/tmp' })).digest('hex'));
     assert.equal((await call('/decision', { requestId: approval.id, revision: 1, digest: 'wrong', decision: 'approve_once' })).status, 409);
     assert.equal((await call('/decision', { requestId: approval.id, revision: 1, digest: approval.digest, decision: 'approve_once' })).status, 200);
     await until(async () => (await call('/health')).body.ready);
