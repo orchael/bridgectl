@@ -1,0 +1,216 @@
+package bridgecontrol
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const interactionClaimLimit = 10000
+
+type interactionBinding struct {
+	Session  string `json:"sessionId"`
+	Task     string `json:"taskId"`
+	Prompt   string `json:"promptId"`
+	Turn     string `json:"turnId"`
+	Request  string `json:"requestId,omitempty"`
+	Revision uint64 `json:"revision,string,omitempty"`
+	Digest   string `json:"digest,omitempty"`
+	Key      string `json:"idempotencyKey"`
+}
+
+type interactionRecord struct {
+	Binding     interactionBinding `json:"binding"`
+	Method      string             `json:"method"`
+	Fingerprint string             `json:"fingerprint"`
+	Evidence    json.RawMessage    `json:"evidence"`
+}
+
+func (c *Client) interactionDir() string {
+	return filepath.Join(c.cfg.CommandPath, "agent-interactions")
+}
+
+func (c *Client) canInteract() bool {
+	if c.cfg.AgentInteractionFunc == nil || c.cfg.AgentInteractionEvidenceFunc == nil ||
+		c.cfg.AgentPromptFunc == nil || c.cfg.AgentReadFunc == nil || c.cfg.CommandPath == "" {
+		return false
+	}
+	dir := c.interactionDir()
+	if ensureDurableCommandDir(dir) != nil {
+		return false
+	}
+	count, err := stopClaimCount(dir)
+	if err != nil || count >= interactionClaimLimit {
+		return false
+	}
+	file, err := os.CreateTemp(dir, ".interaction-capability-*")
+	if err != nil {
+		return false
+	}
+	closeErr := file.Close()
+	removeErr := os.Remove(file.Name())
+	return closeErr == nil && removeErr == nil
+}
+
+func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest) agentReadResponse {
+	reply := agentReadResponse{ID: request.ID, Method: request.Method, Code: "invalid_request"}
+	var b interactionBinding
+	if uuid.Validate(request.ID) != nil || len(request.Params) > 64*1024 || json.Unmarshal(request.Params, &b) != nil ||
+		uuid.Validate(b.Session) != nil || uuid.Validate(b.Prompt) != nil || uuid.Validate(b.Key) != nil ||
+		b.Task == "" || len(b.Task) > 256 || b.Turn == "" || len(b.Turn) > 256 ||
+		request.Deadline.IsZero() || time.Until(request.Deadline) > 10*time.Second {
+		return reply
+	}
+	switch request.Method {
+	case "InterruptTurn":
+		if b.Request != "" || b.Revision != 0 || b.Digest != "" {
+			return reply
+		}
+	case "DecideAgentApproval", "AnswerAgentQuestion":
+		if _, err := hex.DecodeString(b.Digest); err != nil || len(b.Digest) != 64 || b.Revision == 0 || b.Request == "" || len(b.Request) > 256 {
+			return reply
+		}
+	default:
+		reply.Code = "unsupported"
+		return reply
+	}
+	if c.cfg.AgentInteractionFunc == nil || c.cfg.AgentInteractionEvidenceFunc == nil || c.cfg.CommandPath == "" {
+		reply.Code = "unsupported"
+		return reply
+	}
+	ctx, cancel := context.WithDeadline(ctx, request.Deadline)
+	defer cancel()
+	if ctx.Err() != nil {
+		reply.Code = "deadline_exceeded"
+		return reply
+	}
+	if !c.leaseMu.TryLock() {
+		reply.Code = "unavailable"
+		return reply
+	}
+	defer c.leaseMu.Unlock()
+	c.identityMu.Lock()
+	org, install := c.organizationID, c.installationID
+	c.identityMu.Unlock()
+	sealed, err := c.sessionInputSealed(org, install, b.Session)
+	bound, boundErr := c.sessionExecutionBound(org, install, b.Session)
+	if org == "" || install == "" || sealed || bound || err != nil || boundErr != nil {
+		reply.Code = "unavailable"
+		return reply
+	}
+
+	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+	identity, _ := json.Marshal([]string{org, install, request.Method, string(request.Params)})
+	_, _ = mac.Write(identity)
+	fingerprint := hex.EncodeToString(mac.Sum(nil))
+	dir := c.interactionDir()
+	path := filepath.Join(dir, request.ID+".json")
+	if raw, err := os.ReadFile(path); err == nil {
+		var prior interactionRecord
+		if json.Unmarshal(raw, &prior) != nil {
+			reply.Code = "unavailable"
+		} else if !hmac.Equal([]byte(prior.Fingerprint), []byte(fingerprint)) {
+			reply.Code = "idempotency_conflict"
+		} else {
+			reply.Result, reply.Code = c.interactionReceipt(request.ID, prior)
+		}
+		return reply
+	} else if !errors.Is(err, os.ErrNotExist) {
+		reply.Code = "unavailable"
+		return reply
+	}
+
+	if ensureDurableCommandDir(dir) != nil {
+		reply.Code = "unavailable"
+		return reply
+	}
+	count, err := stopClaimCount(dir)
+	if err != nil || count >= interactionClaimLimit {
+		reply.Code = "unavailable"
+		return reply
+	}
+	if ctx.Err() != nil {
+		reply.Code = "deadline_exceeded"
+		return reply
+	}
+	record := interactionRecord{Binding: b, Method: request.Method, Fingerprint: fingerprint,
+		Evidence: json.RawMessage(`{"status":"delivery_unknown","providerAcknowledged":false}`)}
+	if writeCommandRecord(path, record, true) != nil {
+		reply.Code = "unavailable"
+		return reply
+	}
+	if ctx.Err() == nil {
+		raw, code := c.cfg.AgentInteractionFunc(ctx, request.Method, request.Params)
+		if code == "" && len(raw) <= 4096 && json.Valid(raw) {
+			record.Evidence = raw
+		} else {
+			// Only explicit pre-dispatch rejections are authoritative.
+			switch code {
+			case "invalid_request", "stale_request", "unsupported", "incomplete_request", "not_found", "idempotency_conflict":
+				record.Evidence, _ = json.Marshal(map[string]any{"status": "rejected", "code": code, "providerAcknowledged": false})
+			}
+		}
+		if writeCommandRecord(path, record, false) != nil {
+			reply.Code = "unavailable"
+			return reply
+		}
+	}
+	reply.Result, reply.Code = c.interactionReceipt(request.ID, record)
+	return reply
+}
+
+func (c *Client) readInteractionReceipt(raw json.RawMessage) (json.RawMessage, string) {
+	var selection struct {
+		ID      string `json:"interactionId"`
+		Session string `json:"sessionId"`
+		Task    string `json:"taskId"`
+	}
+	if c.cfg.CommandPath == "" || c.cfg.AgentInteractionEvidenceFunc == nil {
+		return nil, "unsupported"
+	}
+	if json.Unmarshal(raw, &selection) != nil || uuid.Validate(selection.ID) != nil ||
+		uuid.Validate(selection.Session) != nil || selection.Task == "" {
+		return nil, "invalid_request"
+	}
+	data, err := os.ReadFile(filepath.Join(c.interactionDir(), selection.ID+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "not_found"
+	}
+	var record interactionRecord
+	if err != nil || json.Unmarshal(data, &record) != nil {
+		return nil, "unavailable"
+	}
+	if record.Binding.Session != selection.Session || record.Binding.Task != selection.Task {
+		return nil, "not_found"
+	}
+	return c.interactionReceipt(selection.ID, record)
+}
+
+func (c *Client) interactionReceipt(id string, record interactionRecord) (json.RawMessage, string) {
+	b := record.Binding
+	evidence := record.Evidence
+	if record.Method != "InterruptTurn" && c.cfg.AgentInteractionEvidenceFunc != nil {
+		// A late native acknowledgement can improve a previously unknown or
+		// delivered response without asking the provider to act again.
+		fresh, code := c.cfg.AgentInteractionEvidenceFunc(record.Method, b.Session, b.Request, b.Revision, b.Digest, b.Key)
+		if code == "" && json.Valid(fresh) {
+			evidence = fresh
+		}
+	}
+	data, err := json.Marshal(map[string]any{"interactionId": id, "sessionId": b.Session, "taskId": b.Task,
+		"promptId": b.Prompt, "turnId": b.Turn, "requestId": b.Request, "revision": strconv.FormatUint(b.Revision, 10), "digest": b.Digest,
+		"method": record.Method, "evidence": evidence})
+	if err != nil {
+		return nil, "unavailable"
+	}
+	return data, ""
+}

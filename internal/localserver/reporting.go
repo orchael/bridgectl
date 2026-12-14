@@ -157,6 +157,8 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 	if sup != nil {
 		stopFunc = newRemoteStopFunc(sup, logger, version, limits, fallbacks, shared)
 	}
+	var agentInteraction func(context.Context, string, json.RawMessage) (json.RawMessage, string)
+	var agentEvidence func(string, string, string, uint64, string, string) (json.RawMessage, string)
 	var agentPrompt func(context.Context, json.RawMessage) (json.RawMessage, string)
 	var agentRead func(context.Context, string, json.RawMessage) (json.RawMessage, string)
 	if sup != nil {
@@ -167,15 +169,19 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 		agentRead = newAgentReadFunc(rpc, sup)
 		if promptJournal {
 			agentPrompt = newAgentPromptFunc(rpc, sup)
+			agentInteraction = newAgentInteractionFunc(rpc, sup)
+			agentEvidence = newAgentInteractionEvidenceFunc(sup)
 		}
 	}
 	return bridgecontrol.New(bridgecontrol.Config{
-		AgentReadFunc:      agentRead,
-		AgentPromptFunc:    agentPrompt,
-		StartFunc:          newRemoteStartFunc(sup, stateDir, logger, version, limits, fallbacks, shared),
-		StopFunc:           stopFunc,
-		TerminalSupervisor: func() *bridge.Supervisor { return sup },
-		CommandPath:        filepath.Join(stateDir, "bridge-control-commands"),
+		AgentReadFunc:                agentRead,
+		AgentPromptFunc:              agentPrompt,
+		AgentInteractionFunc:         agentInteraction,
+		AgentInteractionEvidenceFunc: agentEvidence,
+		StartFunc:                    newRemoteStartFunc(sup, stateDir, logger, version, limits, fallbacks, shared),
+		StopFunc:                     stopFunc,
+		TerminalSupervisor:           func() *bridge.Supervisor { return sup },
+		CommandPath:                  filepath.Join(stateDir, "bridge-control-commands"),
 		ObserveFunc: func(id string, after uint64, events, bytes int) (bridge.ActivityWindow, error) {
 			if sup == nil {
 				return bridge.ActivityWindow{}, bridge.ErrSessionNotFound

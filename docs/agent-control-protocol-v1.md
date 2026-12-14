@@ -311,3 +311,30 @@ check `GetAgentCapabilities` after reconnect, reconcile `delivery_unknown`
 and event gaps before any retry, and require a human when an interactive
 request or interrupt cannot be verified. The contract fixture includes a
 terminal interrupt response and a native provider event.
+
+## Bridge outbound exact interactions
+
+The outbound hello advertises `agent_control_interaction_v1` only when the
+read, prompt, and exact interaction callbacks and durable claim directory are
+available. The installation still needs a provider session with the relevant
+runtime capability. The host routes `AnswerAgentQuestion`,
+`DecideAgentApproval`, and `InterruptTurn` through their existing typed RPC
+implementations. Ordinary remote dispatch is denied for sealed sessions and
+sessions bound to a scoped execution.
+
+Bridge sends `agent_control_interaction` with the durable interaction ID,
+operation, deadline, and exact protobuf-style IDs. Revision is a decimal
+string. The host confirms the active task, prompt, and turn before dispatch.
+Question and approval requests must also match request ID, revision, and
+digest. The live pending-request display retains safe multiline details and
+marks redacted or oversized views as incomplete. Remote decisions are
+refused when the exact view cannot be shown in full.
+
+The host writes a durable claim before provider I/O. A repeated interaction
+ID with the same input returns its prior receipt, while a changed input
+conflicts. `GetAgentInteractionReceipt` reads by interaction, session, and
+task ID and can surface a later native response acknowledgement from the
+exact answer or decision ledger. It performs no provider mutation. A lost
+response stays unknown until there is authoritative evidence. Interrupt
+receipts report terminal input delivery separately from provider acceptance.
+The exact turn result determines whether the turn ultimately interrupted.

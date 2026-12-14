@@ -26,7 +26,7 @@ type agentReadResponse struct {
 func (c *Client) agentRead(ctx context.Context, request agentReadRequest) agentReadResponse {
 	reply := agentReadResponse{ID: request.ID, Method: request.Method}
 	switch request.Method {
-	case "GetAgentCapabilities", "GetAgentPrompt", "GetAgentEvents", "GetAgentTurnResult", "GetAgentPendingRequest":
+	case "GetAgentCapabilities", "GetAgentPrompt", "GetAgentEvents", "GetAgentTurnResult", "GetAgentPendingRequest", "GetAgentInteractionReceipt":
 	default:
 		reply.Code = "unsupported"
 		return reply
@@ -46,7 +46,11 @@ func (c *Client) agentRead(ctx context.Context, request agentReadRequest) agentR
 	ctx, cancel := context.WithDeadline(ctx, request.Deadline)
 	defer cancel()
 	if ctx.Err() == nil {
-		reply.Result, reply.Code = c.cfg.AgentReadFunc(ctx, request.Method, request.Params)
+		if request.Method == "GetAgentInteractionReceipt" {
+			reply.Result, reply.Code = c.readInteractionReceipt(request.Params)
+		} else {
+			reply.Result, reply.Code = c.cfg.AgentReadFunc(ctx, request.Method, request.Params)
+		}
 	}
 	if ctx.Err() != nil {
 		reply.Code = "deadline_exceeded"

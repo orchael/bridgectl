@@ -243,7 +243,7 @@ func ordinaryCommandCount(entries []os.DirEntry) int {
 	return count
 }
 
-func writeCommandRecord(path string, record commandRecord, claim bool) error {
+func writeCommandRecord(path string, record any, claim bool) error {
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return err

@@ -1,0 +1,74 @@
+package bridgecontrol
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestInteractionReceiptSurvivesReconnectWithoutResending(t *testing.T) {
+	calls := 0
+	var late bool
+	org, install, session := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	cfg := Config{CommandPath: t.TempDir(), Credential: "test-credential",
+		AgentReadFunc:   func(context.Context, string, json.RawMessage) (json.RawMessage, string) { return nil, "unsupported" },
+		AgentPromptFunc: func(context.Context, json.RawMessage) (json.RawMessage, string) { return nil, "unsupported" },
+		AgentInteractionFunc: func(ctx context.Context, method string, raw json.RawMessage) (json.RawMessage, string) {
+			calls++
+			if method != "DecideAgentApproval" || ctx.Err() != nil {
+				t.Fatalf("invalid dispatch: %s %v", method, ctx.Err())
+			}
+			return nil, "unavailable"
+		},
+		AgentInteractionEvidenceFunc: func(method, session, request string, revision uint64, digest, key string) (json.RawMessage, string) {
+			if method != "DecideAgentApproval" || request != "request-1" || revision != 2 || digest != strings.Repeat("a", 64) || key == "" {
+				t.Fatalf("receipt lost exact binding")
+			}
+			if !late {
+				return nil, "not_found"
+			}
+			return json.RawMessage(`{"status":"provider_acknowledged","providerAcknowledged":true}`), ""
+		},
+	}
+	c := New(cfg)
+	defer c.stopStartWorkers()
+	c.organizationID, c.installationID = org, install
+	if !c.canInteract() {
+		t.Fatal("complete durable configuration did not advertise interaction support")
+	}
+	key := uuid.NewString()
+	params, _ := json.Marshal(map[string]string{"sessionId": session, "taskId": "task-1", "promptId": uuid.NewString(),
+		"turnId": "turn-1", "requestId": "request-1", "revision": "2", "digest": strings.Repeat("a", 64), "idempotencyKey": key, "decision": "approve_once"})
+	req := agentReadRequest{ID: uuid.NewString(), Method: "DecideAgentApproval", Deadline: time.Now().Add(5 * time.Second), Params: params}
+	if reply := c.agentInteraction(context.Background(), req); reply.Code != "" || !strings.Contains(string(reply.Result), "delivery_unknown") || calls != 1 {
+		t.Fatalf("first dispatch: %+v calls=%d", reply, calls)
+	}
+	reconnected := New(cfg)
+	defer reconnected.stopStartWorkers()
+	reconnected.organizationID, reconnected.installationID = org, install
+	if reply := reconnected.agentInteraction(context.Background(), req); reply.Code != "" || calls != 1 {
+		t.Fatalf("duplicate after reconnect: %+v calls=%d", reply, calls)
+	}
+	changed := req
+	changed.Params = json.RawMessage(strings.Replace(string(req.Params), "approve_once", "reject", 1))
+	if reply := reconnected.agentInteraction(context.Background(), changed); reply.Code != "idempotency_conflict" || calls != 1 {
+		t.Fatalf("conflicting duplicate: %+v calls=%d", reply, calls)
+	}
+	late = true
+	read, _ := json.Marshal(map[string]string{"interactionId": req.ID, "taskId": "task-1", "sessionId": session})
+	if raw, code := reconnected.readInteractionReceipt(read); code != "" || !strings.Contains(string(raw), `"providerAcknowledged":true`) || calls != 1 {
+		t.Fatalf("late native receipt: %s %s calls=%d", code, raw, calls)
+	}
+	read, _ = json.Marshal(map[string]string{"interactionId": req.ID, "taskId": "other-task", "sessionId": session})
+	if _, code := reconnected.readInteractionReceipt(read); code != "not_found" {
+		t.Fatalf("cross-task receipt: %s", code)
+	}
+	req.Deadline = time.Now().Add(-time.Second)
+	if reply := reconnected.agentInteraction(context.Background(), req); reply.Code != "deadline_exceeded" || calls != 1 {
+		t.Fatalf("expired dispatch: %+v calls=%d", reply, calls)
+	}
+}

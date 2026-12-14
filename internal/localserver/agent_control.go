@@ -61,7 +61,15 @@ func newAgentReadFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(con
 			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
 				return nil, "invalid_request"
 			}
-			result, err = rpc.GetAgentPendingRequest(ctx, &req)
+			pending, err := rpc.GetAgentPendingRequest(ctx, &req)
+			if err != nil {
+				return nil, agentRPCErrorCode(err)
+			}
+			data, _, err := pendingDisplay(pending)
+			if err != nil {
+				return nil, "unavailable"
+			}
+			return data, ""
 		case "GetAgentTurnResult":
 			var req bridgev1.GetAgentTurnResultRequest
 			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
