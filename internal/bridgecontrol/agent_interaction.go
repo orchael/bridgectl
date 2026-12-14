@@ -29,10 +29,12 @@ type interactionBinding struct {
 }
 
 type interactionRecord struct {
-	Binding     interactionBinding `json:"binding"`
-	Method      string             `json:"method"`
-	Fingerprint string             `json:"fingerprint"`
-	Evidence    json.RawMessage    `json:"evidence"`
+	Organization string             `json:"organizationId"`
+	Installation string             `json:"installationId"`
+	Binding      interactionBinding `json:"binding"`
+	Method       string             `json:"method"`
+	Fingerprint  string             `json:"fingerprint"`
+	Evidence     json.RawMessage    `json:"evidence"`
 }
 
 func (c *Client) interactionDir() string {
@@ -142,7 +144,7 @@ func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest)
 		reply.Code = "deadline_exceeded"
 		return reply
 	}
-	record := interactionRecord{Binding: b, Method: request.Method, Fingerprint: fingerprint,
+	record := interactionRecord{Organization: org, Installation: install, Binding: b, Method: request.Method, Fingerprint: fingerprint,
 		Evidence: json.RawMessage(`{"status":"delivery_unknown","providerAcknowledged":false}`)}
 	if writeCommandRecord(path, record, true) != nil {
 		reply.Code = "unavailable"
@@ -189,7 +191,11 @@ func (c *Client) readInteractionReceipt(raw json.RawMessage) (json.RawMessage, s
 	if err != nil || json.Unmarshal(data, &record) != nil {
 		return nil, "unavailable"
 	}
-	if record.Binding.Session != selection.Session || record.Binding.Task != selection.Task {
+	c.identityMu.Lock()
+	sameInstallation := c.organizationID != "" && c.installationID != "" &&
+		record.Organization == c.organizationID && record.Installation == c.installationID
+	c.identityMu.Unlock()
+	if !sameInstallation || record.Binding.Session != selection.Session || record.Binding.Task != selection.Task {
 		return nil, "not_found"
 	}
 	return c.interactionReceipt(selection.ID, record)

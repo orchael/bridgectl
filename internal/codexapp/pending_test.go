@@ -71,3 +71,23 @@ func TestApprovalAllowsOneTimeAcceptWithSeparatePolicyHint(t *testing.T) {
 		t.Fatalf("missing exact scope: %+v", detail)
 	}
 }
+
+func TestPendingQuestionKeepsHeaderAndOptionDescriptions(t *testing.T) {
+	raw := json.RawMessage(`{"questions":[{"id":"q1","header":"Choose a color","question":"Which color?","options":[{"label":"Blue","description":"A cool color"},{"label":"Red","description":"A warm color"}]}]}`)
+	var params toolRequestUserInputParams
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatal(err)
+	}
+	c := &ResponseClient{sessionID: "session", questionID: "q1", state: observerState{pending: &bridge.PendingRequest{ID: "request-1"}}}
+	c.captureQuestionLocked(envelope{ID: mustJSON(1), Params: raw}, params)
+	got := c.GetPendingRequest()
+	var supplemental struct {
+		Header       string   `json:"header"`
+		Descriptions []string `json:"choiceDescriptions"`
+	}
+	if got == nil || json.Unmarshal([]byte(got.Justification), &supplemental) != nil ||
+		supplemental.Header != "Choose a color" || len(supplemental.Descriptions) != 2 ||
+		supplemental.Descriptions[1] != "A warm color" || len(got.Choices) != 2 || got.Choices[1] != "Red" {
+		t.Fatalf("question display lost provider context: %+v", got)
+	}
+}

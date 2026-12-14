@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -60,4 +61,21 @@ func (s *Supervisor) GetAgentPendingRequest(sessionID string) (*AgentPendingRequ
 		pending.TaskID, pending.PromptID, pending.TurnID = turn.taskID, turn.promptID, turn.turnID
 	}
 	return pending, nil
+}
+
+// AgentQuestionContext preserves the provider's display-only labels for the
+// existing pending request projection. The answer keys remain in Choices.
+func AgentQuestionContext(header string, descriptions []string) string {
+	present := header != ""
+	for _, text := range descriptions {
+		present = present || text != ""
+	}
+	if !present {
+		return ""
+	}
+	raw, _ := json.Marshal(struct {
+		Header             string   `json:"header,omitempty"`
+		ChoiceDescriptions []string `json:"choiceDescriptions,omitempty"`
+	}{header, descriptions})
+	return string(raw)
 }

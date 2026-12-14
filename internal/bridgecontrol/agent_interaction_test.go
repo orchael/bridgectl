@@ -67,6 +67,11 @@ func TestInteractionReceiptSurvivesReconnectWithoutResending(t *testing.T) {
 	if _, code := reconnected.readInteractionReceipt(read); code != "not_found" {
 		t.Fatalf("cross-task receipt: %s", code)
 	}
+	read, _ = json.Marshal(map[string]string{"interactionId": req.ID, "taskId": "task-1", "sessionId": session})
+	reconnected.installationID = uuid.NewString()
+	if _, code := reconnected.readInteractionReceipt(read); code != "not_found" {
+		t.Fatalf("cross-installation receipt: %s", code)
+	}
 	req.Deadline = time.Now().Add(-time.Second)
 	if reply := reconnected.agentInteraction(context.Background(), req); reply.Code != "deadline_exceeded" || calls != 1 {
 		t.Fatalf("expired dispatch: %+v calls=%d", reply, calls)

@@ -327,7 +327,9 @@ operation, deadline, and exact protobuf-style IDs. Revision is a decimal
 string. The host confirms the active task, prompt, and turn before dispatch.
 Question and approval requests must also match request ID, revision, and
 digest. The live pending-request display retains safe multiline details and
-marks redacted or oversized views as incomplete. Remote decisions are
+marks redacted or oversized views as incomplete. For Codex and Claude hook
+questions, `justification` carries display-only question headers and option
+descriptions in the same order as the selectable `choices` labels. Remote decisions are
 refused when the exact view cannot be shown in full.
 
 The host writes a durable claim before provider I/O. A repeated interaction

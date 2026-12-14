@@ -352,11 +352,14 @@ func (o *Observer) pendingQuestionLocked(sessionID string) *bridge.AgentPendingR
 		binding, _ := json.Marshal([]any{p.request.ID, question})
 		sum := sha256.Sum256(binding)
 		choices := make([]string, 0, len(question.Options))
+		descriptions := make([]string, 0, len(question.Options))
 		for _, option := range question.Options {
 			choices = append(choices, option.Label)
+			descriptions = append(descriptions, option.Description)
 		}
 		selected = &bridge.AgentPendingRequest{ID: p.request.ID, Revision: 1, Digest: hex.EncodeToString(sum[:]),
 			Type: bridge.PendingRequestInput, SessionID: sessionID, Question: question.Question, Choices: choices,
+			Justification:  bridge.AgentQuestionContext(question.Header, descriptions),
 			MultipleChoice: question.MultiSelect, FreeTextSupported: true, CreatedAt: p.createdAt,
 			ExpiresAt: p.createdAt.Add(remoteWaitLimit)}
 	}

@@ -48,6 +48,14 @@ func TestRemoteQuestionUsesOriginalToolInput(t *testing.T) {
 	if request == nil || request.Question != "Which color?" || request.ID != u.Pending.ID || len(request.Choices) != 2 || request.Choices[0] != "Blue" {
 		t.Fatalf("question = %+v", request)
 	}
+	var detail struct {
+		Header       string   `json:"header"`
+		Descriptions []string `json:"choiceDescriptions"`
+	}
+	if err := json.Unmarshal([]byte(request.Justification), &detail); err != nil || detail.Header != "Color" ||
+		len(detail.Descriptions) != 2 || detail.Descriptions[0] != "Blue color" {
+		t.Fatalf("question display lost provider context: %+v (%v)", detail, err)
+	}
 	if err := o.AnswerQuestion(request.ID, []string{"Unknown"}); err != nil {
 		t.Fatalf("free text answer: %v", err)
 	}
