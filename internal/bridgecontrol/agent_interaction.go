@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/orchael/bridgectl/internal/bridge"
 )
 
 const interactionClaimLimit = 10000
@@ -34,6 +35,7 @@ type interactionRecord struct {
 	Binding      interactionBinding `json:"binding"`
 	Method       string             `json:"method"`
 	Fingerprint  string             `json:"fingerprint"`
+	Effect       string             `json:"effect,omitempty"`
 	Evidence     json.RawMessage    `json:"evidence"`
 }
 
@@ -65,21 +67,41 @@ func (c *Client) canInteract() bool {
 
 func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest) agentReadResponse {
 	reply := agentReadResponse{ID: request.ID, Method: request.Method, Code: "invalid_request"}
-	var b interactionBinding
-	if uuid.Validate(request.ID) != nil || len(request.Params) > 64*1024 || json.Unmarshal(request.Params, &b) != nil ||
+	var payload struct {
+		interactionBinding
+		Decision string   `json:"decision"`
+		Answers  []string `json:"answers"`
+	}
+	if len(request.Params) > 64*1024 || json.Unmarshal(request.Params, &payload) != nil {
+		return reply
+	}
+	b := payload.interactionBinding
+	if uuid.Validate(request.ID) != nil ||
 		uuid.Validate(b.Session) != nil || uuid.Validate(b.Prompt) != nil || uuid.Validate(b.Key) != nil ||
 		b.Task == "" || len(b.Task) > 256 || b.Turn == "" || len(b.Turn) > 256 ||
 		request.Deadline.IsZero() || time.Until(request.Deadline) > 10*time.Second {
 		return reply
 	}
+	effect := ""
 	switch request.Method {
 	case "InterruptTurn":
-		if b.Request != "" || b.Revision != 0 || b.Digest != "" {
+		if b.Request != "" || b.Revision != 0 || b.Digest != "" || payload.Decision != "" || payload.Answers != nil {
 			return reply
 		}
 	case "DecideAgentApproval", "AnswerAgentQuestion":
 		if _, err := hex.DecodeString(b.Digest); err != nil || len(b.Digest) != 64 || b.Revision == 0 || b.Request == "" || len(b.Request) > 256 {
 			return reply
+		}
+		if request.Method == "DecideAgentApproval" {
+			if payload.Answers != nil || (payload.Decision != "approve_once" && payload.Decision != "reject") {
+				return reply
+			}
+			effect = payload.Decision
+		} else {
+			if payload.Decision != "" || len(payload.Answers) == 0 {
+				return reply
+			}
+			effect = bridge.AgentAnswerDigest(payload.Answers)
 		}
 	default:
 		reply.Code = "unsupported"
@@ -144,7 +166,7 @@ func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest)
 		reply.Code = "deadline_exceeded"
 		return reply
 	}
-	record := interactionRecord{Organization: org, Installation: install, Binding: b, Method: request.Method, Fingerprint: fingerprint,
+	record := interactionRecord{Organization: org, Installation: install, Binding: b, Method: request.Method, Fingerprint: fingerprint, Effect: effect,
 		Evidence: json.RawMessage(`{"status":"delivery_unknown","providerAcknowledged":false}`)}
 	if writeCommandRecord(path, record, true) != nil {
 		reply.Code = "unavailable"
@@ -207,7 +229,7 @@ func (c *Client) interactionReceipt(id string, record interactionRecord) (json.R
 	if record.Method != "InterruptTurn" && c.cfg.AgentInteractionEvidenceFunc != nil {
 		// A late native acknowledgement can improve a previously unknown or
 		// delivered response without asking the provider to act again.
-		fresh, code := c.cfg.AgentInteractionEvidenceFunc(record.Method, b.Session, b.Request, b.Revision, b.Digest, b.Key)
+		fresh, code := c.cfg.AgentInteractionEvidenceFunc(record.Method, b.Session, b.Request, b.Revision, b.Digest, b.Key, record.Effect)
 		if code == "" && json.Valid(fresh) {
 			evidence = fresh
 		}

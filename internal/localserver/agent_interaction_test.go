@@ -169,9 +169,13 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 	if err := p.sink(bridge.AgentEvent{SessionID: id, Provider: p.ID(), Source: "provider", Type: "response.acknowledged", RequestID: "question-1"}); err != nil {
 		t.Fatal(err)
 	}
-	evidence, code := newAgentInteractionEvidenceFunc(sup)("AnswerAgentQuestion", id, "question-1", 2, p.pending.Digest, answer["idempotencyKey"].(string))
+	evidence, code := newAgentInteractionEvidenceFunc(sup)("AnswerAgentQuestion", id, "question-1", 2, p.pending.Digest, answer["idempotencyKey"].(string), bridge.AgentAnswerDigest([]string{"blue"}))
 	if code != "" || !strings.Contains(string(evidence), `"providerAcknowledged":true`) {
 		t.Fatalf("provider evidence: %s %s", code, evidence)
+	}
+
+	if data, code := newAgentInteractionEvidenceFunc(sup)("AnswerAgentQuestion", id, "question-1", 2, p.pending.Digest, answer["idempotencyKey"].(string), bridge.AgentAnswerDigest([]string{"green"})); data != nil || code != "not_found" {
+		t.Fatalf("acknowledgement crossed answer bodies: %s %s", code, data)
 	}
 
 	approval := prepare(bridge.PendingRequestApproval, "approval-1")

@@ -42,7 +42,7 @@ var minIdleReadTimeout = 30 * time.Second
 // configuration means no control connection is attempted" invariant.
 type Config struct {
 	AgentInteractionFunc         func(context.Context, string, json.RawMessage) (json.RawMessage, string)
-	AgentInteractionEvidenceFunc func(string, string, string, uint64, string, string) (json.RawMessage, string)
+	AgentInteractionEvidenceFunc func(string, string, string, uint64, string, string, string) (json.RawMessage, string)
 	AgentPromptFunc              func(context.Context, json.RawMessage) (json.RawMessage, string)
 	AgentReadFunc                func(context.Context, string, json.RawMessage) (json.RawMessage, string)
 	StartFunc                    func(context.Context, StartRequest) error

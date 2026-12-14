@@ -158,7 +158,7 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 		stopFunc = newRemoteStopFunc(sup, logger, version, limits, fallbacks, shared)
 	}
 	var agentInteraction func(context.Context, string, json.RawMessage) (json.RawMessage, string)
-	var agentEvidence func(string, string, string, uint64, string, string) (json.RawMessage, string)
+	var agentEvidence func(string, string, string, uint64, string, string, string) (json.RawMessage, string)
 	var agentPrompt func(context.Context, json.RawMessage) (json.RawMessage, string)
 	var agentRead func(context.Context, string, json.RawMessage) (json.RawMessage, string)
 	if sup != nil {

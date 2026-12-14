@@ -178,9 +178,9 @@ func newAgentInteractionFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) f
 	}
 }
 
-func newAgentInteractionEvidenceFunc(sup *bridge.Supervisor) func(string, string, string, uint64, string, string) (json.RawMessage, string) {
-	return func(method, session, request string, revision uint64, digest, key string) (json.RawMessage, string) {
-		evidence, ok, err := sup.ReadAgentInteractionEvidence(method, session, request, revision, digest, key)
+func newAgentInteractionEvidenceFunc(sup *bridge.Supervisor) func(string, string, string, uint64, string, string, string) (json.RawMessage, string) {
+	return func(method, session, request string, revision uint64, digest, key, effect string) (json.RawMessage, string) {
+		evidence, ok, err := sup.ReadAgentInteractionEvidence(method, session, request, revision, digest, key, effect)
 		if err != nil {
 			return nil, "unavailable"
 		}

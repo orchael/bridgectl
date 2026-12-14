@@ -24,8 +24,8 @@ func TestInteractionReceiptSurvivesReconnectWithoutResending(t *testing.T) {
 			}
 			return nil, "unavailable"
 		},
-		AgentInteractionEvidenceFunc: func(method, session, request string, revision uint64, digest, key string) (json.RawMessage, string) {
-			if method != "DecideAgentApproval" || request != "request-1" || revision != 2 || digest != strings.Repeat("a", 64) || key == "" {
+		AgentInteractionEvidenceFunc: func(method, session, request string, revision uint64, digest, key, effect string) (json.RawMessage, string) {
+			if method != "DecideAgentApproval" || request != "request-1" || revision != 2 || digest != strings.Repeat("a", 64) || key == "" || effect != "approve_once" {
 				t.Fatalf("receipt lost exact binding")
 			}
 			if !late {
