@@ -56,6 +56,12 @@ func newAgentReadFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(con
 				return nil, "invalid_request"
 			}
 			result, err = rpc.GetAgentEvents(ctx, &req)
+		case "GetAgentPendingRequest":
+			var req bridgev1.GetAgentPendingRequestRequest
+			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
+				return nil, "invalid_request"
+			}
+			result, err = rpc.GetAgentPendingRequest(ctx, &req)
 		case "GetAgentTurnResult":
 			var req bridgev1.GetAgentTurnResultRequest
 			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
@@ -74,6 +80,39 @@ func newAgentReadFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(con
 		case codes.InvalidArgument:
 			return nil, "invalid_request"
 		default:
+			return nil, "unavailable"
+		}
+		data, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(result)
+		if err != nil {
+			return nil, "unavailable"
+		}
+		return data, ""
+	}
+}
+
+// Prompt delivery uses both the transport deadline and the daemon's durable
+// prompt ledger. Keep the forwarded deadline bound to the request context.
+func newAgentPromptFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(context.Context, json.RawMessage) (json.RawMessage, string) {
+	return func(ctx context.Context, raw json.RawMessage) (json.RawMessage, string) {
+		var req bridgev1.SendAgentPromptRequest
+		if protojson.Unmarshal(raw, &req) != nil || req.ExecutionDeadline == nil ||
+			req.ExecutionDeadline.CheckValid() != nil {
+			return nil, "invalid_request"
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok || !req.ExecutionDeadline.AsTime().Equal(deadline) || ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
+		info, err := sup.Get(req.SessionId)
+		if err != nil {
+			return nil, "not_found"
+		}
+		if ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
+		ctx = auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: info.ProjectID})
+		result, err := rpc.SendAgentPrompt(ctx, &req)
+		if err != nil {
 			return nil, "unavailable"
 		}
 		data, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(result)

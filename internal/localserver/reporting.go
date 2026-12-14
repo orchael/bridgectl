@@ -136,7 +136,7 @@ func newTelemetryObserver(telemetryCfg config.TelemetryConfig, stateDir, version
 	return nil, nil
 }
 
-func newControlClient(controlCfg config.ControlConfig, stateDir, version string, logger *slog.Logger, sup *bridge.Supervisor, limits server.RateLimitConfig, fallbacks map[string][]string, shared *server.RateLimiters) (*bridgecontrol.Client, error) {
+func newControlClient(controlCfg config.ControlConfig, stateDir, version string, logger *slog.Logger, sup *bridge.Supervisor, limits server.RateLimitConfig, fallbacks map[string][]string, shared *server.RateLimiters, promptJournal bool) (*bridgecontrol.Client, error) {
 	if controlCfg.Endpoint == "" || controlCfg.CredentialFile == "" {
 		return nil, nil
 	}
@@ -157,6 +157,7 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 	if sup != nil {
 		stopFunc = newRemoteStopFunc(sup, logger, version, limits, fallbacks, shared)
 	}
+	var agentPrompt func(context.Context, json.RawMessage) (json.RawMessage, string)
 	var agentRead func(context.Context, string, json.RawMessage) (json.RawMessage, string)
 	if sup != nil {
 		rpc := server.New(sup, nil, logger, limits, "", fallbacks, nil, "", version)
@@ -164,9 +165,13 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 			rpc.SetRateLimiters(shared)
 		}
 		agentRead = newAgentReadFunc(rpc, sup)
+		if promptJournal {
+			agentPrompt = newAgentPromptFunc(rpc, sup)
+		}
 	}
 	return bridgecontrol.New(bridgecontrol.Config{
 		AgentReadFunc:      agentRead,
+		AgentPromptFunc:    agentPrompt,
 		StartFunc:          newRemoteStartFunc(sup, stateDir, logger, version, limits, fallbacks, shared),
 		StopFunc:           stopFunc,
 		TerminalSupervisor: func() *bridge.Supervisor { return sup },

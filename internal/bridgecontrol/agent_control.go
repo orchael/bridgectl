@@ -26,7 +26,7 @@ type agentReadResponse struct {
 func (c *Client) agentRead(ctx context.Context, request agentReadRequest) agentReadResponse {
 	reply := agentReadResponse{ID: request.ID, Method: request.Method}
 	switch request.Method {
-	case "GetAgentCapabilities", "GetAgentPrompt", "GetAgentEvents", "GetAgentTurnResult":
+	case "GetAgentCapabilities", "GetAgentPrompt", "GetAgentEvents", "GetAgentTurnResult", "GetAgentPendingRequest":
 	default:
 		reply.Code = "unsupported"
 		return reply
@@ -63,22 +63,34 @@ func (c *Client) agentRead(ctx context.Context, request agentReadRequest) agentR
 // Keep the limit on Client so reconnects cannot accumulate goroutines waiting
 // on supervisor locks. A slot remains occupied until its callback unwinds.
 const agentReadConcurrency = 4
+const agentReplyWriteBudget = 250 * time.Millisecond
 
-func (c *Client) dispatchAgentRead(connectionCtx context.Context, conn *websocket.Conn, request agentReadRequest) error {
-	write := func(reply agentReadResponse) error {
-		if err := connectionCtx.Err(); err != nil {
-			return err
+func (c *Client) dispatchAgentRead(connectionCtx context.Context, conn *websocket.Conn, request agentReadRequest) {
+	c.scheduleAgentReply(connectionCtx, c.agentReadSlots, request, c.agentRead, func(ctx context.Context, reply agentReadResponse) error {
+		return c.writeEnvelope(ctx, conn, "agent_control_read_result", reply)
+	})
+}
+
+func (c *Client) scheduleAgentReply(connectionCtx context.Context, slots chan struct{}, request agentReadRequest, run func(context.Context, agentReadRequest) agentReadResponse, send func(context.Context, agentReadResponse) error) {
+	write := func(reply agentReadResponse) {
+		deadline := time.Now().Add(agentReplyWriteBudget)
+		if reply.Code != "deadline_exceeded" && !request.Deadline.IsZero() && request.Deadline.Before(deadline) {
+			deadline = request.Deadline
 		}
-		return c.writeEnvelope(connectionCtx, conn, "agent_control_read_result", reply)
+		ctx, cancel := context.WithDeadline(connectionCtx, deadline)
+		defer cancel()
+		if ctx.Err() == nil {
+			_ = send(ctx, reply)
+		}
 	}
-	if c.launchWorker(c.agentReadSlots, func(workerCtx context.Context) {
+	if c.launchWorker(slots, func(workerCtx context.Context) {
 		ctx, cancel := context.WithCancel(connectionCtx)
 		defer cancel()
 		stopWorker := context.AfterFunc(workerCtx, cancel)
 		defer stopWorker()
 
 		if request.Deadline.IsZero() || time.Until(request.Deadline) > 10*time.Second {
-			_ = write(c.agentRead(ctx, request))
+			write(run(ctx, request))
 			return
 		}
 		ctx, cancelDeadline := context.WithDeadline(ctx, request.Deadline)
@@ -87,19 +99,76 @@ func (c *Client) dispatchAgentRead(connectionCtx context.Context, conn *websocke
 		stopReply := context.AfterFunc(ctx, func() {
 			defer close(done)
 			if ctx.Err() == context.DeadlineExceeded && workerCtx.Err() == nil {
-				_ = write(agentReadResponse{ID: request.ID, Method: request.Method, Code: "deadline_exceeded"})
+				write(agentReadResponse{ID: request.ID, Method: request.Method, Code: "deadline_exceeded"})
 			}
 		})
-		reply := c.agentRead(ctx, request)
+		reply := run(ctx, request)
 		if !stopReply() {
 			<-done
 			return
 		}
 		if ctx.Err() != context.Canceled && workerCtx.Err() == nil {
-			_ = write(reply)
+			write(reply)
 		}
 	}) {
-		return nil
+		return
 	}
-	return write(agentReadResponse{ID: request.ID, Method: request.Method, Code: "unavailable"})
+	// Limit overload replies separately, including across reconnects. If the
+	// peer cannot accept even that reply, Bridge will time out its lookup.
+	c.launchWorker(c.agentOverloadSlots, func(ctx context.Context) {
+		if ctx.Err() == nil {
+			write(agentReadResponse{ID: request.ID, Method: request.Method, Code: "unavailable"})
+		}
+	})
+}
+
+func (c *Client) agentPrompt(ctx context.Context, request agentReadRequest) agentReadResponse {
+	reply := agentReadResponse{ID: request.ID, Method: request.Method, Code: "invalid_request"}
+	var selection struct {
+		Session string `json:"sessionId"`
+	}
+	if request.Method != "SendAgentPrompt" || uuid.Validate(request.ID) != nil ||
+		len(request.Params) > 128*1024 || json.Unmarshal(request.Params, &selection) != nil ||
+		uuid.Validate(selection.Session) != nil || request.Deadline.IsZero() || time.Until(request.Deadline) > 10*time.Second {
+		return reply
+	}
+	if c.cfg.AgentPromptFunc == nil || c.cfg.CommandPath == "" {
+		reply.Code = "unsupported"
+		return reply
+	}
+	ctx, cancel := context.WithDeadline(ctx, request.Deadline)
+	defer cancel()
+	if ctx.Err() != nil {
+		reply.Code = "deadline_exceeded"
+		return reply
+	}
+	if !c.leaseMu.TryLock() {
+		reply.Code = "unavailable"
+		return reply
+	}
+	defer c.leaseMu.Unlock()
+	c.identityMu.Lock()
+	org, install := c.organizationID, c.installationID
+	c.identityMu.Unlock()
+	sealed, err := c.sessionInputSealed(org, install, selection.Session)
+	bound, boundErr := c.sessionExecutionBound(org, install, selection.Session)
+	if err != nil || boundErr != nil || org == "" || install == "" || sealed || bound {
+		reply.Code = "unavailable"
+		return reply
+	}
+	if ctx.Err() != nil {
+		reply.Code = "deadline_exceeded"
+		return reply
+	}
+	reply.Result, reply.Code = c.cfg.AgentPromptFunc(ctx, request.Params)
+	if ctx.Err() != nil {
+		reply.Code = "deadline_exceeded"
+	}
+	if len(reply.Result) > 240*1024 {
+		reply.Code = "unavailable"
+	}
+	if reply.Code != "" {
+		reply.Result = nil
+	}
+	return reply
 }

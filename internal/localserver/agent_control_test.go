@@ -69,6 +69,8 @@ func TestAgentReadUsesTypedSessionRPC(t *testing.T) {
 		{name: "missing turn", method: "GetAgentTurnResult", raw: `{"sessionId":"` + id + `","turnId":"unknown"}`, code: "not_found"},
 		{name: "zero page limit", method: "GetAgentEvents", raw: `{"sessionId":"` + id + `","limit":0}`, code: "invalid_request"},
 		{name: "excessive page limit", method: "GetAgentEvents", raw: `{"sessionId":"` + id + `","limit":17}`, code: "invalid_request"},
+		{name: "invalid pending request", method: "GetAgentPendingRequest", raw: `{"sessionId":"` + id + `","unexpected":true}`, code: "invalid_request"},
+		{name: "provider has no pending request support", method: "GetAgentPendingRequest", raw: `{"sessionId":"` + id + `"}`, code: "unsupported"},
 		{name: "mutation", method: "SendAgentPrompt", raw: `{"sessionId":"` + id + `"}`, code: "unsupported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,6 +96,28 @@ func TestAgentReadUsesTypedSessionRPC(t *testing.T) {
 	if payload, code := read(cancelled, "GetAgentCapabilities", json.RawMessage(`{"sessionId":"`+id+`"}`)); code != "deadline_exceeded" || payload != nil {
 		t.Fatalf("cancelled read: %s %s", code, payload)
 	}
+	write := newAgentPromptFunc(rpc, srv.supervisor)
+	deadline, _ := ctx.Deadline()
+	request := func(session string, expires time.Time) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{"sessionId": session, "promptId": uuid.NewString(), "taskId": "task-1",
+			"idempotencyKey": uuid.NewString(), "content": "test prompt", "executionDeadline": expires.UTC()})
+		return raw
+	}
+	for _, tc := range []struct {
+		label string
+		raw   json.RawMessage
+		code  string
+	}{
+		{"missing deadline", json.RawMessage(`{}`), "invalid_request"},
+		{"different deadline", request(id, deadline.Add(time.Millisecond)), "deadline_exceeded"},
+		{"missing session", request(uuid.NewString(), deadline), "not_found"},
+		{"provider without structured prompt support", request(id, deadline), "unavailable"},
+	} {
+		if raw, code := write(ctx, tc.raw); raw != nil || code != tc.code {
+			t.Errorf("%s: payload %s, code %s", tc.label, raw, code)
+		}
+	}
+
 	limited := server.New(srv.supervisor, nil, testLogger(),
 		server.RateLimitConfig{GlobalRPS: 0.0001, GlobalBurst: 1}, "", nil, nil, "", "test")
 	limitedRead := newAgentReadFunc(limited, srv.supervisor)
