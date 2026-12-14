@@ -71,22 +71,31 @@ func newAgentReadFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(con
 		default:
 			return nil, "unsupported"
 		}
-		switch status.Code(err) {
-		case codes.OK:
-		case codes.NotFound:
-			return nil, "not_found"
-		case codes.Unimplemented:
-			return nil, "unsupported"
-		case codes.InvalidArgument:
-			return nil, "invalid_request"
-		default:
-			return nil, "unavailable"
+		if err != nil {
+			return nil, agentRPCErrorCode(err)
 		}
 		data, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(result)
 		if err != nil {
 			return nil, "unavailable"
 		}
 		return data, ""
+	}
+}
+
+func agentRPCErrorCode(err error) string {
+	switch status.Code(err) {
+	case codes.NotFound:
+		return "not_found"
+	case codes.Unimplemented:
+		return "unsupported"
+	case codes.InvalidArgument:
+		return "invalid_request"
+	case codes.AlreadyExists:
+		return "idempotency_conflict"
+	case codes.DeadlineExceeded, codes.Canceled:
+		return "deadline_exceeded"
+	default:
+		return "unavailable"
 	}
 }
 
@@ -113,7 +122,7 @@ func newAgentPromptFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(c
 		ctx = auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: info.ProjectID})
 		result, err := rpc.SendAgentPrompt(ctx, &req)
 		if err != nil {
-			return nil, "unavailable"
+			return nil, agentRPCErrorCode(err)
 		}
 		data, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(result)
 		if err != nil {

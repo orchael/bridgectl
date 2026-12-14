@@ -12,6 +12,8 @@ import (
 	"github.com/orchael/bridgectl/internal/bridge"
 	"github.com/orchael/bridgectl/internal/bridgecontrol"
 	"github.com/orchael/bridgectl/internal/server"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestAgentReadUsesTypedSessionRPC(t *testing.T) {
@@ -111,7 +113,7 @@ func TestAgentReadUsesTypedSessionRPC(t *testing.T) {
 		{"missing deadline", json.RawMessage(`{}`), "invalid_request"},
 		{"different deadline", request(id, deadline.Add(time.Millisecond)), "deadline_exceeded"},
 		{"missing session", request(uuid.NewString(), deadline), "not_found"},
-		{"provider without structured prompt support", request(id, deadline), "unavailable"},
+		{"provider without structured prompt support", request(id, deadline), "unsupported"},
 	} {
 		if raw, code := write(ctx, tc.raw); raw != nil || code != tc.code {
 			t.Errorf("%s: payload %s, code %s", tc.label, raw, code)
@@ -125,5 +127,16 @@ func TestAgentReadUsesTypedSessionRPC(t *testing.T) {
 	_, _ = limitedRead(ctx, "GetAgentCapabilities", raw)
 	if payload, code := limitedRead(ctx, "GetAgentCapabilities", raw); code != "unavailable" || payload != nil {
 		t.Fatalf("rate-limited read: %s %s", code, payload)
+	}
+}
+
+func TestAgentRPCErrorCode(t *testing.T) {
+	for code, want := range map[codes.Code]string{
+		codes.InvalidArgument: "invalid_request", codes.Unimplemented: "unsupported", codes.AlreadyExists: "idempotency_conflict",
+		codes.NotFound: "not_found", codes.DeadlineExceeded: "deadline_exceeded", codes.Canceled: "deadline_exceeded", codes.Internal: "unavailable",
+	} {
+		if got := agentRPCErrorCode(status.Error(code, "private error detail")); got != want {
+			t.Errorf("%s = %s, want %s", code, got, want)
+		}
 	}
 }
