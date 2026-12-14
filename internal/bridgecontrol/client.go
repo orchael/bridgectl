@@ -41,7 +41,8 @@ var minIdleReadTimeout = 30 * time.Second
 // enrollment has no control endpoint/credential, per the "no Bridge
 // configuration means no control connection is attempted" invariant.
 type Config struct {
-	StartFunc func(context.Context, StartRequest) error
+	AgentReadFunc func(context.Context, string, json.RawMessage) (json.RawMessage, string)
+	StartFunc     func(context.Context, StartRequest) error
 	// Scoped callbacks require protected containment and an authoritative,
 	// session-long lease hold with rollback-resistant state. The Desktops effect
 	// reservation alone is not a hold. No production implementation currently
@@ -627,6 +628,14 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			if err := c.writeEnvelope(ctx, conn, "session_activity", result); err != nil {
 				return
 			}
+		case "agent_control_read":
+			var request agentReadRequest
+			if json.Unmarshal(env.Payload, &request) != nil {
+				continue
+			}
+			if err := c.writeEnvelope(ctx, conn, "agent_control_read_result", c.agentRead(ctx, request)); err != nil {
+				return
+			}
 		case "diagnose_session":
 			var request DiagnosticRequest
 			if json.Unmarshal(env.Payload, &request) != nil {
@@ -796,7 +805,7 @@ func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
 	if len(version) > maxBridgectlVersion {
 		version = version[:maxBridgectlVersion]
 	}
-	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "interrupt_turn": c.cfg.InterruptFunc != nil || c.cfg.InterruptWithReceiptFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.canStop(), "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
+	caps, _ := json.Marshal(map[string]bool{"agent_control_read_v1": c.cfg.AgentReadFunc != nil, "terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "interrupt_turn": c.cfg.InterruptFunc != nil || c.cfg.InterruptWithReceiptFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.canStop(), "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
 	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{BridgectlVersion: version, Capabilities: caps})
 }
 

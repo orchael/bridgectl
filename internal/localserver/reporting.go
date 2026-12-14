@@ -157,7 +157,16 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 	if sup != nil {
 		stopFunc = newRemoteStopFunc(sup, logger, version, limits, fallbacks, shared)
 	}
+	var agentRead func(context.Context, string, json.RawMessage) (json.RawMessage, string)
+	if sup != nil {
+		rpc := server.New(sup, nil, logger, limits, "", fallbacks, nil, "", version)
+		if shared != nil {
+			rpc.SetRateLimiters(shared)
+		}
+		agentRead = newAgentReadFunc(rpc, sup)
+	}
 	return bridgecontrol.New(bridgecontrol.Config{
+		AgentReadFunc:      agentRead,
 		StartFunc:          newRemoteStartFunc(sup, stateDir, logger, version, limits, fallbacks, shared),
 		StopFunc:           stopFunc,
 		TerminalSupervisor: func() *bridge.Supervisor { return sup },
