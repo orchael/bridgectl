@@ -18,6 +18,9 @@ import (
 // installation and session. Reuse the gRPC handlers without opening a listener.
 func newAgentReadFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(context.Context, string, json.RawMessage) (json.RawMessage, string) {
 	return func(ctx context.Context, method string, raw json.RawMessage) (json.RawMessage, string) {
+		if ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
 		var selection struct {
 			Session string `json:"sessionId"`
 		}

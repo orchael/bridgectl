@@ -136,6 +136,7 @@ type Client struct {
 	workerCancel   context.CancelFunc
 	workerSlots    chan struct{}
 	commandSlots   chan struct{}
+	agentReadSlots chan struct{}
 	stopSlots      chan struct{}
 	sealSlots      chan struct{}
 	// identityMu guards organizationID/installationID independently of
@@ -211,6 +212,7 @@ func New(cfg Config) *Client {
 		workerCancel:     workerCancel,
 		workerSlots:      make(chan struct{}, 16),
 		commandSlots:     make(chan struct{}, 4),
+		agentReadSlots:   make(chan struct{}, agentReadConcurrency),
 		stopSlots:        make(chan struct{}, 8),
 		sealSlots:        make(chan struct{}, 8),
 		cfg:              cfg,
@@ -633,7 +635,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			if json.Unmarshal(env.Payload, &request) != nil {
 				continue
 			}
-			if err := c.writeEnvelope(ctx, conn, "agent_control_read_result", c.agentRead(ctx, request)); err != nil {
+			if err := c.dispatchAgentRead(commandCtx, conn, request); err != nil {
 				return
 			}
 		case "diagnose_session":

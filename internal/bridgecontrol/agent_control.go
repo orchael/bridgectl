@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 )
 
@@ -57,4 +58,48 @@ func (c *Client) agentRead(ctx context.Context, request agentReadRequest) agentR
 		reply.Result = nil
 	}
 	return reply
+}
+
+// Keep the limit on Client so reconnects cannot accumulate goroutines waiting
+// on supervisor locks. A slot remains occupied until its callback unwinds.
+const agentReadConcurrency = 4
+
+func (c *Client) dispatchAgentRead(connectionCtx context.Context, conn *websocket.Conn, request agentReadRequest) error {
+	write := func(reply agentReadResponse) error {
+		if err := connectionCtx.Err(); err != nil {
+			return err
+		}
+		return c.writeEnvelope(connectionCtx, conn, "agent_control_read_result", reply)
+	}
+	if c.launchWorker(c.agentReadSlots, func(workerCtx context.Context) {
+		ctx, cancel := context.WithCancel(connectionCtx)
+		defer cancel()
+		stopWorker := context.AfterFunc(workerCtx, cancel)
+		defer stopWorker()
+
+		if request.Deadline.IsZero() || time.Until(request.Deadline) > 10*time.Second {
+			_ = write(c.agentRead(ctx, request))
+			return
+		}
+		ctx, cancelDeadline := context.WithDeadline(ctx, request.Deadline)
+		defer cancelDeadline()
+		done := make(chan struct{})
+		stopReply := context.AfterFunc(ctx, func() {
+			defer close(done)
+			if ctx.Err() == context.DeadlineExceeded && workerCtx.Err() == nil {
+				_ = write(agentReadResponse{ID: request.ID, Method: request.Method, Code: "deadline_exceeded"})
+			}
+		})
+		reply := c.agentRead(ctx, request)
+		if !stopReply() {
+			<-done
+			return
+		}
+		if ctx.Err() != context.Canceled && workerCtx.Err() == nil {
+			_ = write(reply)
+		}
+	}) {
+		return nil
+	}
+	return write(agentReadResponse{ID: request.ID, Method: request.Method, Code: "unavailable"})
 }
