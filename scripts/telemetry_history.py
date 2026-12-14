@@ -26,6 +26,7 @@ import zlib
 BUCKET = "orchael-bridge-telemetry-819363892004"
 REGION = "us-east-1"
 SITE = "bridge.orchael.com"
+SITES = (SITE, "bridge.orchael.dev")
 MAX_DECODED = 1 << 20
 MAX_FRAGMENT = 16 << 20
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
@@ -62,8 +63,10 @@ def aws_json(profile, *args):
     return json.loads(result.stdout)
 
 
-def object_identity(key, organization):
-    prefix = f"{SITE}/{organization}/"
+def object_identity(key, organization, site=SITE):
+    if site not in SITES:
+        raise ValueError("unsupported Bridge telemetry site")
+    prefix = f"{site}/{organization}/"
     if not key.startswith(prefix):
         raise ValueError("object outside authorized organization prefix")
     parts = key[len(prefix):].split("/")
@@ -72,25 +75,34 @@ def object_identity(key, organization):
     return parts[0], parts[1], parts[2].split(".")[0]
 
 
-def empty_manifest(organization):
+def empty_manifest(organization, site=SITE):
+    if site not in SITES:
+        raise ValueError("unsupported Bridge telemetry site")
     return {"schema_version": 1, "bucket": BUCKET, "region": REGION,
-            "organization_id": organization, "prefix": f"{SITE}/{organization}/",
+            "organization_id": organization, "prefix": f"{site}/{organization}/",
             "scan": {"continuation_token": None, "complete": False, "pages": 0}, "objects": {}}
 
 
-def load_manifest(path, organization):
+def load_manifest(path, organization, site=SITE):
     if not path.exists():
-        return empty_manifest(organization)
+        return empty_manifest(organization, site)
     data = json.loads(path.read_text())
     if (data.get("organization_id") != organization or data.get("bucket") != BUCKET
-            or data.get("prefix") != f"{SITE}/{organization}/"):
+            or data.get("prefix") != f"{site}/{organization}/"):
         raise ValueError("manifest scope differs from selected organization")
     return data
 
 
-def sync_manifest(data_dir, organization, profile, max_pages=0):
+def manifest_site(manifest, organization):
+    site = manifest["prefix"].split("/", 1)[0]
+    if site not in SITES or manifest["prefix"] != f"{site}/{organization}/":
+        raise ValueError("manifest scope differs from selected organization")
+    return site
+
+
+def sync_manifest(data_dir, organization, profile, max_pages=0, site=SITE):
     path = data_dir / "ballast-telemetry-manifest.json"
-    manifest = load_manifest(path, organization)
+    manifest = load_manifest(path, organization, site)
     scan = manifest["scan"]
     # A finished scan starts again from the beginning to discover late uploads.
     if scan["complete"]:
@@ -107,7 +119,7 @@ def sync_manifest(data_dir, organization, profile, max_pages=0):
         page = aws_json(profile, *args)
         for item in page.get("Contents", []):
             key = item["Key"]
-            source, segment, checksum = object_identity(key, organization)
+            source, segment, checksum = object_identity(key, organization, site)
             old = manifest["objects"].get(key, {})
             etag = item.get("ETag", "").strip('"')
             if old and (old["size"] != item["Size"] or old.get("etag") != etag):
@@ -133,8 +145,8 @@ def sync_manifest(data_dir, organization, profile, max_pages=0):
             return manifest
 
 
-def object_path(data_dir, key, organization):
-    object_identity(key, organization)
+def object_path(data_dir, key, organization, site=SITE):
+    object_identity(key, organization, site)
     path = data_dir / "objects" / key
     if not path.resolve().is_relative_to((data_dir / "objects").resolve()):
         raise ValueError("unsafe object path")
@@ -152,9 +164,9 @@ def decoded_object(path, expected_checksum):
     return doc
 
 
-def download_object(data_dir, organization, profile, item):
+def download_object(data_dir, organization, profile, item, site=SITE):
     key = item["key"]
-    final = object_path(data_dir, key, organization)
+    final = object_path(data_dir, key, organization, site)
     final.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(final.parent, 0o700)
     if final.exists() and final.stat().st_size == item["size"]:
@@ -190,6 +202,7 @@ def download_object(data_dir, organization, profile, item):
 
 def download_manifest(manifest, data_dir, organization, profile, since=None, until=None,
                       all_objects=False, max_objects=0):
+    site = manifest_site(manifest, organization)
     if not manifest["scan"]["complete"]:
         raise ValueError("finish metadata pagination before selecting downloads")
     count = 0
@@ -199,7 +212,7 @@ def download_manifest(manifest, data_dir, organization, profile, since=None, unt
             continue
         if max_objects and count >= max_objects:
             break
-        download_object(data_dir, organization, profile, item)
+        download_object(data_dir, organization, profile, item, site)
         count += 1
     return count
 
@@ -209,6 +222,7 @@ def canonical(value):
 
 
 def iter_archive_events(manifest, data_dir, organization):
+    site = manifest_site(manifest, organization)
     with tempfile.TemporaryDirectory(prefix="bridge-fragments-", dir=data_dir) as scratch:
         fragments = sqlite3.connect(Path(scratch) / "fragments.sqlite")
         fragments.executescript("""
@@ -219,7 +233,7 @@ def iter_archive_events(manifest, data_dir, organization):
         """)
         try:
             for key, item in sorted(manifest["objects"].items()):
-                path = object_path(data_dir, key, organization)
+                path = object_path(data_dir, key, organization, site)
                 if not path.exists():
                     continue
                 segment = decoded_object(path, item["checksum"])
@@ -299,6 +313,7 @@ def connect_db(path):
 
 
 def build_index(manifest, data_dir, organization):
+    site = manifest_site(manifest, organization)
     path = data_dir / "telemetry_compact.sqlite"
     db = connect_db(path)
     indexed_rows = {key: (checksum, source) for key, checksum, source in
@@ -306,7 +321,7 @@ def build_index(manifest, data_dir, organization):
     indexed = {key: value[0] for key, value in indexed_rows.items()}
     observed_fragments = set(db.execute("SELECT source_id,fragment_digest FROM fragment_observations"))
     retained_keys = indexed.keys() - manifest["objects"].keys()
-    retained_cached_count = sum(object_path(data_dir, key, organization).exists() for key in retained_keys)
+    retained_cached_count = sum(object_path(data_dir, key, organization, site).exists() for key in retained_keys)
     prior_path = data_dir / "index_quality.json"
     prior_counts = json.loads(prior_path.read_text()) if prior_path.exists() else {}
     existing_events = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
@@ -317,25 +332,26 @@ def build_index(manifest, data_dir, organization):
         if key in indexed and indexed[key] != item["checksum"]:
             raise ValueError("indexed object checksum changed")
     new_objects = {key: item for key, item in manifest["objects"].items()
-        if key not in indexed and object_path(data_dir, key, organization).exists()}
+        if key not in indexed and object_path(data_dir, key, organization, site).exists()}
     counters = collections.Counter()
     if not new_objects:
         return db, {**prior_counts, "events": existing_events, "new_events": 0, "new_objects": 0,
             "retained_cached_objects": retained_cached_count}
     contains_fragment = False
     for key, item in new_objects.items():
-        segment = decoded_object(object_path(data_dir, key, organization), item["checksum"])
+        segment = decoded_object(object_path(data_dir, key, organization, site), item["checksum"])
         if any(event.get("event_type") == "telemetry_fragment" for event in segment["events"]):
             contains_fragment = True
     scan_objects = {key: item for key, item in manifest["objects"].items()
-        if object_path(data_dir, key, organization).exists()}
+        if object_path(data_dir, key, organization, site).exists()}
     if contains_fragment:
         for key in retained_keys:
-            if not object_path(data_dir, key, organization).exists():
+            if not object_path(data_dir, key, organization, site).exists():
                 raise ValueError("retained indexed object is unavailable for fragment rescan")
             checksum, source = indexed_rows[key]
             scan_objects[key] = {"key": key, "checksum": checksum, "source_id": source}
-    scan = {"objects": scan_objects if contains_fragment else new_objects}
+    scan = {"prefix": manifest["prefix"],
+        "objects": scan_objects if contains_fragment else new_objects}
     if contains_fragment:
         db.execute("DELETE FROM source_defects")
     for item, event in iter_archive_events(scan, data_dir, organization):
@@ -450,11 +466,12 @@ def summarize_session(events, full_archive):
 
 
 def export_datasets(manifest, db, data_dir, organization, since, until, checker_script=None):
+    site = manifest_site(manifest, organization)
     dataset = data_dir / "datasets"
     dataset.mkdir(mode=0o700, exist_ok=True)
     os.chmod(dataset, 0o700)
     all_cached = manifest["scan"]["complete"] and all(
-        object_path(data_dir, key, organization).exists() for key in manifest["objects"])
+        object_path(data_dir, key, organization, site).exists() for key in manifest["objects"])
     checker = None
     if checker_script:
         spec = importlib.util.spec_from_file_location("bridge_telemetry_completeness", checker_script)
@@ -467,7 +484,7 @@ def export_datasets(manifest, db, data_dir, organization, since, until, checker_
     source_counts = collections.Counter(x["source_id"] for x in manifest["objects"].values())
     write_jsonl(dataset / "sources.jsonl", ({"organization_id": organization, "source_id": k, "objects": v} for k, v in sorted(source_counts.items())))
     write_jsonl(dataset / "objects.jsonl", ({**x, "organization_id": organization,
-        "cached": object_path(data_dir, k, organization).exists()} for k, x in sorted(manifest["objects"].items())))
+        "cached": object_path(data_dir, k, organization, site).exists()} for k, x in sorted(manifest["objects"].items())))
     kinds = ["session_context", "questions", "answers", "permission_requests", "command_observations", "completeness_checkpoints", "events"]
     streams = {}
     for name in kinds:
@@ -585,7 +602,7 @@ def export_datasets(manifest, db, data_dir, organization, since, until, checker_
     write_jsonl(dataset / "analysis_findings.jsonl", findings)
     quality = {"full_archive_cached": all_cached, "manifest_generation": manifest["scan"].get("generation") or 0,
         "objects_listed": len(manifest["objects"]),
-        "objects_cached": sum(object_path(data_dir, k, organization).exists() for k in manifest["objects"]),
+        "objects_cached": sum(object_path(data_dir, k, organization, site).exists() for k in manifest["objects"]),
         "sessions_in_event_window": len(sessions), "completeness": {name: all_in_window[name] for name in ("complete", "incomplete", "open", "unverified")},
         "events_normalized": counters["events"], "questions": counters["questions"],
         "answers": counters["answers"], "permission_class_questions": counters["permission_requests"],
@@ -607,6 +624,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("sync", "analyze", "weekly"))
     parser.add_argument("--organization-id", required=True)
+    parser.add_argument("--site", choices=SITES, default=SITE,
+        help="Bridge site prefix; use a separate private data directory per site and organization")
     parser.add_argument("--profile", required=True, help="existing authorized AWS profile")
     parser.add_argument("--data-dir", required=True)
     parser.add_argument("--since", help="UTC ISO timestamp; defaults to 30 days before --until")
@@ -631,12 +650,12 @@ def main(argv=None):
     if since.tzinfo is None or until.tzinfo is None or since > until:
         parser.error("require an ordered timezone-aware window")
     if args.action in ("sync", "weekly"):
-        manifest = sync_manifest(data_dir, args.organization_id, args.profile, args.max_pages)
+        manifest = sync_manifest(data_dir, args.organization_id, args.profile, args.max_pages, args.site)
         if manifest["scan"]["complete"] and not args.metadata_only:
             if args.bulk_sync:
                 if not args.all_objects:
                     parser.error("--bulk-sync requires --all-objects")
-                target = data_dir / "objects" / SITE / args.organization_id
+                target = data_dir / "objects" / args.site / args.organization_id
                 target.mkdir(mode=0o700, parents=True, exist_ok=True)
                 result = subprocess.run(["aws", "s3", "sync",
                     f"s3://{BUCKET}/{manifest['prefix']}", str(target),
@@ -653,7 +672,7 @@ def main(argv=None):
         if args.action == "sync":
             return 0
     else:
-        manifest = load_manifest(data_dir / "ballast-telemetry-manifest.json", args.organization_id)
+        manifest = load_manifest(data_dir / "ballast-telemetry-manifest.json", args.organization_id, args.site)
     if not manifest["scan"]["complete"]:
         raise ValueError("metadata listing is incomplete; resume sync")
     db, index_counts = build_index(manifest, data_dir, args.organization_id)

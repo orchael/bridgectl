@@ -4,6 +4,8 @@ This pipeline reads only one explicitly supplied Bridge organization prefix. It 
 
 ## Weekly run
 
+For a single production organization the original command below remains valid. Add `--site bridge.orchael.com` explicitly if desired. Each site and organization must use its own data directory; the manifest rejects a scope change in an existing cache.
+
 Set `ORG_ID` to the authorized Bridge organization UUID, `AWS_PROFILE` to the existing authorized AWS profile, and `DATA_DIR` to a durable private directory outside every Git checkout. Keep it mode `0700`. Prefer `${XDG_DATA_HOME:-$HOME/.local/share}/bridgectl/ballast-telemetry-<private-run-name>`. Retention cleanup considers only immediate child directories whose names begin with `ballast-telemetry-`. A cache migrated from a temporary directory retains its manifest, objects, and SQLite checkpoint without re-downloading. Set a fixed UTC window so comparisons can be reproduced. Keep the private reports, review dataset, and database in this directory; do not commit or upload them.
 
 ```sh
@@ -37,3 +39,30 @@ Classifier review batches and scores record the manifest generation, event windo
 An older SQLite index without `indexed_objects` cannot prove which object keys it consumed. The pipeline refuses to resume that index, even if its event and object counts match the current manifest. Preserve the old cache and rebuild the index from its cached objects in a separate private run directory. Keep the original until the new run passes completeness and report checks.
 
 GitHub association output is replaced atomically. Its SHA-256 checksum binds enrichment, outcome metadata, and final reports. An interrupted enrichment removes completion markers, so reports cannot certify a partial association dataset.
+
+## Production, development, or both
+
+`telemetry_weekly.py` uses the same event window and analysis stages for either site. It discovers development organization directories only beneath `bridge.orchael.dev/`, and only when `--all-development-organizations` is supplied after explicit authorization. It never lists another site or writes to S3. Each development organization has a private manifest, immutable object cache, SQLite index, and reports under `$DATA_ROOT/development/<organization-id>/`. Existing production objects are reused under `$PROD_DATA_DIR`. New immutable uploads are downloaded incrementally; the full scoped metadata listing is repeated to detect late uploads. The combined report sums aggregate counts and does not merge raw tenant records.
+
+```sh
+python3 -B scripts/telemetry_weekly.py --environment both \
+  --production-organization-id "$PROD_ORG_ID" \
+  --production-data-dir "$PROD_DATA_DIR" \
+  --all-development-organizations --data-root "$DATA_ROOT" \
+  --profile "$AWS_PROFILE" --since "$SINCE_UTC" --until "$UNTIL_UTC" \
+  --bridge-checker /path/to/bridge/scripts/telemetry_completeness.py
+```
+
+For production only, set `--environment production` and omit `--all-development-organizations`. For development only, set `--environment development` and omit the two production arguments. `$DATA_ROOT/reports/` contains private production, development, and combined aggregate reports when both sites are selected. The collector-version comparison counts archived objects, while session and event metrics use the selected event window. Development does not imply that every session is a synthetic test; the current archive has no verified session-purpose field, so development sessions are excluded from normal engineering effectiveness claims.
+
+## Human classifier review
+
+The sample and every excerpt remain in each private data directory. Review production and active development samples separately in a local terminal. This command saves one human label at a time and resumes from the existing `labels.jsonl` file:
+
+```sh
+python3 -B scripts/telemetry_label.py --data-dir "$SCOPE_DATA_DIR" --status
+python3 -B scripts/telemetry_label.py --data-dir "$SCOPE_DATA_DIR" --reviewer "$REVIEWER"
+python3 -B scripts/telemetry_evaluation.py score --data-dir "$SCOPE_DATA_DIR"
+```
+
+For each item, decide whether it is a genuine request for human input, its class, whether a displayed repeat is a redraw or a new request, whether an answer matches the related question, and whether a permission decision is visible. Use `?` when evidence is insufficient and `q` to save and exit. The interactive command refuses redirected input or output so excerpts do not enter CI logs. Do not send excerpts to an LLM without a separately authorized data-handling policy. LLM suggestions are never ground truth for `score`. When a later weekly window creates a new sample, archive any completed labels privately before resampling; reports exclude labels from a different sample or window.

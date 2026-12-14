@@ -21,11 +21,11 @@ ORG = "11111111-1111-4111-8111-111111111111"
 SOURCE = "22222222-2222-4222-8222-222222222222"
 
 
-def make_object(root, events, segment="batch-test"):
+def make_object(root, events, segment="batch-test", site=h.SITE):
     raw = json.dumps({"created_at": "2026-12-01T00:00:00Z", "collector": {"name": "bridgectl", "version": "1"}, "events": events}, separators=(",", ":")).encode()
     digest = hashlib.sha256(raw).hexdigest()
-    key = f"{h.SITE}/{ORG}/{SOURCE}/{segment}/{digest}.json.gz"
-    path = h.object_path(root, key, ORG)
+    key = f"{site}/{ORG}/{SOURCE}/{segment}/{digest}.json.gz"
+    path = h.object_path(root, key, ORG, site)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gzip.compress(raw))
     return key, {"key": key, "size": path.stat().st_size, "source_id": SOURCE, "segment_id": segment,
@@ -39,6 +39,46 @@ def event(eid, seq, kind="question", text="Continue?"):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_site_scopes_are_isolated_and_development_paginates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dev = "bridge.orchael.dev"
+            key, item = make_object(root, [event("dev-one", 1)], site=dev)
+            pages = [
+                {"Contents": [{"Key": key, "Size": item["size"],
+                    "LastModified": item["last_modified"], "ETag": '"abc"'}],
+                    "IsTruncated": True, "NextContinuationToken": "cursor-dev"},
+                {"Contents": [], "IsTruncated": False},
+            ]
+            calls = []
+            def fake(_profile, *args):
+                calls.append(args)
+                return pages[len(calls) - 1]
+            with patch.object(h, "aws_json", side_effect=fake):
+                first = h.sync_manifest(root, ORG, "marka", max_pages=1, site=dev)
+                self.assertFalse(first["scan"]["complete"])
+                second = h.sync_manifest(root, ORG, "marka", site=dev)
+            self.assertEqual(second["prefix"], f"{dev}/{ORG}/")
+            self.assertIn("--continuation-token", calls[1])
+            db, counts = h.build_index(second, root, ORG)
+            self.assertEqual(counts["events"], 1)
+            db.close()
+            db, repeat = h.build_index(second, root, ORG)
+            self.assertEqual(repeat["new_objects"], 0)
+            db.close()
+            next_key, next_item = make_object(root, [event("dev-two", 2)], "batch-next", site=dev)
+            second["objects"][next_key] = next_item
+            db, incremental = h.build_index(second, root, ORG)
+            self.assertEqual(incremental["new_objects"], 1)
+            self.assertEqual(incremental["events"], 2)
+            db.close()
+            with self.assertRaisesRegex(ValueError, "scope differs"):
+                h.load_manifest(root / "ballast-telemetry-manifest.json", ORG, h.SITE)
+            with self.assertRaisesRegex(ValueError, "outside authorized"):
+                h.object_path(root, key, ORG, h.SITE)
+            with self.assertRaisesRegex(ValueError, "outside authorized"):
+                h.object_path(root, key, "00000000-0000-0000-0000-000000000000", dev)
+
     def test_manifest_pages_resume_and_reject_cross_org_key(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
