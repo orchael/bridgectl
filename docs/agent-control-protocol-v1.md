@@ -340,3 +340,11 @@ exact answer or decision ledger. It performs no provider mutation. A lost
 response stays unknown until there is authoritative evidence. Interrupt
 receipts report terminal input delivery separately from provider acceptance.
 The exact turn result determines whether the turn ultimately interrupted.
+
+For interactive Claude, the remote hook window closes at the
+pending request's `expiresAt` (285 seconds from registration). The
+helper then falls back to the provider's local dialog. The turn may
+still be running. Expiry does not prove that an in-flight answer was
+delivered or acknowledged. Reconcile its receipt rather than resend
+it. A provider-created replacement question has a new identity and
+requires its own explicit response.

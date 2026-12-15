@@ -316,7 +316,7 @@ func (o *Observer) PendingExact(sessionID string) *bridge.AgentPendingRequest {
 	defer o.mu.Unlock()
 	var selected *bridge.AgentPendingRequest
 	for _, p := range o.state.pending {
-		if !p.registered || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestApproval {
+		if !p.remoteOpen(time.Now()) || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestApproval {
 			continue
 		}
 		if selected != nil {
@@ -342,7 +342,7 @@ func (o *Observer) PendingQuestion(sessionID string) *bridge.AgentPendingRequest
 func (o *Observer) pendingQuestionLocked(sessionID string) *bridge.AgentPendingRequest {
 	var selected *bridge.AgentPendingRequest
 	for _, p := range o.state.pending {
-		if !p.registered || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestInput || !validHookQuestion(p.questions) {
+		if !p.remoteOpen(time.Now()) || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestInput || !validHookQuestion(p.questions) {
 			continue
 		}
 		if selected != nil {
@@ -412,11 +412,16 @@ type hookQuestion struct {
 // nil. Callers hold the observer mutex.
 func (s *state) takeWaiter(id string) *waiter {
 	w := s.waiters[id]
-	if w == nil || !s.hasPending(id) {
+	if w == nil {
 		return nil
 	}
-	delete(s.waiters, id)
-	return w
+	for _, p := range s.pending {
+		if p.request.ID == id && p.remoteOpen(time.Now()) {
+			delete(s.waiters, id)
+			return w
+		}
+	}
+	return nil
 }
 
 // New creates an authenticated loopback receiver and private, session-local
@@ -590,6 +595,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			mu.Lock()
 			next, emit := s.apply(req.Event)
 			id := ""
+			var expiresAt time.Time
 			// Register only for an event apply accepted: a stale session or
 			// prompt must never take over the current request's waiter.
 			// Identical concurrent calls can correlate to the same request, and
@@ -604,6 +610,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 				p.command, p.cwd, p.description = req.Command, req.Cwd, req.Description
 				p.questions = req.Questions
 				p.createdAt = time.Now().UTC()
+				expiresAt = p.createdAt.Add(remoteWaitLimit)
 				s.pending[s.keyFor(req.Event)] = p
 				s.waiters[id] = wt
 				next, emit = s.current(), true
@@ -614,7 +621,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			mu.Unlock()
 			var result remoteDecision
 			if id != "" {
-				timer := time.NewTimer(remoteWaitLimit)
+				timer := time.NewTimer(time.Until(expiresAt))
 				select {
 				case result = <-wt.decision:
 				case <-r.Context().Done():
@@ -988,6 +995,11 @@ type pending struct {
 	// its ID is single-use: a later correlated request can never reuse it.
 	registered bool
 }
+
+func (p pending) remoteOpen(now time.Time) bool {
+	return p.registered && now.Before(p.createdAt.Add(remoteWaitLimit))
+}
+
 type state struct {
 	session        string
 	prompt         string
