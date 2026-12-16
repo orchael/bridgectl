@@ -348,3 +348,11 @@ still be running. Expiry does not prove that an in-flight answer was
 delivered or acknowledged. Reconcile its receipt rather than resend
 it. A provider-created replacement question has a new identity and
 requires its own explicit response.
+
+Claude Code's manual-mode footer can identify the composer when it occurs
+directly below its divider. Prompt input in this mode requires the empty
+composer, the expected cursor position, idle hook evidence, and no local
+writer. If the pre-input composer check conclusively refuses a prompt, the
+host can persist `failed` with `terminal_not_ready_before_input` in the
+bounded prompt ledger. That exact receipt survives duplicate submissions.
+Ambiguous writes and missing receipts still require reconciliation.

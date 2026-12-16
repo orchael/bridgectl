@@ -523,3 +523,51 @@ func TestTerminalRejectionReconcilesBeforeNextPrompt(t *testing.T) {
 		t.Fatalf("prompt after settled rejection = %+v, %v", next, err)
 	}
 }
+
+func TestTerminalNotReadyRecordsRefusalWithoutInput(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("Choose an option"), Cols: 80, Rows: 24})
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning,
+		Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks"}}},
+		provider: &terminalControlProbe{testProvider{id: "claude"}}, ptmx: write, screen: screen}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	req := AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "Review the code"}
+	got, err := sup.SendAgentPrompt(context.Background(), req)
+	if err != nil || got.Status != "failed" || got.Code != "terminal_not_ready_before_input" || got.TurnID != "" {
+		t.Fatalf("expected definitive pre-input receipt: %+v, %v", got, err)
+	}
+	receipt, err := sup.GetAgentPrompt("s", "p")
+	if err != nil || receipt.Code != got.Code || receipt.Content != "" {
+		t.Fatalf("durable receipt: %+v, %v", receipt, err)
+	}
+	ms.screen = newLiveScreen()
+	ms.screen.apply(OutputChunk{Seq: 2, Payload: []byte("Ready\r\n❯"), Cols: 80, Rows: 24})
+	if replay, err := sup.SendAgentPrompt(context.Background(), req); err != nil || replay.Code != got.Code {
+		t.Fatalf("same IDs must only return prior receipt: %+v, %v", replay, err)
+	}
+	ms.info.ActiveWriterClientID = "local"
+	req.PromptID, req.IdempotencyKey = "p2", "key2"
+	if _, err := sup.SendAgentPrompt(context.Background(), req); !errors.Is(err, ErrWriterConflict) {
+		t.Fatalf("active writer fence: %v", err)
+	}
+	if _, err := sup.GetAgentPrompt("s", "p2"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("writer refusal unexpectedly created a receipt: %v", err)
+	}
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := io.ReadAll(read); err != nil || len(raw) != 0 {
+		t.Fatalf("unexpected PTY writes: %q, %v", raw, err)
+	}
+}

@@ -22,13 +22,14 @@ type TerminalSnapshot struct {
 // TerminalObservation contains only UI states the interpreter can identify
 // from provider-owned chrome. Unknown output must produce the zero value.
 type TerminalObservation struct {
-	ReadyForPrompt     bool
-	ComposerRecognized bool
-	ComposerHasInput   bool
-	ComposerContent    string // current visible draft; never persisted
-	ComposerDigest     string // digest of visible composer cells; never persisted
-	WorkingIndicator   bool
-	Evidence           string
+	RequireEmptyComposer bool
+	ReadyForPrompt       bool
+	ComposerRecognized   bool
+	ComposerHasInput     bool
+	ComposerContent      string // current visible draft; never persisted
+	ComposerDigest       string // digest of visible composer cells; never persisted
+	WorkingIndicator     bool
+	Evidence             string
 }
 
 type terminalPromptDeliveryObservation struct {
@@ -44,7 +45,7 @@ func terminalPromptReadyLocked(ms *managedSession, observer TerminalInteractionP
 		return false
 	}
 	view := observer.ObserveTerminal(snapshot)
-	return (view.ReadyForPrompt || view.ComposerRecognized && snapshot.CursorCol == 2) && !ms.terminalInputDirty
+	return (view.ReadyForPrompt || !view.RequireEmptyComposer && view.ComposerRecognized && snapshot.CursorCol == 2) && !ms.terminalInputDirty
 }
 
 // Claude may restore the just-interrupted remote prompt to its composer. Only

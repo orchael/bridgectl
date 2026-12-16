@@ -44,7 +44,9 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		return bridge.TerminalObservation{}
 	}
 	footer := lines[bottom+1]
-	composerFooter := strings.Contains(footer, "shift+tab to cycle") ||
+	manualMode := strings.TrimSpace(footer) == "⏸ manual mode on · ? for shortcuts · ← for agents"
+	composerFooter := manualMode ||
+		strings.Contains(footer, "shift+tab to cycle") ||
 		strings.Contains(footer, "-- INSERT --") && strings.Contains(footer, "mode on") ||
 		strings.Contains(footer, "paste again to expand")
 	if !composerFooter {
@@ -68,8 +70,9 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		}
 	}
 	return bridge.TerminalObservation{
-		ReadyForPrompt:     first+1 == bottom && snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯",
-		ComposerRecognized: true, ComposerHasInput: strings.TrimSpace(content) != "",
+		RequireEmptyComposer: manualMode,
+		ReadyForPrompt:       first+1 == bottom && snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯",
+		ComposerRecognized:   true, ComposerHasInput: strings.TrimSpace(content) != "",
 		ComposerContent: content,
 		ComposerDigest:  hex.EncodeToString(sum[:]), WorkingIndicator: working, Evidence: "claude-pty-composer"}
 }

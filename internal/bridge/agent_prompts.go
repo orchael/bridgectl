@@ -33,6 +33,7 @@ const promptLedgerLimit = 1024
 
 type AgentPromptStore interface {
 	ClaimAgentPrompt(AgentPrompt) (AgentPrompt, bool, error)
+	RecordAgentPromptNotReady(AgentPrompt) (AgentPrompt, error)
 	UpdateAgentPrompt(AgentPrompt) error
 	GetAgentPrompt(string, string) (AgentPrompt, error)
 	CompleteAgentPrompt(string, string, string, string) error
@@ -108,6 +109,17 @@ func promptKey(sessionID, promptID string) []byte { return []byte(sessionID + "/
 // content digest and metadata, never prompt text. A replay returns the prior
 // outcome, including delivery_unknown, without invoking the provider again.
 func (s *BoltSessionStore) ClaimAgentPrompt(prompt AgentPrompt) (AgentPrompt, bool, error) {
+	return s.storeAgentPrompt(prompt, "accepted", "")
+}
+
+// RecordAgentPromptNotReady records a terminal rejection in the same transaction
+// as the idempotency claim. Only the pre-input readiness check calls it.
+func (s *BoltSessionStore) RecordAgentPromptNotReady(prompt AgentPrompt) (AgentPrompt, error) {
+	recorded, _, err := s.storeAgentPrompt(prompt, "failed", "terminal_not_ready_before_input")
+	return recorded, err
+}
+
+func (s *BoltSessionStore) storeAgentPrompt(prompt AgentPrompt, status, code string) (AgentPrompt, bool, error) {
 	if prompt.SessionID == "" || prompt.PromptID == "" || prompt.TaskID == "" || prompt.IdempotencyKey == "" ||
 		len(prompt.SessionID) > 256 || len(prompt.PromptID) > 256 || len(prompt.TaskID) > 256 || len(prompt.IdempotencyKey) > 256 ||
 		ValidateResponse(prompt.Content) != nil {
@@ -116,7 +128,7 @@ func (s *BoltSessionStore) ClaimAgentPrompt(prompt AgentPrompt) (AgentPrompt, bo
 	sum := sha256.Sum256([]byte(prompt.Content))
 	prompt.ContentDigest = hex.EncodeToString(sum[:])
 	prompt.SubmittedAt = time.Now().UTC()
-	prompt.Status = "accepted"
+	prompt.Status, prompt.Code = status, code
 	key := promptKey(prompt.SessionID, prompt.PromptID)
 	idKey := promptKey(prompt.SessionID, prompt.IdempotencyKey)
 	claimed := false
@@ -279,6 +291,7 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 		if ms.info.Interaction.EffectiveState() != InteractionIdle || ms.info.Interaction.Evidence.Source == "" {
 			return AgentPrompt{}, ErrTerminalStateUnknown
 		}
+		cleanAtEntry := ms.interruptedDraftDigest == ""
 		if err := clearInterruptedRemoteDraftLocked(ctx, ms, terminal); err != nil {
 			return AgentPrompt{}, err
 		}
@@ -293,7 +306,15 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 			ms.terminalInputDirty = false
 		}
 		if !terminalPromptReadyLocked(ms, terminal) {
-			return AgentPrompt{}, ErrTerminalStateUnknown
+			if !cleanAtEntry {
+				return AgentPrompt{}, ErrTerminalStateUnknown
+			}
+			if err := ctx.Err(); err != nil {
+				return AgentPrompt{}, err
+			}
+			// No input for this prompt has been written. Record the refusal
+			// before returning it so the same IDs cannot later write input.
+			return store.RecordAgentPromptNotReady(request)
 		}
 	}
 	if err := ctx.Err(); err != nil {

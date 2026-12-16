@@ -54,3 +54,29 @@ func TestClaudeTerminalInterpreterWrappedComposer(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeManualModeFooter(t *testing.T) {
+	const footer = "⏸ manual mode on · ? for shortcuts · ← for agents"
+	divider := strings.Repeat("─", 80)
+	for _, tc := range []struct {
+		name, composer, bottom, footer string
+		col                            int
+		recognized, ready              bool
+	}{
+		{"captured footer", "❯", divider, footer, 2, true, true},
+		{"draft at start of line", "❯ human draft", divider, footer, 2, true, false},
+		{"selection menu", "❯ 1. Yes", divider, "Enter to select", 2, false, false},
+		{"footer in transcript", "❯", footer, "Enter to select", 2, false, false},
+		{"partial footer", "❯", divider, "⏸ manual mode on", 2, false, false},
+		{"cursor elsewhere", "❯", divider, footer, 4, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := bridge.TerminalSnapshot{Sequence: 1, Cols: 80, Rows: 24, CursorCol: tc.col, CursorRow: 21,
+				Text: strings.Repeat("\n", 20) + divider + "\n" + tc.composer + "\n" + tc.bottom + "\n" + tc.footer}
+			got := claudeTerminalInterpreter(snapshot)
+			if got.ComposerRecognized != tc.recognized || got.ReadyForPrompt != tc.ready {
+				t.Fatalf("unexpected observation: %+v", got)
+			}
+		})
+	}
+}
