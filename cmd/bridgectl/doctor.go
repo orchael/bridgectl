@@ -65,7 +65,7 @@ func newDoctorCmd() *cobra.Command {
 		sections := []doctorSection{
 			{name: "Bridge", lines: bridgeSectionLines()},
 			{name: "Versions", lines: versionsSectionLines(cmd.Context())},
-			{name: "Access", lines: accessSectionLines()},
+			{name: "Access", lines: append(accessSectionLines(), directListenerLines(localserver.StateDir())...)},
 		}
 		findings := doctorFindings(sections)
 
@@ -220,6 +220,33 @@ func accessSectionLines() []string {
 		return []string{fmt.Sprintf("  allowed paths ! %v", err)}
 	}
 	return []string{fmt.Sprintf("  allowed paths ✓ %s", strings.Join(effective, ", "))}
+}
+
+// directListenerLines reports a direct (TCP) listener the daemon started
+// without because Step CA was unavailable while Bridge control was active.
+// It reports nothing for a normally running daemon, which leaves no status
+// file behind.
+func directListenerLines(stateDir string) []string {
+	st, err := localserver.ReadDirectListenerStatus(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return []string{fmt.Sprintf("  direct        ! status unreadable (%v)", err)}
+	}
+	switch st.State {
+	case localserver.DirectListenerActive:
+		return []string{fmt.Sprintf("  direct        ✓ listening on %s (Step CA recovered after startup)", st.Listen)}
+	case localserver.DirectListenerDegraded:
+		retry := "retrying in the background"
+		if !st.Retrying {
+			retry = "restart bridgectl server to retry; the provisioner needs an interactive password"
+		}
+		return []string{fmt.Sprintf("  direct        ! disabled on %s since %s: Step CA unavailable (%s); Bridge control is unaffected, %s",
+			st.Listen, st.Since.Local().Format(time.RFC3339), st.Reason, retry)}
+	default:
+		return []string{fmt.Sprintf("  direct        ! unknown state %q", st.State)}
+	}
 }
 
 // doctorProviderRoot resolves the directory .nvmrc is read from: the

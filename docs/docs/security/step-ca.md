@@ -122,6 +122,23 @@ bridgectl server renew-cert
 
 This renews the server certificate. Remote clients enrolled through Step CA have their own Step CA certificates and renew them with `bridgectl client renew`. The `local-client` certificate used by same-machine bridgectl commands is different: it comes from a local CA, not Step CA, and the server renews it automatically. See [Certificate rotation](certificate-rotation.md#local-client-certificate).
 
+## Step CA and Bridge
+
+Bridge-managed operation (`bridgectl login`, outbound WSS control to Bridge) does not use Step CA. Step CA only issues the certificate for the direct listener (`server.listen`) used by SDK and remote CLI clients. If you reach a machine only through Bridge, remove the `step_ca` block (and `server.listen`) from its config; `bridgectl login` warns when it finds one.
+
+If both are configured and Step CA is unreachable when the daemon starts:
+
+- **With Bridge control active**, the daemon still starts. Bridge control and same-machine commands work over the local unix socket, and the direct listener is disabled. The daemon retries Step CA every minute and starts the direct listener when issuance succeeds. A JWK provisioner without a password file cannot be retried in the background, so it needs `bridgectl server` restarted.
+- **Without Bridge control**, startup fails as before, because the direct listener is the only way to reach the daemon.
+
+`bridgectl doctor` shows the state in its Access section:
+
+```text
+  direct        ! disabled on 0.0.0.0:9445 since 2026-12-16T10:00:00-08:00: Step CA unavailable (...); Bridge control is unaffected, retrying in the background
+```
+
+The daemon records this in `direct-listener-status.json` in the state directory. The file is removed on stop and on a normal start.
+
 ## Troubleshooting
 
 ### "Step CA root does not verify the HTTPS endpoint"

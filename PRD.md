@@ -355,6 +355,22 @@ Acceptance criteria:
 - A failed CA switch does not replace the existing certificate or trust bundle.
 - Unchanged Step CA settings reuse a fresh certificate without asking for a provisioner password.
 
+#### Step CA outage with Bridge control
+
+Bridge-managed operation (outbound WSS control) does not depend on Step CA. When Step CA cannot issue the managed server certificate at startup and the Bridge control client is active, the daemon starts anyway without its direct TCP listener instead of failing. Bridge control and same-machine commands keep working, and the direct listener comes back once Step CA recovers. Without active Bridge control, a Step CA failure still fails startup as before.
+
+Acceptance criteria:
+
+- With an active control client, a Step CA issuance failure at startup leaves the daemon running in local (unix socket) mode, and local discovery files point at the socket.
+- The daemon records the degraded state in `direct-listener-status.json` (mode 0600) under the state directory, including the configured listen address, the failure reason, and whether a background retry is running.
+- The daemon retries Step CA issuance in the background, every minute by default. On success it starts the direct listener with the configured TLS/mTLS and JWT settings, records `active`, and keeps the recovered certificate renewed. Local discovery stays on the unix socket until the next restart.
+- A provisioner that would prompt for a password (no password file, no OIDC, not ACME) is never retried in the background; the status says a restart is required.
+- At the default WARN log level, the daemon logs both the degraded start and the recovery. The recovery line includes the new certificate's expiry. Retry log lines do not claim to run "before startup".
+- `bridgectl doctor` reports a degraded direct listener as a warning and a recovered one as healthy. A normally started daemon leaves no status file, and `doctor` prints no direct-listener line.
+- Stop and a normal startup remove the status file.
+- Without an active control client, a Step CA failure still fails startup.
+- `bridgectl login` warns on stderr when the daemon config has a `step_ca` block, explaining that Bridge does not need Step CA, that Step CA only serves the direct listener, and how to remove it.
+
 #### Startup Client Registry
 
 When a bridge server is configured for Step CA-backed remote access, operators may declare known client issuers in the YAML config so the server attempts to trust their JWT public keys during startup.

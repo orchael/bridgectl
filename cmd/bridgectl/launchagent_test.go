@@ -236,6 +236,8 @@ func withDarwin(t *testing.T) (bootstrapped *[]string, bootedOut *int) {
 
 func TestInstallAgentWarnsWhenEnvSecretsIsMissing(t *testing.T) {
 	withDarwin(t)
+	// Never write the developer's real ~/Library/LaunchAgents plist.
+	t.Setenv("HOME", t.TempDir())
 	lookPathEnvSecretsFn = func(string) (string, error) { return "", exec.ErrNotFound }
 	out, err := runCmd(t, newServerInstallAgentCmd())
 	require.NoError(t, err)

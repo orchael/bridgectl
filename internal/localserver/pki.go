@@ -945,7 +945,7 @@ func ensureServerCertFresh(mat *PKIMaterial, serverSANs []string, logger *slog.L
 
 	notBefore, notAfter, err := ServerCertExpiry(mat.ServerCertPath)
 	if err != nil {
-		logger.Warn(source+" certificate unreadable, renewing before startup",
+		logger.Warn(source+" certificate unreadable, renewing before serving",
 			"cert", mat.ServerCertPath, "error", err)
 		return RenewServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity)
 	}
@@ -956,7 +956,7 @@ func ensureServerCertFresh(mat *PKIMaterial, serverSANs []string, logger *slog.L
 	// Guard against certs with zero or inverted validity windows —
 	// treat them as expired so they are always renewed.
 	if lifetime <= 0 {
-		logger.Warn(source+" certificate has non-positive validity, renewing before startup",
+		logger.Warn(source+" certificate has non-positive validity, renewing before serving",
 			"cert", mat.ServerCertPath, "notBefore", notBefore.Format(time.RFC3339),
 			"notAfter", notAfter.Format(time.RFC3339))
 		return RenewServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity)
@@ -968,10 +968,10 @@ func ensureServerCertFresh(mat *PKIMaterial, serverSANs []string, logger *slog.L
 	}
 
 	if remaining <= 0 {
-		logger.Warn(source+" certificate has expired, renewing before startup",
+		logger.Warn(source+" certificate has expired, renewing before serving",
 			"cert", mat.ServerCertPath, "expired", notAfter.Format(time.RFC3339))
 	} else {
-		logger.Info(source+" certificate approaching expiry, renewing before startup",
+		logger.Info(source+" certificate approaching expiry, renewing before serving",
 			"cert", mat.ServerCertPath, "expires", notAfter.Format(time.RFC3339),
 			"remaining", remaining.Round(time.Second))
 	}
