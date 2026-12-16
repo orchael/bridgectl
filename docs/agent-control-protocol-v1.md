@@ -364,3 +364,10 @@ bridgectl checks the stable draft against the exact requested bytes after
 accounting for the displayed continuation indent, and requires the armed
 submit hook to check the exact prompt. A mismatched draft leaves delivery
 unknown and requires reconciliation.
+
+Claude Code 2.1.296 can display an inline title after Stop. A fresh, stable
+manual-mode frame with this title can corroborate completion only after an
+exact hook-verified submission and a Stop with a final message, while idle,
+without a local writer, dirty input or pending interrupt. The final answer
+comes from the Stop hook. The title remains occupied for input and cannot
+authorize a follow-up prompt or confirm an interrupt.

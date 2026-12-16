@@ -117,3 +117,31 @@ func TestClaudeCapturedManualModeTransition(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeManualStopTitleRemainsOccupied(t *testing.T) {
+	const footer = "⏸ manual mode on · ? for shortcuts · ← for agents"
+	const title = "❯\u00a0 Wrapped composer acceptance test"
+	divider := strings.Repeat("─", 80)
+	for _, tc := range []struct {
+		name, line, footer string
+		col                int
+		alt, hint          bool
+	}{
+		{"idle title", title, footer, 2, true, true},
+		{"active redraw", title, "⏸ manual mode on · esc to interrupt · ← for agents", 35, true, false},
+		{"editable draft", "❯ human draft", footer, 2, true, false},
+		{"cursor inside", title, footer, 3, true, false},
+		{"short footer", title, "⏸ manual mode on", 2, true, false},
+		{"main screen", title, footer, 2, false, false},
+		{"selection menu", title, "Enter to select", 2, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := bridge.TerminalSnapshot{Sequence: 38, Rows: 24, Cols: 80, AltScreen: tc.alt, CursorRow: 21, CursorCol: tc.col,
+				Text: strings.Repeat("\n", 20) + divider + "\n" + tc.line + "\n" + divider + "\n" + tc.footer}
+			v := claudeTerminalInterpreter(frame)
+			if v.ManualStopHint != tc.hint || v.ReadyForPrompt || tc.hint && (!v.ComposerHasInput || !v.RequireEmptyComposer) {
+				t.Fatalf("view = %+v", v)
+			}
+		})
+	}
+}

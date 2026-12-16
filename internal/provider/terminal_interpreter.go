@@ -83,8 +83,13 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 	return bridge.TerminalObservation{
 		RequireEmptyComposer: manualMode,
 		WrappedManualDraft:   shortManualMode,
-		ReadyForPrompt:       first+1 == bottom && snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯",
-		ComposerRecognized:   true, ComposerHasInput: strings.TrimSpace(content) != "",
+		// Claude 2.1.296 can leave an inline title beside the cursor after Stop.
+		// Text alone cannot distinguish this from a draft. Keep it occupied.
+		ManualStopHint: manualMode && !shortManualMode && snapshot.AltScreen &&
+			bottom+2 == int(snapshot.Rows) && first+1 == bottom && snapshot.CursorRow == first &&
+			snapshot.CursorCol == 2 && strings.HasPrefix(lines[first], "❯\u00a0 ") && strings.TrimSpace(content) != "",
+		ReadyForPrompt:     first+1 == bottom && snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯",
+		ComposerRecognized: true, ComposerHasInput: strings.TrimSpace(content) != "",
 		ComposerContent: content,
 		ComposerDigest:  hex.EncodeToString(sum[:]), WorkingIndicator: working, Evidence: "claude-pty-composer"}
 }

@@ -649,3 +649,110 @@ func TestManualModeEnterRequiresVerifiedStableDraft(t *testing.T) {
 		})
 	}
 }
+
+// Model a manual-mode title hint that remains visible when the cursor
+// returns to column two. It must never authorize a second prompt.
+type manualStopProbe struct{ terminalControlProbe }
+
+func (*manualStopProbe) ObserveTerminal(s TerminalSnapshot) TerminalObservation {
+	return TerminalObservation{RequireEmptyComposer: true, ComposerRecognized: true, ComposerHasInput: true,
+		ManualStopHint: s.CursorCol == 2, WorkingIndicator: s.Sequence == 1}
+}
+
+func TestVerifiedManualStopWithTitleHint(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	p, claimed, err := store.ClaimAgentPrompt(AgentPrompt{SessionID: "s", TaskID: "task", PromptID: "p", IdempotencyKey: "key", Content: "wrapped test"})
+	if err != nil || !claimed {
+		t.Fatalf("claim = %v, %v", claimed, err)
+	}
+	p.Status, p.TurnID = "delivered", "p"
+	if err := store.UpdateAgentPrompt(p); err != nil {
+		t.Fatal(err)
+	}
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("working"), Cols: 80, Rows: 24})
+	probe := &manualStopProbe{}
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning, Cols: 80, Rows: 24}, screen: screen, provider: probe,
+		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p"}}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	for _, event := range []Interaction{
+		{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "UserPromptSubmit", PromptVerified: true}},
+		{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "blocked"}},
+		{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "PreToolUse"}},
+		{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "verified answer"}},
+	} {
+		if err := sup.UpdateInteraction("s", event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯\u00a0 Title hint\x1b[2;3H"), Cols: 80, Rows: 24})
+	ready := terminalPromptReadyLocked(ms, probe)
+	ms.mu.Unlock()
+	if ready {
+		t.Fatal("title hint authorized input")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := sup.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status == "completed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Stop did not settle prompt: %+v", got)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	result, err := sup.GetAgentTurnResult("s", "p")
+	if err != nil || result.Status != "completed" || result.Text != "verified answer" || result.Gap {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	page, err := sup.GetAgentEvents("s", 0, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, event := range page.Events {
+		kinds = append(kinds, event.Type)
+	}
+	if strings.Join(kinds, ",") != "prompt.verified,turn.started,assistant.message,turn.completed" {
+		t.Fatalf("events = %v", kinds)
+	}
+}
+
+func TestManualStopTitleRequiresCorroboration(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*managedSession, *terminalTurnCorrelation, *TerminalSnapshot)
+	}{
+		{"unverified submit", func(_ *managedSession, t *terminalTurnCorrelation, _ *TerminalSnapshot) { t.promptVerified = false }},
+		{"missing answer", func(_ *managedSession, t *terminalTurnCorrelation, _ *TerminalSnapshot) { t.stopCandidate = "" }},
+		{"interrupt", func(_ *managedSession, t *terminalTurnCorrelation, _ *TerminalSnapshot) { t.interruptRequested = true }},
+		{"local draft", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalSnapshot) { m.terminalInputDirty = true }},
+		{"writer", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalSnapshot) {
+			m.info.ActiveWriterClientID = "writer"
+		}},
+		{"no fresh frame", func(_ *managedSession, _ *terminalTurnCorrelation, s *TerminalSnapshot) { s.Sequence = 37 }},
+		{"still working", func(_ *managedSession, t *terminalTurnCorrelation, s *TerminalSnapshot) {
+			t.stopSequence = 0
+			s.Sequence = 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := &managedSession{}
+			turn := &terminalTurnCorrelation{promptVerified: true, stopCandidate: "answer", stopSequence: 37}
+			snapshot := TerminalSnapshot{CursorCol: 2, Sequence: 38}
+			tc.change(ms, turn, &snapshot)
+			if terminalStopReadyLocked(ms, turn, snapshot, &manualStopProbe{}) {
+				t.Fatal("unsafe terminal confirmation")
+			}
+		})
+	}
+}

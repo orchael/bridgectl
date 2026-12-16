@@ -22,6 +22,7 @@ type TerminalSnapshot struct {
 // TerminalObservation contains only UI states the interpreter can identify
 // from provider-owned chrome. Unknown output must produce the zero value.
 type TerminalObservation struct {
+	ManualStopHint       bool // Post-Stop display evidence only. Never authorizes input.
 	RequireEmptyComposer bool
 	WrappedManualDraft   bool // populated Claude composer with display-indented continuations
 	ReadyForPrompt       bool
@@ -46,7 +47,11 @@ func terminalPromptReadyLocked(ms *managedSession, observer TerminalInteractionP
 		return false
 	}
 	view := observer.ObserveTerminal(snapshot)
-	return (view.ReadyForPrompt || !view.RequireEmptyComposer && view.ComposerRecognized && snapshot.CursorCol == 2) && !ms.terminalInputDirty
+	return !ms.terminalInputDirty && composerReadyForPrompt(snapshot, view)
+}
+
+func composerReadyForPrompt(snapshot TerminalSnapshot, view TerminalObservation) bool {
+	return view.ReadyForPrompt || !view.RequireEmptyComposer && view.ComposerRecognized && snapshot.CursorCol == 2
 }
 
 // Claude may restore the just-interrupted remote prompt to its composer. Only
@@ -211,12 +216,28 @@ type terminalTurnCorrelation struct {
 	promptDigest       string
 	turnID             string
 	acked              bool
+	promptVerified     bool
 	stopPending        bool
 	stopCandidate      string
 	stopSequence       uint64
 	stopRevision       uint64
 	interruptRequested bool
 	interruptSequence  uint64
+}
+
+// A stable, idle manual-mode title can corroborate a verified Stop without
+// granting permission to overwrite the composer. The answer comes exclusively
+// from the hook. Keep this exception out of prompt and interrupt readiness.
+func terminalStopReadyLocked(ms *managedSession, turn *terminalTurnCorrelation, snapshot TerminalSnapshot, observer TerminalInteractionProvider) bool {
+	view := observer.ObserveTerminal(snapshot)
+	if view.WorkingIndicator || ms.terminalInputDirty {
+		return false
+	}
+	if view.ManualStopHint {
+		return ms.info.ActiveWriterClientID == "" && turn.promptVerified && turn.stopCandidate != "" && !turn.interruptRequested &&
+			snapshot.Sequence > turn.stopSequence
+	}
+	return composerReadyForPrompt(snapshot, view)
 }
 
 // awaitTerminalStop treats a Stop hook as a candidate. Another Stop hook can
@@ -249,7 +270,7 @@ func (s *Supervisor) awaitTerminalStop(sessionID, turnID string, stopSequence, s
 			snapshot, err := terminalSnapshotLocked(ms)
 			ready := err == nil && ok && snapshot.Sequence >= stopSequence &&
 				ms.info.Interaction.EffectiveState() == InteractionIdle &&
-				terminalPromptReadyLocked(ms, observer) && !observer.ObserveTerminal(snapshot).WorkingIndicator
+				terminalStopReadyLocked(ms, turn, snapshot, observer)
 			if ready {
 				if quietSequence != snapshot.Sequence {
 					quietSequence, quietSince = snapshot.Sequence, time.Now()
@@ -258,11 +279,18 @@ func (s *Supervisor) awaitTerminalStop(sessionID, turnID string, stopSequence, s
 			} else {
 				quietSequence, quietSince = 0, time.Time{}
 			}
-			ms.mu.Unlock()
 			if ready {
-				s.completeTerminalStop(sessionID, turnID, stopSequence, stopRevision)
+				// Commit under the same lock as the final stable observation.
+				// A redraw or resumed hook must not replace that frame.
+				completed := s.completeTerminalStopLocked(ms, turn)
+				info := ms.info
+				ms.mu.Unlock()
+				if completed {
+					s.notifyControl(info)
+				}
 				return
 			}
+			ms.mu.Unlock()
 		case <-timeout.C:
 			return
 		}
