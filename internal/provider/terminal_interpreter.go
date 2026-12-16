@@ -44,6 +44,15 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		return bridge.TerminalObservation{}
 	}
 	footer := lines[bottom+1]
+	if strings.TrimSpace(footer) == "⏸ manual mode on · esc to interrupt · ← for agents" {
+		// This captured manual-mode footer is working evidence only. It
+		// provides neither a writable composer nor an idle Stop hint.
+		if snapshot.AltScreen && bottom+2 == int(snapshot.Rows) && first+1 == bottom &&
+			snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯" {
+			return bridge.TerminalObservation{WorkingIndicator: true}
+		}
+		return bridge.TerminalObservation{}
+	}
 	shortManualMode := strings.TrimSpace(footer) == "⏸ manual mode on"
 	manualMode := shortManualMode || strings.TrimSpace(footer) == "⏸ manual mode on · ? for shortcuts · ← for agents"
 	composerFooter := manualMode ||

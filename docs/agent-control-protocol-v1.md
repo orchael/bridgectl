@@ -371,3 +371,9 @@ exact hook-verified submission and a Stop with a final message, while idle,
 without a local writer, dirty input or pending interrupt. The final answer
 comes from the Stop hook. The title remains occupied for input and cannot
 authorize a follow-up prompt or confirm an interrupt.
+
+The Claude Code 2.1.296 manual-mode interrupt footer provides evidence of
+active work only when it appears in the captured alternate-screen geometry.
+It does not indicate prompt or Stop readiness. Typed interruption still
+requires the matching turn, working hook state and exclusive input access.
+A terminal interrupt write remains distinct from observed cancellation.

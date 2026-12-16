@@ -145,3 +145,41 @@ func TestClaudeManualStopTitleRemainsOccupied(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeCapturedActiveManualModeFooter(t *testing.T) {
+	const active = "⏸ manual mode on · esc to interrupt · ← for agents"
+	const idle = "⏸ manual mode on · ? for shortcuts · ← for agents"
+	divider := strings.Repeat("─", 80)
+	captured := bridge.TerminalSnapshot{Sequence: 117, Rows: 24, Cols: 80, AltScreen: true, CursorRow: 21, CursorCol: 2,
+		Text: strings.Repeat("\n", 20) + divider + "\n❯\n" + divider + "\n" + active}
+	for _, sequence := range []uint64{117, 118} {
+		captured.Sequence = sequence
+		if got := claudeTerminalInterpreter(captured); got != (bridge.TerminalObservation{WorkingIndicator: true}) {
+			t.Fatalf("frame %d must report working only: %+v", sequence, got)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*bridge.TerminalSnapshot)
+	}{
+		{"idle", func(s *bridge.TerminalSnapshot) { s.Text = strings.Replace(s.Text, active, idle, 1) }},
+		{"transcript", func(s *bridge.TerminalSnapshot) {
+			s.Text = active + strings.Replace(s.Text, active, idle, 1)
+		}},
+		{"draft", func(s *bridge.TerminalSnapshot) { s.Text = strings.Replace(s.Text, "❯", "❯ retained draft", 1) }},
+		{"selection menu", func(s *bridge.TerminalSnapshot) { s.Text = strings.Replace(s.Text, "❯", "❯ 1. Yes", 1) }},
+		{"missing divider", func(s *bridge.TerminalSnapshot) { s.Text = strings.Replace(s.Text, divider, "", 1) }},
+		{"wrong row", func(s *bridge.TerminalSnapshot) { s.Rows++ }},
+		{"wrong column", func(s *bridge.TerminalSnapshot) { s.CursorCol++ }},
+		{"primary screen", func(s *bridge.TerminalSnapshot) { s.AltScreen = false }},
+		{"footer suffix", func(s *bridge.TerminalSnapshot) { s.Text += " · choose an option" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := captured
+			tc.edit(&s)
+			if got := claudeTerminalInterpreter(s); got.WorkingIndicator {
+				t.Fatalf("unexpected working evidence: %+v", got)
+			}
+		})
+	}
+}
