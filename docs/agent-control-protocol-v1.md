@@ -356,3 +356,11 @@ writer. If the pre-input composer check conclusively refuses a prompt, the
 host can persist `failed` with `terminal_not_ready_before_input` in the
 bounded prompt ledger. That exact receipt survives duplicate submissions.
 Ambiguous writes and missing receipts still require reconciliation.
+
+Claude Code 2.1.296 shortens the manual-mode footer once the composer
+contains a draft. Bridgectl recognizes the shortened footer only in the
+populated composer at the bottom of the alternate screen. Before Enter,
+bridgectl checks the stable draft against the exact requested bytes after
+accounting for the displayed continuation indent, and requires the armed
+submit hook to check the exact prompt. A mismatched draft leaves delivery
+unknown and requires reconciliation.

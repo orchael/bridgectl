@@ -571,3 +571,81 @@ func TestTerminalNotReadyRecordsRefusalWithoutInput(t *testing.T) {
 		t.Fatalf("unexpected PTY writes: %q, %v", raw, err)
 	}
 }
+
+type manualModeControlProbe struct {
+	terminalControlProbe
+	draft string
+}
+
+func (p *manualModeControlProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
+	if snapshot.Sequence == 1 {
+		return TerminalObservation{RequireEmptyComposer: true, ReadyForPrompt: true, ComposerRecognized: true}
+	}
+	return TerminalObservation{RequireEmptyComposer: true, WrappedManualDraft: true, ComposerRecognized: true,
+		ComposerHasInput: true, ComposerContent: p.draft}
+}
+
+func TestManualModeEnterRequiresVerifiedStableDraft(t *testing.T) {
+	for _, tc := range []struct {
+		name, draft            string
+		guarded, writer, enter bool
+	}{
+		{"exact wrapped draft", "abcd\n efgh", true, false, true},
+		{"changed byte", "abcd\n efgi", true, false, false},
+		{"changed whitespace", "abcd\n  efgh", true, false, false},
+		{"missing display indent", "abcd\nefgh", true, false, false},
+		{"missing guard", "abcd\n efgh", false, false, false},
+		{"local writer", "abcd\n efgh", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pty, err := os.CreateTemp(t.TempDir(), "pty")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = pty.Close() }()
+			screen := newLiveScreen()
+			screen.apply(OutputChunk{Seq: 1, Payload: []byte("❯ "), Cols: 80, Rows: 24})
+			ms := &managedSession{ptmx: pty, screen: screen, info: SessionInfo{Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionIdle}}}
+			ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			var written int
+			var observed terminalPromptDeliveryObservation
+			go func() {
+				ms.mu.Lock()
+				defer ms.mu.Unlock()
+				done <- deliverTerminalPromptLocked(ctx, ms, &manualModeControlProbe{draft: tc.draft}, "abcdefgh", tc.guarded, &written, &observed)
+			}()
+			const paste = "\x1b[200~abcdefgh\x1b[201~"
+			for {
+				info, err := pty.Stat()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Size() == int64(len(paste)) {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("no bracketed paste")
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			ms.mu.Lock()
+			screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯ abcdefgh"), Cols: 80, Rows: 24})
+			if tc.writer {
+				ms.info.ActiveWriterClientID = "local"
+			}
+			ms.mu.Unlock()
+			err = <-done
+			want := paste
+			if tc.enter {
+				want += "\r"
+			}
+			raw, readErr := os.ReadFile(pty.Name())
+			if readErr != nil || string(raw) != want || (err == nil) != tc.enter || observed.RenderedMatches != tc.enter {
+				t.Fatalf("PTY=%q err=%v read=%v observed=%+v", raw, err, readErr, observed)
+			}
+		})
+	}
+}

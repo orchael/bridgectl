@@ -23,6 +23,7 @@ type TerminalSnapshot struct {
 // from provider-owned chrome. Unknown output must produce the zero value.
 type TerminalObservation struct {
 	RequireEmptyComposer bool
+	WrappedManualDraft   bool // populated Claude composer with display-indented continuations
 	ReadyForPrompt       bool
 	ComposerRecognized   bool
 	ComposerHasInput     bool
@@ -106,6 +107,25 @@ func clearInterruptedRemoteDraftLocked(ctx context.Context, ms *managedSession, 
 	}
 }
 
+// matchesWrappedManualDraft removes only Claude's single display indent on
+// continuation rows. Every remaining byte must match the armed prompt.
+func matchesWrappedManualDraft(draft, expected string) bool {
+	for index, row := range strings.Split(draft, "\n") {
+		if index != 0 {
+			if !strings.HasPrefix(row, " ") {
+				return false
+			}
+			row = row[1:]
+			expected = strings.TrimPrefix(expected, "\n")
+		}
+		if !strings.HasPrefix(expected, row) {
+			return false
+		}
+		expected = expected[len(row):]
+	}
+	return expected == ""
+}
+
 // deliverTerminalPromptLocked keeps the input fence while allowing the PTY
 // reader to update the emulated screen between paste and Enter. It returns
 // with managedSession.mu held on every path. After any paste write error the
@@ -149,9 +169,17 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 			continue
 		}
 		view := observer.ObserveTerminal(snapshot)
+		renderedMatches := strings.ReplaceAll(view.ComposerContent, "\n", "") == strings.ReplaceAll(content, "\n", "")
+		if view.RequireEmptyComposer {
+			renderedMatches = view.ComposerContent == content
+			if view.WrappedManualDraft {
+				renderedMatches = guarded && beforeView.RequireEmptyComposer && matchesWrappedManualDraft(view.ComposerContent, content)
+			}
+		}
 		if !view.ComposerRecognized || !view.ComposerHasInput || (snapshot.CursorCol <= 2 && snapshot.CursorRow <= before.CursorRow) ||
 			(view.ComposerDigest == beforeView.ComposerDigest && snapshot.CursorRow == before.CursorRow && snapshot.CursorCol == before.CursorCol) ||
-			(!guarded && strings.ReplaceAll(view.ComposerContent, "\n", "") != strings.ReplaceAll(content, "\n", "")) {
+			((!guarded || beforeView.RequireEmptyComposer || view.RequireEmptyComposer) && !renderedMatches) ||
+			(beforeView.RequireEmptyComposer && !view.RequireEmptyComposer) {
 			settledSequence, settledSince = 0, time.Time{}
 			continue
 		}
@@ -164,7 +192,7 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 				continue
 			}
 		}
-		*observed = terminalPromptDeliveryObservation{RenderedMatches: strings.ReplaceAll(view.ComposerContent, "\n", "") == strings.ReplaceAll(content, "\n", ""),
+		*observed = terminalPromptDeliveryObservation{RenderedMatches: renderedMatches,
 			ComposerBytes: len(view.ComposerContent), ComposerDigest: view.ComposerDigest, Sequence: snapshot.Sequence}
 		if err := ctx.Err(); err != nil {
 			return err

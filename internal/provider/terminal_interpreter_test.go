@@ -80,3 +80,40 @@ func TestClaudeManualModeFooter(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeCapturedManualModeTransition(t *testing.T) {
+	const full = "⏸ manual mode on · ? for shortcuts · ← for agents"
+	const short = "⏸ manual mode on"
+	divider := strings.Repeat("─", 80)
+	// Preserve the captured row/column geometry with synthetic draft text.
+	draft := []string{"❯ " + strings.Repeat("a", 72), " " + strings.Repeat("b", 72), " " + strings.Repeat("c", 72), " " + strings.Repeat("d", 72), " " + strings.Repeat("e", 12)}
+	empty := bridge.TerminalSnapshot{Sequence: 18, Rows: 24, Cols: 80, AltScreen: true, CursorRow: 21, CursorCol: 2,
+		Text: strings.Repeat("\n", 20) + divider + "\n❯\n" + divider + "\n" + full}
+	populated := bridge.TerminalSnapshot{Sequence: 19, Rows: 24, Cols: 80, AltScreen: true, CursorRow: 21, CursorCol: 13,
+		Text: strings.Repeat("\n", 16) + divider + "\n" + strings.Join(draft, "\n") + "\n" + divider + "\n" + short}
+	if got := claudeTerminalInterpreter(empty); !got.ReadyForPrompt || got.ComposerHasInput || got.WrappedManualDraft {
+		t.Fatalf("empty frame: %+v", got)
+	}
+	if got := claudeTerminalInterpreter(populated); !got.ComposerRecognized || !got.ComposerHasInput || !got.WrappedManualDraft ||
+		got.ReadyForPrompt || got.ComposerContent != strings.Join(draft, "\n")[len("❯ "):] {
+		t.Fatalf("populated frame: %+v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*bridge.TerminalSnapshot)
+	}{
+		{"short footer on empty", func(s *bridge.TerminalSnapshot) { *s = empty; s.Text = strings.Replace(s.Text, full, short, 1) }},
+		{"footer outside chrome", func(s *bridge.TerminalSnapshot) { s.Text += "\n" + short; s.Text = "\n" + s.Text }},
+		{"not alternate screen", func(s *bridge.TerminalSnapshot) { s.AltScreen = false }},
+		{"selection menu", func(s *bridge.TerminalSnapshot) { s.Text = strings.Replace(s.Text, short, "Enter to select", 1) }},
+		{"cursor off final row", func(s *bridge.TerminalSnapshot) { s.CursorRow-- }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := populated
+			tc.edit(&s)
+			if got := claudeTerminalInterpreter(s); got.ComposerRecognized || got.ReadyForPrompt {
+				t.Fatalf("unexpected composer: %+v", got)
+			}
+		})
+	}
+}

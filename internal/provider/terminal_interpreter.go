@@ -44,7 +44,8 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		return bridge.TerminalObservation{}
 	}
 	footer := lines[bottom+1]
-	manualMode := strings.TrimSpace(footer) == "⏸ manual mode on · ? for shortcuts · ← for agents"
+	shortManualMode := strings.TrimSpace(footer) == "⏸ manual mode on"
+	manualMode := shortManualMode || strings.TrimSpace(footer) == "⏸ manual mode on · ? for shortcuts · ← for agents"
 	composerFooter := manualMode ||
 		strings.Contains(footer, "shift+tab to cycle") ||
 		strings.Contains(footer, "-- INSERT --") && strings.Contains(footer, "mode on") ||
@@ -56,6 +57,16 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 	parts[0] = strings.TrimPrefix(parts[0], "❯")
 	parts[0] = strings.TrimPrefix(strings.TrimPrefix(parts[0], "\u00a0"), " ")
 	content := strings.Join(parts, "\n")
+	if shortManualMode {
+		// Claude drops the shortcut hints only when its manual-mode composer
+		// holds input. Require the captured bottom-of-screen geometry.
+		if !snapshot.AltScreen || bottom+2 != int(snapshot.Rows) ||
+			snapshot.CursorRow != bottom-1 || snapshot.CursorCol <= 2 ||
+			strings.TrimSpace(content) == "" ||
+			(!strings.HasPrefix(lines[first], "❯ ") && !strings.HasPrefix(lines[first], "❯\u00a0")) {
+			return bridge.TerminalObservation{}
+		}
+	}
 	sum := sha256.Sum256([]byte(content))
 	// Claude renders the stop hint in provider chrome below the lower
 	// separator while a turn is active. Transcript text cannot set this.
@@ -71,6 +82,7 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 	}
 	return bridge.TerminalObservation{
 		RequireEmptyComposer: manualMode,
+		WrappedManualDraft:   shortManualMode,
 		ReadyForPrompt:       first+1 == bottom && snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯",
 		ComposerRecognized:   true, ComposerHasInput: strings.TrimSpace(content) != "",
 		ComposerContent: content,
