@@ -173,6 +173,10 @@ func (p *ExecutionModeProvider) CancelTerminalPrompt(id, promptID string) {
 		guard.CancelTerminalPrompt(id, promptID)
 	}
 }
+func (p *ExecutionModeProvider) TerminalInterruptConfirmed(id, prompt string, after time.Time, title string) bool {
+	evidence, ok := p.selected(id).(bridge.TerminalInterruptEvidence)
+	return ok && evidence.TerminalInterruptConfirmed(id, prompt, after, title)
+}
 func (p *ExecutionModeProvider) TerminalInterruptSequence(id string) []byte {
 	interrupter, ok := p.selected(id).(bridge.TerminalTurnInterrupter)
 	if !ok {

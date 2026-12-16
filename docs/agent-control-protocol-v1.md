@@ -377,3 +377,11 @@ active work only when it appears in the captured alternate-screen geometry.
 It does not indicate prompt or Stop readiness. Typed interruption still
 requires the matching turn, working hook state and exclusive input access.
 A terminal interrupt write remains distinct from observed cancellation.
+
+Claude 2.1.296 can leave its title in an occupied composer after a typed
+interrupt. An exact turn can settle as cancelled when the authenticated
+submit has a matching project transcript, the provider's main record chain
+contains an exact abort and interrupt marker after the local write, and a
+fresh stable interrupt screen corroborates the matching title. Missing
+or ambiguous evidence keeps delivery unresolved. Cancellation does not
+grant composer input or change the interrupt write receipt.

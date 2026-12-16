@@ -208,10 +208,12 @@ func (s *Supervisor) InterruptTurnWithReceipt(ctx context.Context, sessionID, tu
 		if err := ctx.Err(); err != nil {
 			return InterruptReceipt{}, err
 		}
+		writtenAt := nowUTC()
 		n, err := ms.ptmx.Write(sequence)
 		if err != nil || n != len(sequence) {
 			return InterruptReceipt{}, ErrTerminalStateUnknown
 		}
+		turn.interruptWrittenAt = writtenAt
 		turn.interruptRequested = true
 		turn.interruptSequence = snapshot.Sequence
 		go s.awaitTerminalInterrupt(sessionID, turnID)

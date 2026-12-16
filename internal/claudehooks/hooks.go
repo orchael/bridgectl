@@ -36,12 +36,13 @@ func Capabilities() bridge.InteractionCapabilities { return capabilities }
 // Event excludes prompts and tool arguments/results. The bounded final
 // assistant message is forwarded only for Stop and redacted by the journal.
 type Event struct {
-	SessionID string `json:"session_id"`
-	Name      string `json:"hook_event_name"`
-	Tool      string `json:"tool_name,omitempty"`
-	ToolID    string `json:"tool_use_id,omitempty"`
-	ToolKey   string `json:"tool_key,omitempty"`
-	AgentID   string `json:"agent_id,omitempty"`
+	SessionID      string `json:"session_id"`
+	TranscriptPath string `json:"transcript_path,omitempty"`
+	Name           string `json:"hook_event_name"`
+	Tool           string `json:"tool_name,omitempty"`
+	ToolID         string `json:"tool_use_id,omitempty"`
+	ToolKey        string `json:"tool_key,omitempty"`
+	AgentID        string `json:"agent_id,omitempty"`
 	// Claude's prompt_id is a provider correlation key, distinct from the
 	// bridgectl prompt ID assigned to a remote submission.
 	ProviderPromptID string `json:"prompt_id,omitempty"`
@@ -71,6 +72,7 @@ type clientConfig struct {
 
 // Options configures optional observer behaviour.
 type Options struct {
+	TranscriptProject string
 	// RemoteApproval lets Bridge answer Bash permission requests. The hook
 	// helper waits for a remote decision while Claude Code shows its own
 	// dialog; whichever answers first wins (Claude kills the hook when the
@@ -542,6 +544,9 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			return
 		}
 		mu.Lock()
+		if event.Name == "SessionStart" || event.Name == "UserPromptSubmit" {
+			s.transcript = transcriptBinding{}
+		}
 		if event.Name == "UserPromptSubmit" && s.guard != nil {
 			guard := s.guard
 			s.guard = nil
@@ -561,6 +566,9 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 				return
 			}
 			event.PromptVerified = true
+			if s.session == event.SessionID && event.AgentID == "" {
+				s.transcript = bindTranscript(opts.TranscriptProject, event, guard.mac)
+			}
 		}
 		next, emit := s.apply(event)
 		if emit {
@@ -761,6 +769,9 @@ func ReportTo(ctx context.Context, configPath string, input io.Reader, out io.Wr
 	var event Event
 	if err := json.Unmarshal(data, &event); err != nil {
 		return errors.New("invalid hook input")
+	}
+	if event.Name != "UserPromptSubmit" || len(event.TranscriptPath) > 4096 {
+		event.TranscriptPath = ""
 	}
 	if event.Name != "Stop" {
 		event.FinalMessage = ""
@@ -1001,6 +1012,7 @@ func (p pending) remoteOpen(now time.Time) bool {
 }
 
 type state struct {
+	transcript     transcriptBinding
 	session        string
 	prompt         string
 	providerPrompt string

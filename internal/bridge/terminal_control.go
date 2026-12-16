@@ -22,6 +22,7 @@ type TerminalSnapshot struct {
 // TerminalObservation contains only UI states the interpreter can identify
 // from provider-owned chrome. Unknown output must produce the zero value.
 type TerminalObservation struct {
+	ManualInterruptHint  bool
 	ManualStopHint       bool // Post-Stop display evidence only. Never authorizes input.
 	RequireEmptyComposer bool
 	WrappedManualDraft   bool // populated Claude composer with display-indented continuations
@@ -223,6 +224,7 @@ type terminalTurnCorrelation struct {
 	stopRevision       uint64
 	interruptRequested bool
 	interruptSequence  uint64
+	interruptWrittenAt time.Time
 }
 
 // A stable, idle manual-mode title can corroborate a verified Stop without
@@ -230,12 +232,12 @@ type terminalTurnCorrelation struct {
 // from the hook. Keep this exception out of prompt and interrupt readiness.
 func terminalStopReadyLocked(ms *managedSession, turn *terminalTurnCorrelation, snapshot TerminalSnapshot, observer TerminalInteractionProvider) bool {
 	view := observer.ObserveTerminal(snapshot)
-	if view.WorkingIndicator || ms.terminalInputDirty {
+	if view.WorkingIndicator || view.ManualInterruptHint || ms.terminalInputDirty {
 		return false
 	}
 	if view.ManualStopHint {
-		return ms.info.ActiveWriterClientID == "" && turn.promptVerified && turn.stopCandidate != "" && !turn.interruptRequested &&
-			snapshot.Sequence > turn.stopSequence
+		return ms.info.ActiveWriterClientID == "" && turn.promptVerified && turn.stopCandidate != "" &&
+			(!turn.interruptRequested || !turn.interruptWrittenAt.IsZero()) && snapshot.Sequence > turn.stopSequence
 	}
 	return composerReadyForPrompt(snapshot, view)
 }
@@ -308,7 +310,7 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 	timeout := time.NewTimer(15 * time.Second)
 	defer timeout.Stop()
 	var quietSequence uint64
-	var quietSince time.Time
+	var quietSince, nextTranscriptCheck time.Time
 	for {
 		select {
 		case <-ticker.C:
@@ -330,10 +332,32 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 			if err == nil && ok {
 				view = observer.ObserveTerminal(snapshot)
 			}
+			if view.ManualInterruptHint && turn.promptVerified && turn.acked && !turn.interruptWrittenAt.IsZero() &&
+				snapshot.Sequence > turn.interruptSequence && !view.WorkingIndicator && !turn.stopPending &&
+				!ms.terminalInputDirty && ms.info.ActiveWriterClientID == "" && ms.info.Interaction.Pending == nil {
+				if quietSequence != snapshot.Sequence {
+					quietSequence, quietSince = snapshot.Sequence, time.Now()
+				}
+				if now := time.Now(); now.Sub(quietSince) >= 2*time.Second && !now.Before(nextTranscriptCheck) {
+					nextTranscriptCheck = now.Add(500 * time.Millisecond)
+					evidence, hasEvidence := ms.provider.(TerminalInterruptEvidence)
+					if hasEvidence && evidence.TerminalInterruptConfirmed(sessionID, turn.promptID, turn.interruptWrittenAt, view.ComposerContent) {
+						if s.completeTerminalInterruptLocked(ms, turn, false) {
+							info := ms.info
+							ms.mu.Unlock()
+							s.notifyControl(info)
+							return
+						}
+					}
+				}
+				ms.mu.Unlock()
+				continue
+			}
 			restoredExact := err == nil && ok && turn.acked && !turn.stopPending && turn.promptDigest != "" &&
 				view.ComposerRecognized && view.ComposerHasInput && view.ComposerDigest == turn.promptDigest &&
 				!ms.terminalInputDirty && ms.info.ActiveWriterClientID == ""
-			ready := err == nil && ok && snapshot.Sequence > turn.interruptSequence &&
+			ready := err == nil && ok && snapshot.Sequence > turn.interruptSequence && !view.ManualInterruptHint &&
+				!ms.terminalInputDirty && ms.info.ActiveWriterClientID == "" &&
 				(terminalPromptReadyLocked(ms, observer) || restoredExact) && !view.WorkingIndicator && !turn.stopPending
 			// RemoteRejected is a local hook reconciliation signal, not a
 			// provider-confirmed idle turn. It must take the stable-screen path.
@@ -348,16 +372,42 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 			} else if !ready {
 				quietSequence, quietSince = 0, time.Time{}
 			}
-			ms.mu.Unlock()
-			if ready {
-				_ = s.UpdateInteraction(sessionID, Interaction{State: InteractionIdle,
-					Evidence: InteractionEvidence{Source: "claude-terminal", Signal: "InterruptObserved"}})
+			if ready && s.completeTerminalInterruptLocked(ms, turn, true) {
+				info := ms.info
+				ms.mu.Unlock()
+				s.notifyControl(info)
 				return
 			}
+			ms.mu.Unlock()
 		case <-timeout.C:
 			return
 		}
 	}
+}
+
+// Complete the exact turn while holding the lock from the final observation.
+func (s *Supervisor) completeTerminalInterruptLocked(ms *managedSession, turn *terminalTurnCorrelation, restoredDraftPossible bool) bool {
+	if !restoredDraftPossible {
+		prompt, err := s.GetAgentPrompt(ms.info.SessionID, turn.promptID)
+		if err != nil || prompt.TaskID != turn.taskID || prompt.TurnID != turn.turnID ||
+			(prompt.Status != "delivered" && prompt.Status != "provider_acknowledged") {
+			return false
+		}
+	}
+	event := AgentEvent{SessionID: ms.info.SessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+		PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition", Type: "turn.interrupted"}
+	if _, err := s.AppendAgentEvent(event); err != nil {
+		return false
+	}
+	ms.terminalTurn = nil
+	if restoredDraftPossible {
+		ms.interruptedDraftDigest = turn.promptDigest
+	}
+	now := nowUTC()
+	ms.info.Interaction = Interaction{State: InteractionIdle, Revision: ms.info.Interaction.Revision + 1,
+		UpdatedAt: now, LastActivityAt: now, Evidence: InteractionEvidence{Source: "claude-terminal", Signal: "InterruptObserved"}}
+	ms.refreshActiveTurnLocked()
+	return true
 }
 
 // TerminalInteractionProvider interprets an ordinary provider terminal. It
@@ -394,6 +444,10 @@ type TerminalPromptGuardRequirement interface {
 
 // TerminalTurnInterrupter supplies a documented, provider-specific stop key.
 // An observer without one cannot advertise PTY interruption.
+type TerminalInterruptEvidence interface {
+	TerminalInterruptConfirmed(sessionID, promptID string, after time.Time, title string) bool
+}
+
 type TerminalTurnInterrupter interface {
 	TerminalInterruptSequence(sessionID string) []byte
 }

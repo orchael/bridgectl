@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -181,5 +183,27 @@ func TestClaudeCapturedActiveManualModeFooter(t *testing.T) {
 				t.Fatalf("unexpected working evidence: %+v", got)
 			}
 		})
+	}
+}
+
+func TestClaudeCapturedInterruptReplay(t *testing.T) {
+	raw, err := os.ReadFile("../claudehooks/testdata/interrupt-replay/frames.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var frame struct {
+			Snapshot bridge.TerminalSnapshot
+			Want     bridge.TerminalObservation
+		}
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatal(err)
+		}
+		got := claudeTerminalInterpreter(frame.Snapshot)
+		if got.WorkingIndicator != frame.Want.WorkingIndicator || got.ComposerRecognized != frame.Want.ComposerRecognized ||
+			got.ComposerHasInput != frame.Want.ComposerHasInput || got.ReadyForPrompt != frame.Want.ReadyForPrompt ||
+			got.ManualStopHint != frame.Want.ManualStopHint || got.ManualInterruptHint != (frame.Snapshot.Sequence == 63) {
+			t.Fatalf("frame %d: %+v", frame.Snapshot.Sequence, got)
+		}
 	}
 }

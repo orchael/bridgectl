@@ -89,14 +89,18 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 			working = true
 		}
 	}
+	manualTitle := manualMode && !shortManualMode && snapshot.AltScreen &&
+		bottom+2 == int(snapshot.Rows) && first+1 == bottom && snapshot.CursorRow == first &&
+		snapshot.CursorCol == 2 && strings.HasPrefix(lines[first], "❯\u00a0 ") && strings.TrimSpace(content) != ""
+	interruptHint := manualTitle && first >= 3 &&
+		strings.TrimSpace(lines[first-3]) == "⎿ \u00a0Interrupted · What should Claude do instead?"
 	return bridge.TerminalObservation{
+		ManualInterruptHint:  interruptHint,
 		RequireEmptyComposer: manualMode,
 		WrappedManualDraft:   shortManualMode,
 		// Claude 2.1.296 can leave an inline title beside the cursor after Stop.
 		// Text alone cannot distinguish this from a draft. Keep it occupied.
-		ManualStopHint: manualMode && !shortManualMode && snapshot.AltScreen &&
-			bottom+2 == int(snapshot.Rows) && first+1 == bottom && snapshot.CursorRow == first &&
-			snapshot.CursorCol == 2 && strings.HasPrefix(lines[first], "❯\u00a0 ") && strings.TrimSpace(content) != "",
+		ManualStopHint:     manualTitle,
 		ReadyForPrompt:     first+1 == bottom && snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯",
 		ComposerRecognized: true, ComposerHasInput: strings.TrimSpace(content) != "",
 		ComposerContent: content,

@@ -756,3 +756,83 @@ func TestManualStopTitleRequiresCorroboration(t *testing.T) {
 		})
 	}
 }
+
+type manualInterruptProbe struct{ terminalControlProbe }
+
+func (*manualInterruptProbe) ObserveTerminal(snapshot TerminalSnapshot) TerminalObservation {
+	if snapshot.Sequence == 1 {
+		return TerminalObservation{WorkingIndicator: true}
+	}
+	return TerminalObservation{ManualInterruptHint: true, ManualStopHint: true, ComposerRecognized: true,
+		ComposerHasInput: true, RequireEmptyComposer: true, ComposerContent: "Title"}
+}
+
+func (*manualInterruptProbe) TerminalInterruptConfirmed(session, prompt string, after time.Time, title string) bool {
+	return session == "s" && prompt == "p" && !after.IsZero() && title == "Title"
+}
+
+func TestManualInterruptSettlesExactTurnWithoutFreeingComposer(t *testing.T) {
+	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	prompt, _, err := store.ClaimAgentPrompt(AgentPrompt{SessionID: "s", PromptID: "p", TaskID: "task", IdempotencyKey: "key", Content: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt.Status, prompt.TurnID = "delivered", "p"
+	if err := store.UpdateAgentPrompt(prompt); err != nil {
+		t.Fatal(err)
+	}
+	pty, err := os.CreateTemp(t.TempDir(), "pty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pty.Close() }()
+	screen := newLiveScreen()
+	screen.apply(OutputChunk{Seq: 1, Payload: []byte("working"), Cols: 80, Rows: 24})
+	adapter := &manualInterruptProbe{}
+	ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning, Cols: 80, Rows: 24,
+		Interaction: Interaction{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks"}}},
+		provider: adapter, ptmx: pty, screen: screen,
+		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p", acked: true, promptVerified: true}}
+	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
+	if _, err := sup.InterruptTurnWithReceipt(context.Background(), "s", "wrong"); !errors.Is(err, ErrPendingRequestMismatch) {
+		t.Fatalf("wrong turn: %v", err)
+	}
+	receipt, err := sup.InterruptTurnWithReceipt(context.Background(), "s", "p")
+	if err != nil || !receipt.TerminalInputDelivered || receipt.ProviderAccepted {
+		t.Fatalf("write receipt = %+v %v", receipt, err)
+	}
+	if _, err := sup.InterruptTurnWithReceipt(context.Background(), "s", "p"); !errors.Is(err, ErrPendingRequestMismatch) {
+		t.Fatalf("duplicate interrupt: %v", err)
+	}
+	ms.mu.Lock()
+	screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\nTitle"), Cols: 80, Rows: 24})
+	ms.mu.Unlock()
+	deadline := time.After(5 * time.Second)
+	for {
+		prompt, err = store.GetAgentPrompt("s", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prompt.Status == "cancelled" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("transcript-confirmed interrupt failed to settle")
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	if terminalPromptReadyLocked(ms, adapter) || ms.interruptedDraftDigest != "" || ms.terminalTurn != nil {
+		t.Fatal("cancellation either granted input or left the terminal turn attached")
+	}
+	page, err := store.LoadAgentEvents("s", 0, 10)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Type != "turn.interrupted" || page.Events[0].TaskID != "task" {
+		t.Fatalf("unexpected cancellation journal: %+v %v", page, err)
+	}
+}
