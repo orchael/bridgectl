@@ -222,6 +222,10 @@ func accessSectionLines() []string {
 	return []string{fmt.Sprintf("  allowed paths ✓ %s", strings.Join(effective, ", "))}
 }
 
+// serverRunningFn reports whether the daemon answers health checks;
+// overridable in tests.
+var serverRunningFn = localserver.IsServerRunning
+
 // directListenerLines reports a direct (TCP) listener the daemon started
 // without because Step CA was unavailable while Bridge control was active.
 // It reports nothing for a normally running daemon, which leaves no status
@@ -230,6 +234,11 @@ func directListenerLines(stateDir string) []string {
 	st, err := localserver.ReadDirectListenerStatus(stateDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	// The daemon removes the file on a clean stop; a crash leaves it behind.
+	// Only a daemon that answers health checks makes the status current.
+	if !serverRunningFn(stateDir) {
+		return []string{"  direct        - stale status from a server that is no longer running"}
 	}
 	if err != nil {
 		return []string{fmt.Sprintf("  direct        ! status unreadable (%v)", err)}

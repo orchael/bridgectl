@@ -2,17 +2,21 @@ package localserver
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/orchael/bridgectl/internal/pki"
 )
 
 // writeControlConfig writes a daemon config whose Bridge control client is
@@ -128,10 +132,18 @@ func TestStart_StepCARecovers_DirectListenerStarts(t *testing.T) {
 
 	require.Eventually(t, func() bool { return srv.DirectAddr() != "" }, 5*time.Second, 10*time.Millisecond,
 		"direct listener must start once Step CA recovers")
+	// DirectAddr is published before the status file and the recovery log
+	// line are written, so wait for each of them independently.
+	require.Eventually(t, func() bool {
+		st, err := ReadDirectListenerStatus(stateDir)
+		return err == nil && st.State == DirectListenerActive
+	}, 5*time.Second, 10*time.Millisecond, "status must record the recovery")
+	require.Eventually(t, func() bool {
+		return strings.Contains(logs.String(), "Step CA recovered: server certificate issued and direct listener started")
+	}, 5*time.Second, 10*time.Millisecond, "recovery must be logged at WARN")
 
 	st, err := ReadDirectListenerStatus(stateDir)
 	require.NoError(t, err)
-	assert.Equal(t, DirectListenerActive, st.State)
 	assert.False(t, st.Retrying)
 	assert.Empty(t, st.Reason)
 
@@ -140,7 +152,6 @@ func TestStart_StepCARecovers_DirectListenerStarts(t *testing.T) {
 
 	out := logs.String()
 	assert.Contains(t, out, "Step CA unavailable; starting without the direct listener")
-	assert.Contains(t, out, "Step CA recovered: server certificate issued and direct listener started")
 	assert.Contains(t, out, "expires=")
 	assert.False(t, strings.Contains(out, "before startup"), "retry logs must not claim to run before startup:\n%s", out)
 
@@ -156,7 +167,7 @@ func TestStepCARetryNeedsPrompt(t *testing.T) {
 	}{
 		{"nil", nil, false},
 		{"password file", &StepCAConfig{Provisioner: "admin", ProvisionerPasswordFile: "/pw"}, false},
-		{"oidc", &StepCAConfig{OIDCProviderURL: "https://idp.example"}, false},
+		{"oidc without password file still uses JWK", &StepCAConfig{OIDCProviderURL: "https://idp.example"}, true},
 		{"acme", &StepCAConfig{Provisioner: "ACME"}, false},
 		{"jwk without password file", &StepCAConfig{Provisioner: "admin"}, true},
 		{"default provisioner without password file", &StepCAConfig{}, true},
@@ -189,4 +200,97 @@ func TestStartDirectListenerRecovery_PromptingProvisionerDoesNotRetry(t *testing
 	require.NoError(t, err)
 	assert.False(t, st.Retrying)
 	assert.Equal(t, "step ca down", st.Reason)
+}
+
+// TestRenewServerCertMaterialHonorsRetryContext guards the retry path: a
+// freshness-driven renewal inside EnsurePKI must observe the bounded
+// request context instead of replacing it with context.Background().
+func TestRenewServerCertMaterialHonorsRetryContext(t *testing.T) {
+	called := false
+	oldJWK := requestCertJWKFn
+	requestCertJWKFn = func(*StepCAConfig, []string, string, string, *slog.Logger) error {
+		called = true
+		return nil
+	}
+	t.Cleanup(func() { requestCertJWKFn = oldJWK })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	step := &StepCAConfig{URL: "https://ca.example", ProvisionerPasswordFile: "/pw", requestContext: ctx}
+	err := RenewServerCertMaterial(&PKIMaterial{}, []string{"server"}, testLogger(), step, 0)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.False(t, called, "a cancelled retry must not reach Step CA")
+}
+
+// TestStart_ExplicitStepCACertUnavailableWithBridgeControl covers explicit
+// TLS paths renewed through Step CA: the same outage must keep Bridge
+// control running and recover the configured certificate in place.
+func TestStart_ExplicitStepCACertUnavailableWithBridgeControl(t *testing.T) {
+	stateDir := t.TempDir()
+	tlsDir := filepath.Join(t.TempDir(), "external-tls")
+	caCertPath, caKeyPath, err := pki.InitCA("external", tlsDir)
+	require.NoError(t, err)
+	caCert, caKey, err := pki.LoadCA(caCertPath, caKeyPath)
+	require.NoError(t, err)
+	serverCertPath, serverKeyPath, err := pki.IssueCert(caCert, caKey, pki.CertTypeServer, "bridge-host", []string{"bridge-host", "127.0.0.1"}, tlsDir, time.Nanosecond)
+	require.NoError(t, err)
+	time.Sleep(10 * time.Millisecond) // let the explicit certificate expire
+
+	var caUp atomic.Bool
+	oldMTLS := renewCertMTLSFn
+	renewCertMTLSFn = func(*StepCAConfig, string, string, *slog.Logger) error { return assert.AnError }
+	oldJWK := requestCertJWKFn
+	requestCertJWKFn = func(_ *StepCAConfig, sans []string, certPath, keyPath string, _ *slog.Logger) error {
+		if !caUp.Load() {
+			return errors.New("step ca unreachable")
+		}
+		issuedCert, issuedKey, err := pki.IssueCert(caCert, caKey, pki.CertTypeServer, "replacement", sans, t.TempDir(), 0)
+		if err != nil {
+			return err
+		}
+		for src, dst := range map[string]string{issuedCert: certPath, issuedKey: keyPath} {
+			data, err := os.ReadFile(src)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(dst, data, 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		renewCertMTLSFn = oldMTLS
+		requestCertJWKFn = oldJWK
+	})
+
+	passwordFile := filepath.Join(t.TempDir(), "step-password")
+	require.NoError(t, os.WriteFile(passwordFile, []byte("unused"), 0o600))
+	srv, err := Start(Config{
+		StateDir:                      stateDir,
+		ConfigPath:                    writeControlConfig(t, stateDir),
+		Logger:                        testLogger(),
+		ListenAddr:                    "127.0.0.1:0",
+		CABundlePath:                  caCertPath,
+		TLSCertPath:                   serverCertPath,
+		TLSKeyPath:                    serverKeyPath,
+		StepCAURL:                     "https://ca.example.internal",
+		StepCARootPath:                caCertPath,
+		StepCAProvisioner:             "admin",
+		StepCAProvisionerPasswordFile: passwordFile,
+		DirectListenerRetryInterval:   20 * time.Millisecond,
+	})
+	require.NoError(t, err, "Bridge control must keep the daemon up when Step CA cannot renew an explicit certificate")
+	defer srv.Stop()
+	assert.Equal(t, ModeLocal, DiscoverMode(stateDir))
+	st, err := ReadDirectListenerStatus(stateDir)
+	require.NoError(t, err)
+	assert.Equal(t, DirectListenerDegraded, st.State)
+
+	caUp.Store(true)
+	require.Eventually(t, func() bool { return srv.DirectAddr() != "" }, 5*time.Second, 10*time.Millisecond,
+		"explicit certificate must be renewed and the direct listener started once Step CA recovers")
+	_, notAfter, err := ServerCertExpiry(serverCertPath)
+	require.NoError(t, err)
+	assert.Greater(t, time.Until(notAfter), 24*time.Hour, "the configured certificate path must hold the renewed cert")
 }

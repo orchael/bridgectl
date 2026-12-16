@@ -361,12 +361,13 @@ Bridge-managed operation (outbound WSS control) does not depend on Step CA. When
 
 Acceptance criteria:
 
-- With an active control client, a Step CA issuance failure at startup leaves the daemon running in local (unix socket) mode, and local discovery files point at the socket.
+- With an active control client, a Step CA failure at startup leaves the daemon running in local (unix socket) mode, and local discovery files point at the socket. This covers both a managed certificate and an explicit TLS certificate that Step CA renews in place.
 - The daemon records the degraded state in `direct-listener-status.json` (mode 0600) under the state directory, including the configured listen address, the failure reason, and whether a background retry is running.
 - The daemon retries Step CA issuance in the background, every minute by default. On success it starts the direct listener with the configured TLS/mTLS and JWT settings, records `active`, and keeps the recovered certificate renewed. Local discovery stays on the unix socket until the next restart.
-- A provisioner that would prompt for a password (no password file, no OIDC, not ACME) is never retried in the background; the status says a restart is required.
+- A provisioner that would prompt for a password (any non-ACME provisioner without a password file) is never retried in the background; the status says a restart is required.
+- Background retries are bounded by a per-attempt timeout and by daemon shutdown, including renewals of an existing certificate.
 - At the default WARN log level, the daemon logs both the degraded start and the recovery. The recovery line includes the new certificate's expiry. Retry log lines do not claim to run "before startup".
-- `bridgectl doctor` reports a degraded direct listener as a warning and a recovered one as healthy. A normally started daemon leaves no status file, and `doctor` prints no direct-listener line.
+- `bridgectl doctor` reports a degraded direct listener as a warning and a recovered one as healthy. A normally started daemon leaves no status file, and `doctor` prints no direct-listener line. A status file left by a daemon that is no longer running is reported as stale, not as current health.
 - Stop and a normal startup remove the status file.
 - Without an active control client, a Step CA failure still fails startup.
 - `bridgectl login` warns on stderr when the daemon config has a `step_ca` block, explaining that Bridge does not need Step CA, that Step CA only serves the direct listener, and how to remove it.

@@ -856,7 +856,13 @@ func RenewServerCert(stateDir string, serverSANs []string, logger *slog.Logger, 
 // It is used both for state-dir managed certificates and for explicit TLS
 // certificate paths loaded from config.
 func RenewServerCertMaterial(mat *PKIMaterial, serverSANs []string, logger *slog.Logger, stepCA *StepCAConfig, certValidity time.Duration) error {
-	return renewServerCertMaterialContext(context.Background(), mat, serverSANs, logger, stepCA, certValidity)
+	// A caller that bound Step CA requests to a lifetime (the direct-listener
+	// retry) must keep that bound through freshness-driven renewal.
+	ctx := context.Background()
+	if stepCA != nil && stepCA.requestContext != nil {
+		ctx = stepCA.requestContext
+	}
+	return renewServerCertMaterialContext(ctx, mat, serverSANs, logger, stepCA, certValidity)
 }
 
 func renewServerCertMaterialContext(ctx context.Context, mat *PKIMaterial, serverSANs []string, logger *slog.Logger, stepCA *StepCAConfig, certValidity time.Duration) error {

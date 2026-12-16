@@ -875,6 +875,24 @@ func Start(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("unknown security mode %q (valid: local, tls, mtls)", cfg.SecurityMode)
 	}
 
+	// newDirectPlan describes how a daemon that starts without its direct
+	// listener brings it back once Step CA recovers.
+	newDirectPlan := func(initialErr error, ensure func(context.Context) (*PKIMaterial, error)) *directListenerPlan {
+		return &directListenerPlan{
+			mode:          mode,
+			listenAddr:    cfg.ListenAddr,
+			serverSANs:    serverSANs,
+			stepCA:        stepCAConfig,
+			certValidity:  cfg.CertValidity,
+			checkInterval: cfg.CertRenewalCheckInterval,
+			retryInterval: cfg.DirectListenerRetryInterval,
+			jwtPublicKeys: cfg.JWTPublicKeys,
+			stepCAClients: cfg.StepCAClients,
+			initialErr:    initialErr,
+			ensurePKI:     ensure,
+		}
+	}
+
 	var secureMat *PKIMaterial
 	if IsSecureMode(mode) {
 		// Secure mode: TCP + TLS or mTLS + JWT.
@@ -925,14 +943,33 @@ func Start(cfg Config) (*Server, error) {
 			if stepCAConfig != nil {
 				renewExplicitCerts = true
 			}
-			if err := ensureExplicitServerCertFresh(mat, serverSANs, logger, stepCAConfig); err != nil {
+			switch err := ensureExplicitServerCertFresh(mat, serverSANs, logger, stepCAConfig); {
+			case err != nil && canDegradeDirectListener(stepCAConfig, controlActive):
+				// Same outage as the managed path below: Step CA cannot
+				// renew the explicit certificate, so keep Bridge control
+				// and retry renewal of the configured cert in place.
+				logger.Warn("Step CA unavailable; starting without the direct listener while Bridge control stays active",
+					"listen", cfg.ListenAddr, "step_ca", stepCAConfig.URL, "cert", cfg.TLSCertPath, "error", err)
+				explicitMat := *mat
+				directPlan = newDirectPlan(err, func(ctx context.Context) (*PKIMaterial, error) {
+					sc := *stepCAConfig
+					sc.requestContext = ctx
+					m := explicitMat
+					if err := ensureExplicitServerCertFresh(&m, serverSANs, logger, &sc); err != nil {
+						return nil, err
+					}
+					return &m, nil
+				})
+				mode = ModeLocal
+			case err != nil:
 				sup.Close()
 				if store != nil {
 					_ = store.Close()
 				}
 				return nil, err
+			default:
+				tlsServerName = serverNameFromCert(cfg.TLSCertPath)
 			}
-			tlsServerName = serverNameFromCert(cfg.TLSCertPath)
 		} else {
 			// Auto-generate PKI material if not present, or delegate to Step CA.
 			var pkiErr error
@@ -944,19 +981,11 @@ func Start(cfg Config) (*Server, error) {
 				// the direct listener up once Step CA recovers.
 				logger.Warn("Step CA unavailable; starting without the direct listener while Bridge control stays active",
 					"listen", cfg.ListenAddr, "step_ca", stepCAConfig.URL, "error", pkiErr)
-				directPlan = &directListenerPlan{
-					mode:          mode,
-					listenAddr:    cfg.ListenAddr,
-					serverSANs:    serverSANs,
-					stepCA:        stepCAConfig,
-					certValidity:  cfg.CertValidity,
-					checkInterval: cfg.CertRenewalCheckInterval,
-					retryInterval: cfg.DirectListenerRetryInterval,
-					jwtPublicKeys: cfg.JWTPublicKeys,
-					stepCAClients: cfg.StepCAClients,
-					initialErr:    pkiErr,
-				}
-				directPlan.ensurePKI = directPlan.defaultEnsurePKI(stateDir, logger)
+				directPlan = newDirectPlan(pkiErr, func(ctx context.Context) (*PKIMaterial, error) {
+					sc := *stepCAConfig
+					sc.requestContext = ctx
+					return EnsurePKI(stateDir, serverSANs, logger, &sc, cfg.CertValidity)
+				})
 				mode = ModeLocal
 			case pkiErr != nil:
 				sup.Close()

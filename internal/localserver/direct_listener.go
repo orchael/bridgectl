@@ -116,13 +116,14 @@ func canDegradeDirectListener(stepCA *StepCAConfig, controlActive bool) bool {
 
 // stepCARetryNeedsPrompt reports whether a Step CA issuance attempt would
 // prompt on stdin for a provisioner password. A background retry must never
-// do that, so such configurations wait for a restart instead.
+// do that, so such configurations wait for a restart instead. Server
+// issuance dispatches on the provisioner alone: every non-ACME provisioner
+// (OIDC included) goes through JWK, which prompts without a password file.
 func stepCARetryNeedsPrompt(stepCA *StepCAConfig) bool {
 	if stepCA == nil {
 		return false
 	}
 	return stepCA.ProvisionerPasswordFile == "" &&
-		stepCA.OIDCProviderURL == "" &&
 		!strings.EqualFold(stepCA.Provisioner, "acme")
 }
 
@@ -144,14 +145,6 @@ type directListenerPlan struct {
 	// sharing the daemon's supervisor and rate limiters.
 	newBridgeServer func(*auth.JWTVerifier) *server.BridgeServer
 	initialErr      error
-}
-
-func (p *directListenerPlan) defaultEnsurePKI(stateDir string, logger *slog.Logger) func(ctx context.Context) (*PKIMaterial, error) {
-	return func(ctx context.Context) (*PKIMaterial, error) {
-		sc := *p.stepCA
-		sc.requestContext = ctx
-		return EnsurePKI(stateDir, p.serverSANs, logger, &sc, p.certValidity)
-	}
 }
 
 // startDirectListenerRecovery records the degraded state and, when a

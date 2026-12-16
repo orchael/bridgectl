@@ -64,7 +64,24 @@ func writeDirectStatus(t *testing.T, stateDir, body string) {
 	}
 }
 
+func TestDirectListenerLinesStaleWhenServerDown(t *testing.T) {
+	orig := serverRunningFn
+	t.Cleanup(func() { serverRunningFn = orig })
+	serverRunningFn = func(string) bool { return false }
+
+	stateDir := t.TempDir()
+	writeDirectStatus(t, stateDir, `{"state":"active","listen":"0.0.0.0:9445"}`)
+	lines := directListenerLines(stateDir)
+	if len(lines) != 1 || !strings.Contains(lines[0], "stale status") || lineStatus(lines[0]) != "unknown" {
+		t.Fatalf("expected a stale, non-warning line for a dead daemon, got %q", lines)
+	}
+}
+
 func TestDirectListenerLines(t *testing.T) {
+	orig := serverRunningFn
+	t.Cleanup(func() { serverRunningFn = orig })
+	serverRunningFn = func(string) bool { return true }
+
 	tests := []struct {
 		name       string
 		status     string // "" means no status file
