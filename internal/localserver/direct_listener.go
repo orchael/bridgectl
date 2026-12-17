@@ -111,18 +111,19 @@ func removeDirectListenerStatus(stateDir string) {
 // from appearing within the CLI's auto-start wait. Overridable in tests.
 var startupStepCATimeout = 4 * time.Second
 
-// stateDirPrivate reports an error when other users can write to stateDir.
-// A degraded daemon serves an unauthenticated unix socket. The socket itself
-// is made owner-only (0600), which both Linux and macOS enforce on connect,
-// but a group- or world-writable directory would let another user replace
-// the socket or the discovery files that point clients at it.
+// stateDirPrivate reports an error unless stateDir is owner-only (no group
+// or other bits). A degraded daemon serves an unauthenticated unix socket.
+// The socket is bound before it can be chmod'ed to 0600, so only a directory
+// nobody else can traverse closes the window in which another user could
+// connect and keep that connection; bridgectl creates its state directory
+// 0700 for this reason.
 func stateDirPrivate(stateDir string) error {
 	info, err := os.Stat(stateDir)
 	if err != nil {
 		return err
 	}
-	if perm := info.Mode().Perm(); perm&0o022 != 0 {
-		return fmt.Errorf("state directory %s has mode %04o; the unauthenticated fallback socket requires a directory only its owner can write", stateDir, perm)
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("state directory %s has mode %04o; the unauthenticated fallback socket requires owner-only access (chmod 700)", stateDir, perm)
 	}
 	return nil
 }
@@ -289,6 +290,8 @@ func (s *Server) tryActivateDirectListener(ctx context.Context, plan *directList
 	}()
 
 	status.State = DirectListenerActive
+	// Record the address actually bound (a configured port 0 is resolved).
+	status.Listen = ln.Addr().String()
 	status.Reason = ""
 	status.Retrying = false
 	if err := writeDirectListenerStatus(s.stateDir, *status); err != nil {

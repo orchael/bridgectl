@@ -19,6 +19,15 @@ import (
 	"github.com/orchael/bridgectl/internal/pki"
 )
 
+// privateStateDir returns an owner-only state directory, as bridgectl
+// creates it; degraded mode refuses anything more permissive.
+func privateStateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	return dir
+}
+
 // writeControlConfig writes a daemon config whose Bridge control client is
 // valid but points at an endpoint nothing listens on, so control is active
 // (started) without any network dependency.
@@ -53,7 +62,7 @@ func unavailableStepCAConfig(t *testing.T, stateDir, configPath string) (Config,
 }
 
 func TestStart_StepCAUnavailableWithBridgeControl_StartsWithoutDirectListener(t *testing.T) {
-	stateDir := t.TempDir()
+	stateDir := privateStateDir(t)
 	cfg, _ := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
 	cfg.DirectListenerRetryInterval = time.Hour // keep the status stable for assertions
 
@@ -82,7 +91,7 @@ func TestStart_StepCAUnavailableWithBridgeControl_StartsWithoutDirectListener(t 
 }
 
 func TestStart_StepCAUnavailableWithoutBridgeControl_Fails(t *testing.T) {
-	stateDir := t.TempDir()
+	stateDir := privateStateDir(t)
 	cfg, _ := unavailableStepCAConfig(t, stateDir, "")
 
 	srv, err := Start(cfg)
@@ -115,7 +124,7 @@ func (l *lockedLog) String() string {
 
 func TestStart_StepCARecovers_DirectListenerStarts(t *testing.T) {
 	issued := stubStepCAIssuer(t)
-	stateDir := t.TempDir()
+	stateDir := privateStateDir(t)
 	cfg, rootPath := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
 	// The daemon's default level is WARN: the recovery must be visible there,
 	// not only the outage that preceded it.
@@ -146,6 +155,7 @@ func TestStart_StepCARecovers_DirectListenerStarts(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, st.Retrying)
 	assert.Empty(t, st.Reason)
+	assert.Equal(t, srv.DirectAddr(), st.Listen, "status must record the bound address, not the configured :0")
 
 	// Local discovery keeps using the unix socket for this daemon's life.
 	assert.Equal(t, ModeLocal, DiscoverMode(stateDir))
@@ -188,7 +198,7 @@ func TestCanDegradeDirectListener(t *testing.T) {
 }
 
 func TestStartDirectListenerRecovery_PromptingProvisionerDoesNotRetry(t *testing.T) {
-	stateDir := t.TempDir()
+	stateDir := privateStateDir(t)
 	s := &Server{stateDir: stateDir, logger: testLogger()}
 	s.startDirectListenerRecovery(&directListenerPlan{
 		listenAddr: "127.0.0.1:9445",
@@ -226,7 +236,7 @@ func TestRenewServerCertMaterialHonorsRetryContext(t *testing.T) {
 // TLS paths renewed through Step CA: the same outage must keep Bridge
 // control running and recover the configured certificate in place.
 func TestStart_ExplicitStepCACertUnavailableWithBridgeControl(t *testing.T) {
-	stateDir := t.TempDir()
+	stateDir := privateStateDir(t)
 	tlsDir := filepath.Join(t.TempDir(), "external-tls")
 	caCertPath, caKeyPath, err := pki.InitCA("external", tlsDir)
 	require.NoError(t, err)
@@ -299,7 +309,7 @@ func TestStart_ExplicitStepCACertUnavailableWithBridgeControl(t *testing.T) {
 }
 
 func TestStart_DegradedFallbackSocketIsOwnerOnly(t *testing.T) {
-	stateDir := t.TempDir()
+	stateDir := privateStateDir(t)
 	cfg, _ := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
 	cfg.DirectListenerRetryInterval = time.Hour
 
@@ -313,12 +323,13 @@ func TestStart_DegradedFallbackSocketIsOwnerOnly(t *testing.T) {
 }
 
 // TestStart_PermissiveStateDirDoesNotDegrade guards the unauthenticated
-// fallback: a state directory other users can write must not host it, so
-// startup fails as it did before degraded mode existed.
+// fallback: a state directory other users can traverse must not host it
+// (another user could connect between bind and chmod), so startup fails as
+// it did before degraded mode existed.
 func TestStart_PermissiveStateDirDoesNotDegrade(t *testing.T) {
-	stateDir := t.TempDir()
+	stateDir := privateStateDir(t)
 	cfg, _ := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
-	require.NoError(t, os.Chmod(stateDir, 0o775))
+	require.NoError(t, os.Chmod(stateDir, 0o755))
 	t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
 
 	srv, err := Start(cfg)
@@ -353,7 +364,7 @@ func TestStart_StalledStepCADegradesWithinStartupBudget(t *testing.T) {
 		requestCertJWKFn = oldJWK
 	})
 
-	stateDir := t.TempDir()
+	stateDir := privateStateDir(t)
 	cfg, rootPath := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
 	cfg.DirectListenerRetryInterval = time.Hour
 	require.NoError(t, os.WriteFile(rootPath, stepCARootPEM(t), 0o644))
@@ -373,7 +384,7 @@ func TestStateDirPrivate(t *testing.T) {
 	for _, tc := range []struct {
 		mode os.FileMode
 		ok   bool
-	}{{0o700, true}, {0o755, true}, {0o775, false}, {0o757, false}} {
+	}{{0o700, true}, {0o750, false}, {0o755, false}, {0o775, false}} {
 		dir := t.TempDir()
 		require.NoError(t, os.Chmod(dir, tc.mode))
 		err := stateDirPrivate(dir)
@@ -381,4 +392,31 @@ func TestStateDirPrivate(t *testing.T) {
 		_ = os.Chmod(dir, 0o700)
 	}
 	assert.Error(t, stateDirPrivate(filepath.Join(t.TempDir(), "missing")))
+}
+
+// TestStart_PasswordPromptDoesNotBlockDegradedStartup guards a JWK
+// provisioner without a password file: bounded startup must fail fast
+// instead of reading stdin, degrade, and wait for a restart.
+func TestStart_PasswordPromptDoesNotBlockDegradedStartup(t *testing.T) {
+	stateDir := privateStateDir(t)
+	cfg, rootPath := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
+	cfg.StepCAProvisionerPasswordFile = ""
+	require.NoError(t, os.WriteFile(rootPath, stepCARootPEM(t), 0o644))
+
+	start := time.Now()
+	srv, err := Start(cfg)
+	require.NoError(t, err)
+	defer srv.Stop()
+	assert.Less(t, time.Since(start), 3*time.Second)
+
+	st, err := ReadDirectListenerStatus(stateDir)
+	require.NoError(t, err)
+	assert.Equal(t, DirectListenerDegraded, st.State)
+	assert.False(t, st.Retrying, "a prompting provisioner is never retried in the background")
+	assert.Contains(t, st.Reason, "provisioner password required")
+}
+
+func TestRequestCertJWKNonInteractiveWithoutPasswordFile(t *testing.T) {
+	err := requestCertJWK(&StepCAConfig{URL: "https://ca.example", nonInteractive: true}, []string{"server"}, "", "", testLogger())
+	require.ErrorIs(t, err, errProvisionerPasswordRequired)
 }

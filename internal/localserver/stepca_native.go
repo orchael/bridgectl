@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -141,6 +142,20 @@ func renewalTransport(stepCA *StepCAConfig, base http.RoundTripper) http.RoundTr
 	})
 }
 
+// stepCAClientOptions hands the Step CA SDK its base transport and applies
+// request cancellation as a decorator. The SDK only attaches a default Step
+// client identity (~/.step/config/identity.json) to an *http.Transport and
+// rejects any other transport type, so the cancellation wrapper must be
+// applied after the SDK has finished configuring the base transport.
+func stepCAClientOptions(stepCA *StepCAConfig, base http.RoundTripper) []ca.ClientOption {
+	return []ca.ClientOption{
+		ca.WithTransport(base),
+		ca.WithTransportDecorator(func(rt http.RoundTripper) http.RoundTripper {
+			return renewalTransport(stepCA, rt)
+		}),
+	}
+}
+
 func renewalContextErr(stepCA *StepCAConfig) error {
 	if stepCA != nil && stepCA.requestContext != nil {
 		return stepCA.requestContext.Err()
@@ -148,7 +163,14 @@ func renewalContextErr(stepCA *StepCAConfig) error {
 	return nil
 }
 
+// errProvisionerPasswordRequired reports that JWK issuance needs an
+// interactive password prompt the caller has ruled out.
+var errProvisionerPasswordRequired = errors.New("provisioner password required: configure step_ca.provisioner_password_file for non-interactive issuance")
+
 func requestCertJWK(stepCA *StepCAConfig, sans []string, certPath, keyPath string, logger *slog.Logger) error {
+	if stepCA.nonInteractive && stepCA.ProvisionerPasswordFile == "" {
+		return errProvisionerPasswordRequired
+	}
 	// Read provisioner password.
 	password, err := readProvisionerPassword(stepCA.ProvisionerPasswordFile)
 	if err != nil {
@@ -166,10 +188,9 @@ func requestCertJWK(stepCA *StepCAConfig, sans []string, certPath, keyPath strin
 	if err != nil {
 		return fmt.Errorf("build Step CA transport: %w", err)
 	}
-	tr = renewalTransport(stepCA, tr)
 
 	// Discover the provisioner and decrypt its key with the password.
-	prov, err := ca.NewProvisioner(provName, "", stepCA.URL, password, ca.WithTransport(tr))
+	prov, err := ca.NewProvisioner(provName, "", stepCA.URL, password, stepCAClientOptions(stepCA, tr)...)
 	if err != nil {
 		return fmt.Errorf("init JWK provisioner: %w", err)
 	}
@@ -193,7 +214,7 @@ func requestCertJWK(stepCA *StepCAConfig, sans []string, certPath, keyPath strin
 	)
 
 	// Sign the certificate.
-	client, err := ca.NewClient(stepCA.URL, ca.WithTransport(tr))
+	client, err := ca.NewClient(stepCA.URL, stepCAClientOptions(stepCA, tr)...)
 	if err != nil {
 		return fmt.Errorf("create Step CA client: %w", err)
 	}
@@ -361,7 +382,7 @@ func renewCertMTLS(stepCA *StepCAConfig, certPath, keyPath string, logger *slog.
 	}
 	tr := renewalTransport(stepCA, baseTr)
 
-	client, err := ca.NewClient(stepCA.URL, ca.WithTransport(tr))
+	client, err := ca.NewClient(stepCA.URL, stepCAClientOptions(stepCA, baseTr)...)
 	if err != nil {
 		return fmt.Errorf("create Step CA client for renewal: %w", err)
 	}

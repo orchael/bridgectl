@@ -934,6 +934,7 @@ func Start(cfg Config) (*Server, error) {
 				startupCtx, cancelStartup := context.WithTimeout(context.Background(), startupStepCATimeout)
 				defer cancelStartup()
 				bounded.requestContext = startupCtx
+				bounded.nonInteractive = true
 				startupStepCA = &bounded
 			}
 		}
@@ -973,6 +974,7 @@ func Start(cfg Config) (*Server, error) {
 				directPlan = newDirectPlan(err, func(ctx context.Context) (*PKIMaterial, error) {
 					sc := *stepCAConfig
 					sc.requestContext = ctx
+					sc.nonInteractive = true
 					m := explicitMat
 					if err := ensureExplicitServerCertFresh(&m, serverSANs, logger, &sc); err != nil {
 						return nil, err
@@ -1003,6 +1005,7 @@ func Start(cfg Config) (*Server, error) {
 				directPlan = newDirectPlan(pkiErr, func(ctx context.Context) (*PKIMaterial, error) {
 					sc := *stepCAConfig
 					sc.requestContext = ctx
+					sc.nonInteractive = true
 					return EnsurePKI(stateDir, serverSANs, logger, &sc, cfg.CertValidity)
 				})
 				mode = ModeLocal

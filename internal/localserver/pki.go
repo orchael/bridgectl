@@ -317,6 +317,9 @@ func pkiRequestedSANsChanged(mat *PKIMaterial, certsDir string, serverSANs []str
 // generating a self-signed CA. The `step` CLI must be on PATH.
 type StepCAConfig struct {
 	requestContext context.Context // optional bound for background renewal HTTP requests
+	// nonInteractive makes JWK issuance fail instead of prompting on stdin
+	// for a provisioner password (bounded startup and background retries).
+	nonInteractive bool
 	// URL is the Step CA server URL (e.g. "https://step-ca.internal:443").
 	URL string
 	// RootPath is the path to the Step CA root certificate used to verify
