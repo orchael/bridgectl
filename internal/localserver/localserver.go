@@ -163,6 +163,15 @@ type Server struct {
 	manageServerCert         bool                             // false for explicit certs bridgectl cannot renew
 	certValidity             time.Duration                    // server cert validity for auto-PKI renewal
 	certRenewalCheckInterval time.Duration                    // how often to check cert expiry
+
+	// Direct-listener recovery: set when Step CA was unavailable at startup
+	// while Bridge control was active, so the daemon started without its
+	// TCP listener and retries Step CA in the background.
+	directMu       sync.Mutex
+	directCancel   context.CancelFunc
+	directDone     chan struct{}
+	directGRPC     *grpc.Server
+	directListener net.Listener
 }
 
 // ServerMode represents how the server is running.
@@ -386,6 +395,10 @@ type Config struct {
 	// CertRenewalCheckInterval overrides how often the renewal loop checks
 	// certificate expiry. Zero uses the default (1 hour).
 	CertRenewalCheckInterval time.Duration
+	// DirectListenerRetryInterval overrides how often a daemon that started
+	// without its direct listener (Step CA unavailable, Bridge control
+	// active) retries Step CA. Zero uses the default (1 minute).
+	DirectListenerRetryInterval time.Duration
 }
 
 // Start launches a local bridge gRPC server. In local mode (default) it
@@ -810,6 +823,7 @@ func Start(cfg Config) (*Server, error) {
 		}
 	}
 	// Never publish an authoritative snapshot of incomplete recovered state.
+	controlActive := false
 	if historyLoaded {
 		controlClient, err := newControlClient(controlCfg, stateDir, cfg.Version, logger, sup, cfg.RateLimits, cfg.ProviderFallbacks, sharedRateLimits)
 		if err != nil {
@@ -819,6 +833,7 @@ func Start(cfg Config) (*Server, error) {
 			reporting.control = bridgecontrol.NewSupervisorObserver(controlClient)
 			reporting.mu.Unlock()
 			controlClient.Start(context.Background())
+			controlActive = true
 		}
 	}
 
@@ -836,6 +851,7 @@ func Start(cfg Config) (*Server, error) {
 	var pkiMat *PKIMaterial
 	explicitCerts := false
 	renewExplicitCerts := false
+	var directPlan *directListenerPlan
 	tlsServerName := "server"
 
 	// Determine the effective security mode. SecurityMode takes
@@ -859,6 +875,27 @@ func Start(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("unknown security mode %q (valid: local, tls, mtls)", cfg.SecurityMode)
 	}
 
+	// newDirectPlan describes how a daemon that starts without its direct
+	// listener brings it back once Step CA recovers.
+	newDirectPlan := func(initialErr error, ensure func(context.Context) (*PKIMaterial, error)) *directListenerPlan {
+		return &directListenerPlan{
+			mode:          mode,
+			listenAddr:    cfg.ListenAddr,
+			serverSANs:    serverSANs,
+			stepCA:        stepCAConfig,
+			certValidity:  cfg.CertValidity,
+			checkInterval: cfg.CertRenewalCheckInterval,
+			retryInterval: cfg.DirectListenerRetryInterval,
+			jwtPublicKeys: cfg.JWTPublicKeys,
+			stepCAClients: cfg.StepCAClients,
+			initialErr:    initialErr,
+			ensurePKI:     ensure,
+		}
+	}
+
+	// degradable is computed once the Step CA config is known (below).
+	degradable := false
+	var secureMat *PKIMaterial
 	if IsSecureMode(mode) {
 		// Secure mode: TCP + TLS or mTLS + JWT.
 		// TODO(windows): Secure mode (mTLS+JWT) is not yet supported on Windows.
@@ -881,6 +918,24 @@ func Start(cfg Config) (*Server, error) {
 				OIDCProviderURL:         cfg.StepCAOIDCProvider,
 				Provisioner:             cfg.StepCAProvisioner,
 				ProvisionerPasswordFile: cfg.StepCAProvisionerPasswordFile,
+			}
+		}
+
+		// When the daemon can fall back to Bridge control, bound the first
+		// Step CA attempt so a stalled CA cannot delay the local socket, and
+		// only fall back where the unauthenticated socket stays owner-only.
+		startupStepCA := stepCAConfig
+		if canDegradeDirectListener(stepCAConfig, controlActive) {
+			if err := stateDirPrivate(stateDir); err != nil {
+				logger.Warn("Step CA failures will stop startup: cannot fall back to the local socket", "error", err)
+			} else {
+				degradable = true
+				bounded := *stepCAConfig
+				startupCtx, cancelStartup := context.WithTimeout(context.Background(), startupStepCATimeout)
+				defer cancelStartup()
+				bounded.requestContext = startupCtx
+				bounded.nonInteractive = true
+				startupStepCA = &bounded
 			}
 		}
 
@@ -908,30 +963,70 @@ func Start(cfg Config) (*Server, error) {
 			if stepCAConfig != nil {
 				renewExplicitCerts = true
 			}
-			if err := ensureExplicitServerCertFresh(mat, serverSANs, logger, stepCAConfig); err != nil {
+			switch err := ensureExplicitServerCertFresh(mat, serverSANs, logger, startupStepCA); {
+			case err != nil && degradable:
+				// Same outage as the managed path below: Step CA cannot
+				// renew the explicit certificate, so keep Bridge control
+				// and retry renewal of the configured cert in place.
+				logger.Warn("Step CA unavailable; starting without the direct listener while Bridge control stays active",
+					"listen", cfg.ListenAddr, "step_ca", stepCAConfig.URL, "cert", cfg.TLSCertPath, "error", err)
+				explicitMat := *mat
+				directPlan = newDirectPlan(err, func(ctx context.Context) (*PKIMaterial, error) {
+					sc := *stepCAConfig
+					sc.requestContext = ctx
+					sc.nonInteractive = true
+					m := explicitMat
+					if err := ensureExplicitServerCertFresh(&m, serverSANs, logger, &sc); err != nil {
+						return nil, err
+					}
+					return &m, nil
+				})
+				mode = ModeLocal
+			case err != nil:
 				sup.Close()
 				if store != nil {
 					_ = store.Close()
 				}
 				return nil, err
+			default:
+				tlsServerName = serverNameFromCert(cfg.TLSCertPath)
 			}
-			tlsServerName = serverNameFromCert(cfg.TLSCertPath)
 		} else {
 			// Auto-generate PKI material if not present, or delegate to Step CA.
 			var pkiErr error
-			mat, pkiErr = EnsurePKI(stateDir, serverSANs, logger, stepCAConfig, cfg.CertValidity)
-			if pkiErr != nil {
+			mat, pkiErr = EnsurePKI(stateDir, serverSANs, logger, startupStepCA, cfg.CertValidity)
+			switch {
+			case pkiErr != nil && degradable:
+				// Bridge control does not need Step CA. Keep the daemon
+				// reachable through Bridge and the local socket, and bring
+				// the direct listener up once Step CA recovers.
+				logger.Warn("Step CA unavailable; starting without the direct listener while Bridge control stays active",
+					"listen", cfg.ListenAddr, "step_ca", stepCAConfig.URL, "error", pkiErr)
+				directPlan = newDirectPlan(pkiErr, func(ctx context.Context) (*PKIMaterial, error) {
+					sc := *stepCAConfig
+					sc.requestContext = ctx
+					sc.nonInteractive = true
+					return EnsurePKI(stateDir, serverSANs, logger, &sc, cfg.CertValidity)
+				})
+				mode = ModeLocal
+			case pkiErr != nil:
 				sup.Close()
 				if store != nil {
 					_ = store.Close()
 				}
 				return nil, fmt.Errorf("ensure PKI: %w", pkiErr)
+			default:
+				// Derive the TLS server name from the actual certificate SANs.
+				// Step CA renewal or ACME provisioners may drop bare-hostname
+				// SANs like "server", so we must use whatever the cert contains.
+				tlsServerName = serverNameFromCert(mat.ServerCertPath)
 			}
-			// Derive the TLS server name from the actual certificate SANs.
-			// Step CA renewal or ACME provisioners may drop bare-hostname
-			// SANs like "server", so we must use whatever the cert contains.
-			tlsServerName = serverNameFromCert(mat.ServerCertPath)
 		}
+		secureMat = mat
+	}
+
+	if IsSecureMode(mode) {
+		mat := secureMat
 		pkiMat = mat
 
 		var secureOpts []grpc.ServerOption
@@ -963,9 +1058,13 @@ func Start(cfg Config) (*Server, error) {
 
 	providerFallbacks := cfg.ProviderFallbacks
 
-	bridgeServer := server.New(sup, registry, logger, cfg.RateLimits, instanceID, providerFallbacks, jwtVerifier, CertsDir(stateDir), cfg.Version)
-	bridgeServer.SetRateLimiters(sharedRateLimits)
-	bridgeServer.SetDiagnoseStateDir(stateDir)
+	newBridgeServer := func(verifier *auth.JWTVerifier) *server.BridgeServer {
+		bs := server.New(sup, registry, logger, cfg.RateLimits, instanceID, providerFallbacks, verifier, CertsDir(stateDir), cfg.Version)
+		bs.SetRateLimiters(sharedRateLimits)
+		bs.SetDiagnoseStateDir(stateDir)
+		return bs
+	}
+	bridgeServer := newBridgeServer(jwtVerifier)
 	bridgev1.RegisterBridgeServiceServer(grpcServer, bridgeServer)
 
 	// Listen: TCP for secure mode, unix socket for local mode.
@@ -984,6 +1083,15 @@ func Start(cfg Config) (*Server, error) {
 		if err != nil {
 			sup.Close()
 			return nil, fmt.Errorf("listen: %w", err)
+		}
+		if directPlan != nil && ln.Addr().Network() == "unix" {
+			// A secure configuration running degraded must not widen access:
+			// the anonymous socket is owner-only regardless of umask.
+			if err := os.Chmod(listenAddr, 0o600); err != nil {
+				_ = ln.Close()
+				sup.Close()
+				return nil, fmt.Errorf("restrict fallback socket: %w", err)
+			}
 		}
 	}
 
@@ -1064,6 +1172,14 @@ func Start(cfg Config) (*Server, error) {
 			defer close(s.renewDone)
 			s.certRenewalLoop(renewCtx)
 		}()
+	}
+
+	if directPlan != nil {
+		directPlan.newBridgeServer = newBridgeServer
+		s.startDirectListenerRecovery(directPlan)
+	} else {
+		// A previous run's degraded status no longer describes this daemon.
+		removeDirectListenerStatus(stateDir)
 	}
 
 	// Install the reload listener before advertising gRPC health: login may
@@ -1342,12 +1458,18 @@ func (s *Server) Stop() {
 	if s.renewCancel != nil {
 		s.renewCancel()
 	}
+	directGRPC := s.stopDirectListener()
 
 	// Stop accepting new RPCs, then gracefully drain provider sessions so
 	// long-lived AttachSession streams can finish before the gRPC server exits.
 	done := make(chan struct{})
 	go func() {
+		var wg sync.WaitGroup
+		if directGRPC != nil {
+			wg.Go(directGRPC.GracefulStop)
+		}
 		s.grpcServer.GracefulStop()
+		wg.Wait()
 		close(done)
 	}()
 
@@ -1366,11 +1488,24 @@ func (s *Server) Stop() {
 			s.logger.Warn("certificate renewal did not stop within shutdown budget")
 		}
 	}
+	s.directMu.Lock()
+	directDone := s.directDone
+	s.directMu.Unlock()
+	if directDone != nil {
+		select {
+		case <-directDone:
+		case <-time.After(5 * time.Second):
+			s.logger.Warn("direct listener recovery did not stop within shutdown budget")
+		}
+	}
 
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		s.logger.Warn("grpc graceful shutdown timed out, forcing stop")
+		if directGRPC != nil {
+			directGRPC.Stop()
+		}
 		s.grpcServer.Stop()
 	}
 
@@ -1387,6 +1522,7 @@ func (s *Server) Stop() {
 	_ = os.Remove(filepath.Join(s.stateDir, "server.addr"))
 	_ = os.Remove(filepath.Join(s.stateDir, "server.mode"))
 	_ = os.Remove(filepath.Join(s.stateDir, "server.name"))
+	removeDirectListenerStatus(s.stateDir)
 	_ = os.Remove(filepath.Join(s.stateDir, "server.sock"))
 	_ = os.Remove(filepath.Join(s.stateDir, "server.lock"))
 }
@@ -1438,7 +1574,7 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 	}
 
 	if remaining <= 0 {
-		logger.Warn("explicit TLS certificate has expired, renewing before startup",
+		logger.Warn("explicit TLS certificate has expired, renewing before serving",
 			"cert", mat.ServerCertPath,
 			"expired", notAfter.Format(time.RFC3339),
 		)
@@ -1448,7 +1584,7 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 		return nil
 	}
 
-	logger.Info("explicit TLS certificate approaching expiry, renewing before startup",
+	logger.Info("explicit TLS certificate approaching expiry, renewing before serving",
 		"cert", mat.ServerCertPath,
 		"expires", notAfter.Format(time.RFC3339),
 		"remaining", remaining.Round(time.Second),
