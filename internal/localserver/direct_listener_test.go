@@ -266,10 +266,11 @@ func TestStart_ExplicitStepCACertUnavailableWithBridgeControl(t *testing.T) {
 
 	passwordFile := filepath.Join(t.TempDir(), "step-password")
 	require.NoError(t, os.WriteFile(passwordFile, []byte("unused"), 0o600))
+	logs := &lockedLog{}
 	srv, err := Start(Config{
 		StateDir:                      stateDir,
 		ConfigPath:                    writeControlConfig(t, stateDir),
-		Logger:                        testLogger(),
+		Logger:                        slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		ListenAddr:                    "127.0.0.1:0",
 		CABundlePath:                  caCertPath,
 		TLSCertPath:                   serverCertPath,
@@ -293,4 +294,91 @@ func TestStart_ExplicitStepCACertUnavailableWithBridgeControl(t *testing.T) {
 	_, notAfter, err := ServerCertExpiry(serverCertPath)
 	require.NoError(t, err)
 	assert.Greater(t, time.Until(notAfter), 24*time.Hour, "the configured certificate path must hold the renewed cert")
+	assert.Contains(t, logs.String(), "explicit TLS certificate has expired, renewing before serving")
+	assert.NotContains(t, logs.String(), "before startup", "explicit-certificate retries must not claim to run before startup")
+}
+
+func TestStart_DegradedFallbackSocketIsOwnerOnly(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg, _ := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
+	cfg.DirectListenerRetryInterval = time.Hour
+
+	srv, err := Start(cfg)
+	require.NoError(t, err)
+	defer srv.Stop()
+
+	info, err := os.Stat(filepath.Join(stateDir, "server.sock"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the anonymous fallback socket must be owner-only")
+}
+
+// TestStart_PermissiveStateDirDoesNotDegrade guards the unauthenticated
+// fallback: a state directory other users can write must not host it, so
+// startup fails as it did before degraded mode existed.
+func TestStart_PermissiveStateDirDoesNotDegrade(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg, _ := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
+	require.NoError(t, os.Chmod(stateDir, 0o775))
+	t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
+
+	srv, err := Start(cfg)
+	if err == nil {
+		srv.Stop()
+		t.Fatal("a permissive state directory must not host the unauthenticated fallback socket")
+	}
+	assert.Contains(t, err.Error(), "ensure PKI")
+	_, statErr := ReadDirectListenerStatus(stateDir)
+	assert.True(t, errors.Is(statErr, os.ErrNotExist))
+}
+
+// TestStart_StalledStepCADegradesWithinStartupBudget guards login
+// activation: a CA that accepts the request and never answers must not hold
+// the local socket back past the CLI's auto-start wait.
+func TestStart_StalledStepCADegradesWithinStartupBudget(t *testing.T) {
+	orig := startupStepCATimeout
+	startupStepCATimeout = 200 * time.Millisecond
+	oldJWK := requestCertJWKFn
+	requestCertJWKFn = func(stepCA *StepCAConfig, _ []string, _, _ string, _ *slog.Logger) error {
+		if stepCA.requestContext == nil {
+			// An unbounded request against a stalled CA: hold startup well
+			// past the CLI's auto-start wait.
+			time.Sleep(6 * time.Second)
+			return errors.New("stalled Step CA")
+		}
+		<-stepCA.requestContext.Done()
+		return stepCA.requestContext.Err()
+	}
+	t.Cleanup(func() {
+		startupStepCATimeout = orig
+		requestCertJWKFn = oldJWK
+	})
+
+	stateDir := t.TempDir()
+	cfg, rootPath := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
+	cfg.DirectListenerRetryInterval = time.Hour
+	require.NoError(t, os.WriteFile(rootPath, stepCARootPEM(t), 0o644))
+
+	start := time.Now()
+	srv, err := Start(cfg)
+	require.NoError(t, err)
+	defer srv.Stop()
+	assert.Less(t, time.Since(start), 3*time.Second, "a stalled CA must not delay the local socket")
+	assert.Equal(t, ModeLocal, DiscoverMode(stateDir))
+	st, err := ReadDirectListenerStatus(stateDir)
+	require.NoError(t, err)
+	assert.Contains(t, st.Reason, "deadline exceeded")
+}
+
+func TestStateDirPrivate(t *testing.T) {
+	for _, tc := range []struct {
+		mode os.FileMode
+		ok   bool
+	}{{0o700, true}, {0o755, true}, {0o775, false}, {0o757, false}} {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, tc.mode))
+		err := stateDirPrivate(dir)
+		assert.Equal(t, tc.ok, err == nil, "mode %04o: %v", tc.mode, err)
+		_ = os.Chmod(dir, 0o700)
+	}
+	assert.Error(t, stateDirPrivate(filepath.Join(t.TempDir(), "missing")))
 }

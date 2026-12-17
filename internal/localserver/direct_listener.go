@@ -106,6 +106,27 @@ func removeDirectListenerStatus(stateDir string) {
 	}
 }
 
+// startupStepCATimeout bounds the first Step CA attempt when the daemon can
+// fall back to Bridge control: a stalled CA must not keep the local socket
+// from appearing within the CLI's auto-start wait. Overridable in tests.
+var startupStepCATimeout = 4 * time.Second
+
+// stateDirPrivate reports an error when other users can write to stateDir.
+// A degraded daemon serves an unauthenticated unix socket. The socket itself
+// is made owner-only (0600), which both Linux and macOS enforce on connect,
+// but a group- or world-writable directory would let another user replace
+// the socket or the discovery files that point clients at it.
+func stateDirPrivate(stateDir string) error {
+	info, err := os.Stat(stateDir)
+	if err != nil {
+		return err
+	}
+	if perm := info.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Errorf("state directory %s has mode %04o; the unauthenticated fallback socket requires a directory only its owner can write", stateDir, perm)
+	}
+	return nil
+}
+
 // canDegradeDirectListener reports whether a Step CA failure during startup
 // may be tolerated: only when the server certificate comes from Step CA and
 // Bridge control is active, so the installation stays reachable through

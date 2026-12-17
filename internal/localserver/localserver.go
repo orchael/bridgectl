@@ -893,6 +893,8 @@ func Start(cfg Config) (*Server, error) {
 		}
 	}
 
+	// degradable is computed once the Step CA config is known (below).
+	degradable := false
 	var secureMat *PKIMaterial
 	if IsSecureMode(mode) {
 		// Secure mode: TCP + TLS or mTLS + JWT.
@@ -916,6 +918,23 @@ func Start(cfg Config) (*Server, error) {
 				OIDCProviderURL:         cfg.StepCAOIDCProvider,
 				Provisioner:             cfg.StepCAProvisioner,
 				ProvisionerPasswordFile: cfg.StepCAProvisionerPasswordFile,
+			}
+		}
+
+		// When the daemon can fall back to Bridge control, bound the first
+		// Step CA attempt so a stalled CA cannot delay the local socket, and
+		// only fall back where the unauthenticated socket stays owner-only.
+		startupStepCA := stepCAConfig
+		if canDegradeDirectListener(stepCAConfig, controlActive) {
+			if err := stateDirPrivate(stateDir); err != nil {
+				logger.Warn("Step CA failures will stop startup: cannot fall back to the local socket", "error", err)
+			} else {
+				degradable = true
+				bounded := *stepCAConfig
+				startupCtx, cancelStartup := context.WithTimeout(context.Background(), startupStepCATimeout)
+				defer cancelStartup()
+				bounded.requestContext = startupCtx
+				startupStepCA = &bounded
 			}
 		}
 
@@ -943,8 +962,8 @@ func Start(cfg Config) (*Server, error) {
 			if stepCAConfig != nil {
 				renewExplicitCerts = true
 			}
-			switch err := ensureExplicitServerCertFresh(mat, serverSANs, logger, stepCAConfig); {
-			case err != nil && canDegradeDirectListener(stepCAConfig, controlActive):
+			switch err := ensureExplicitServerCertFresh(mat, serverSANs, logger, startupStepCA); {
+			case err != nil && degradable:
 				// Same outage as the managed path below: Step CA cannot
 				// renew the explicit certificate, so keep Bridge control
 				// and retry renewal of the configured cert in place.
@@ -973,9 +992,9 @@ func Start(cfg Config) (*Server, error) {
 		} else {
 			// Auto-generate PKI material if not present, or delegate to Step CA.
 			var pkiErr error
-			mat, pkiErr = EnsurePKI(stateDir, serverSANs, logger, stepCAConfig, cfg.CertValidity)
+			mat, pkiErr = EnsurePKI(stateDir, serverSANs, logger, startupStepCA, cfg.CertValidity)
 			switch {
-			case pkiErr != nil && canDegradeDirectListener(stepCAConfig, controlActive):
+			case pkiErr != nil && degradable:
 				// Bridge control does not need Step CA. Keep the daemon
 				// reachable through Bridge and the local socket, and bring
 				// the direct listener up once Step CA recovers.
@@ -1061,6 +1080,15 @@ func Start(cfg Config) (*Server, error) {
 		if err != nil {
 			sup.Close()
 			return nil, fmt.Errorf("listen: %w", err)
+		}
+		if directPlan != nil && ln.Addr().Network() == "unix" {
+			// A secure configuration running degraded must not widen access:
+			// the anonymous socket is owner-only regardless of umask.
+			if err := os.Chmod(listenAddr, 0o600); err != nil {
+				_ = ln.Close()
+				sup.Close()
+				return nil, fmt.Errorf("restrict fallback socket: %w", err)
+			}
 		}
 	}
 
@@ -1543,7 +1571,7 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 	}
 
 	if remaining <= 0 {
-		logger.Warn("explicit TLS certificate has expired, renewing before startup",
+		logger.Warn("explicit TLS certificate has expired, renewing before serving",
 			"cert", mat.ServerCertPath,
 			"expired", notAfter.Format(time.RFC3339),
 		)
@@ -1553,7 +1581,7 @@ func ensureExplicitServerCertFresh(mat *PKIMaterial, serverSANs []string, logger
 		return nil
 	}
 
-	logger.Info("explicit TLS certificate approaching expiry, renewing before startup",
+	logger.Info("explicit TLS certificate approaching expiry, renewing before serving",
 		"cert", mat.ServerCertPath,
 		"expires", notAfter.Format(time.RFC3339),
 		"remaining", remaining.Round(time.Second),

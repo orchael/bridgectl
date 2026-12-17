@@ -362,6 +362,8 @@ Bridge-managed operation (outbound WSS control) does not depend on Step CA. When
 Acceptance criteria:
 
 - With an active control client, a Step CA failure at startup leaves the daemon running in local (unix socket) mode, and local discovery files point at the socket. This covers both a managed certificate and an explicit TLS certificate that Step CA renews in place.
+- The first Step CA attempt at startup is bounded (4 seconds) when the daemon can fall back, so a stalled CA cannot keep the local socket from appearing within the CLI's auto-start wait. A slow but healthy CA recovers through the background retry.
+- The fallback serves an unauthenticated unix socket, so it is only used when the state directory is not group- or world-writable; otherwise Step CA failures still stop startup. The fallback socket is owner-only (0600) regardless of umask.
 - The daemon records the degraded state in `direct-listener-status.json` (mode 0600) under the state directory, including the configured listen address, the failure reason, and whether a background retry is running.
 - The daemon retries Step CA issuance in the background, every minute by default. On success it starts the direct listener with the configured TLS/mTLS and JWT settings, records `active`, and keeps the recovered certificate renewed. Local discovery stays on the unix socket until the next restart.
 - A provisioner that would prompt for a password (any non-ACME provisioner without a password file) is never retried in the background; the status says a restart is required.

@@ -409,7 +409,7 @@ func EnsurePKI(stateDir string, serverSANs []string, logger *slog.Logger, stepCA
 							return nil, err
 						}
 						if changed {
-							logger.Info("Step CA changed, requesting a new server certificate before startup", "url", stepCA.URL)
+							logger.Info("Step CA changed, requesting a new server certificate before serving", "url", stepCA.URL)
 							if err := switchStepCA(mat, certsDir, serverSANs, logger, stepCA); err != nil {
 								return nil, err
 							}
@@ -426,7 +426,7 @@ func EnsurePKI(stateDir string, serverSANs []string, logger *slog.Logger, stepCA
 					// --san value (issue #224), or the existing certificate
 					// is expired or approaching expiry (issue #225).
 					if pkiRequestedSANsChanged(mat, certsDir, serverSANs, stepCA) {
-						logger.Info("requested server SANs changed since the last start, reissuing certificate before startup",
+						logger.Info("requested server SANs changed since the last start, reissuing certificate before serving",
 							"cert", mat.ServerCertPath, "requested_sans", serverSANs)
 						if err := reissueServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity); err != nil {
 							return nil, err
