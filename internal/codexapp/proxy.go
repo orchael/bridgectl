@@ -79,7 +79,6 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 			client.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
 			client.closed = true
 			client.turnID = ""
-			client.lastCompletedTurnID = ""
 			client.promptInFlight = false
 			client.interruptInFlight = false
 			client.promptRequestID = ""
@@ -238,12 +237,13 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 							if client.state.threadID != result.Thread.ID {
 								client.activeTaskID, client.activePromptID = "", ""
 								client.pendingTaskID, client.pendingPromptID = "", ""
+								client.lastCompletedTurnID = ""
+								client.completedTurns = nil
 							}
 							client.abandonRPCsLocked()
 							client.state = observerState{threadID: result.Thread.ID}
 							client.turnID = ""
 							client.turnGeneration = 0
-							client.lastCompletedTurnID = ""
 							client.promptInFlight = false
 							client.interruptInFlight = false
 							client.promptRequestID = ""

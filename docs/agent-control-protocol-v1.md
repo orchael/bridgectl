@@ -405,3 +405,11 @@ all remaining whitespace byte-for-byte, and requires the armed exact
 submit hook and stable composer before Enter. Unsupported display shapes
 remain unresolved. The historical 290-byte prompt with a 298-byte
 display is preserved as a regression fixture.
+
+Codex final messages observed through both item completion and the completed
+turn snapshot are reconciled using the provider thread, turn and item IDs.
+Distinct item IDs remain separate journal entries even when their text agrees.
+The completion snapshot can recover missing messages and carries the bounded
+authoritative final result. Late notifications for another active turn cannot
+settle it. Older notifications without item identity retain the legacy
+fallback because their text alone cannot establish a duplicate.
