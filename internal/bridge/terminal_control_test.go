@@ -586,16 +586,23 @@ func (p *manualModeControlProbe) ObserveTerminal(snapshot TerminalSnapshot) Term
 }
 
 func TestManualModeEnterRequiresVerifiedStableDraft(t *testing.T) {
+	a, b, c, d, e := strings.Repeat("a", 75), strings.Repeat("b", 19), strings.Repeat("c", 72), strings.Repeat("d", 74), strings.Repeat("e", 46)
+	multiline := a + " " + b + "\n" + c + " " + d + " " + e
+	display := strings.Join([]string{a, "  " + b, "  " + c, "  " + d, "  " + e}, "\n")
 	for _, tc := range []struct {
-		name, draft            string
+		name, draft, content   string
 		guarded, writer, enter bool
 	}{
-		{"exact wrapped draft", "abcd\n efgh", true, false, true},
-		{"changed byte", "abcd\n efgi", true, false, false},
-		{"changed whitespace", "abcd\n  efgh", true, false, false},
-		{"missing display indent", "abcd\nefgh", true, false, false},
-		{"missing guard", "abcd\n efgh", false, false, false},
-		{"local writer", "abcd\n efgh", true, true, false},
+		{"exact wrapped draft", "abcd\n efgh", "abcdefgh", true, false, true},
+		{"changed byte", "abcd\n efgi", "abcdefgh", true, false, false},
+		{"changed whitespace", "abcd\n  efgh", "abcdefgh", true, false, false},
+		{"missing display indent", "abcd\nefgh", "abcdefgh", true, false, false},
+		{"missing guard", "abcd\n efgh", "abcdefgh", false, false, false},
+		{"local writer", "abcd\n efgh", "abcdefgh", true, true, false},
+		{"captured multiline", display, multiline, true, false, true},
+		{"captured changed hard-line indentation", strings.Replace(display, "\n  "+c, "\n   "+c, 1), multiline, true, false, false},
+		{"captured multiline missing guard", display, multiline, false, false, false},
+		{"captured multiline competing writer", display, multiline, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pty, err := os.CreateTemp(t.TempDir(), "pty")
@@ -614,9 +621,9 @@ func TestManualModeEnterRequiresVerifiedStableDraft(t *testing.T) {
 			go func() {
 				ms.mu.Lock()
 				defer ms.mu.Unlock()
-				done <- deliverTerminalPromptLocked(ctx, ms, &manualModeControlProbe{draft: tc.draft}, "abcdefgh", tc.guarded, &written, &observed)
+				done <- deliverTerminalPromptLocked(ctx, ms, &manualModeControlProbe{draft: tc.draft}, tc.content, tc.guarded, &written, &observed)
 			}()
-			const paste = "\x1b[200~abcdefgh\x1b[201~"
+			paste := "\x1b[200~" + tc.content + "\x1b[201~"
 			for {
 				info, err := pty.Stat()
 				if err != nil {
@@ -834,5 +841,45 @@ func TestManualInterruptSettlesExactTurnWithoutFreeingComposer(t *testing.T) {
 	page, err := store.LoadAgentEvents("s", 0, 10)
 	if err != nil || len(page.Events) != 1 || page.Events[0].Type != "turn.interrupted" || page.Events[0].TaskID != "task" {
 		t.Fatalf("unexpected cancellation journal: %+v %v", page, err)
+	}
+}
+
+func TestWrappedManualDraftExactLogicalNewlines(t *testing.T) {
+	a, b, c, d, e := strings.Repeat("a", 75), strings.Repeat("b", 19), strings.Repeat("c", 72), strings.Repeat("d", 74), strings.Repeat("e", 46)
+	expected := a + " " + b + "\n" + c + " " + d + " " + e
+	display := strings.Join([]string{a, "  " + b, "  " + c, "  " + d, "  " + e}, "\n")
+	if len(expected) != 290 || len(display) != 298 {
+		t.Fatalf("bad captured fixture lengths: %d/%d", len(expected), len(display))
+	}
+	for _, tc := range []struct {
+		name, draft, expected string
+		match                 bool
+	}{
+		{"captured multiline", display, expected, true},
+		{"captured missing hard indent", strings.Replace(display, "\n  "+c, "\n "+c, 1), expected, false},
+		{"captured changed byte", strings.Replace(display, "ccc", "ccx", 1), expected, false},
+		{"captured extra hard indent", strings.Replace(display, "\n  "+c, "\n   "+c, 1), expected, false},
+		{"captured missing soft space", strings.Replace(display, "\n  "+b, "\n "+b, 1), expected, false},
+		{"leading whitespace", "abc\n    def", "abc\n  def", true},
+		{"missing leading whitespace", "abc\n   def", "abc\n  def", false},
+		{"extra leading whitespace", "abc\n     def", "abc\n  def", false},
+		{"repeated soft spaces", "abc\n    def", "abc   def", true},
+		{"collapsed soft spaces", "abc\n   def", "abc   def", false},
+		{"literal tab preserved", "abc\n  \tdef", "abc\n\tdef", true},
+		{"tab expanded", "abc\n    def", "abc\n\tdef", false},
+		{"explicit empty line", "abc\n  \n  def", "abc\n\ndef", true},
+		{"empty line omitted", "abc\n  def", "abc\n\ndef", false},
+		{"empty row inserted", "abc\n \n def", "abcdef", false},
+		{"empty row appended", "abc\n ", "abc", false},
+		{"soft wrap", "abc\n def", "abcdef", true},
+		{"logical newline changed", "abc\n def", "abc\ndef", false},
+		{"foreign prefix", "draft abc\n  def", "abc\ndef", false},
+		{"foreign suffix", "abc\n  def draft", "abc\ndef", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := matchesWrappedManualDraft(tc.draft, tc.expected); got != tc.match {
+				t.Fatalf("matched=%v want=%v", got, tc.match)
+			}
+		})
 	}
 }

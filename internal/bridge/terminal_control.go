@@ -113,21 +113,33 @@ func clearInterruptedRemoteDraftLocked(ctx context.Context, ms *managedSession, 
 	}
 }
 
-// matchesWrappedManualDraft removes only Claude's single display indent on
-// continuation rows. Every remaining byte must match the armed prompt.
+// matchesWrappedManualDraft compares the displayed draft against the armed
+// prompt. Claude adds one display space on a soft wrap and two at an
+// explicit logical newline. The expected prompt determines the boundary;
+// preserve every other byte, including intentional indentation.
 func matchesWrappedManualDraft(draft, expected string) bool {
 	for index, row := range strings.Split(draft, "\n") {
+		hardBreak := strings.HasPrefix(expected, "\n")
 		if index != 0 {
-			if !strings.HasPrefix(row, " ") {
+			indent := " "
+			if hardBreak {
+				expected = expected[1:]
+				indent = "  "
+			}
+			if !strings.HasPrefix(row, indent) {
 				return false
 			}
-			row = row[1:]
-			expected = strings.TrimPrefix(expected, "\n")
+			row = row[len(indent):]
 		}
 		if !strings.HasPrefix(expected, row) {
 			return false
 		}
 		expected = expected[len(row):]
+		// An empty visual row must account for a logical line boundary,
+		// never silently disappear as a soft wrap.
+		if row == "" && (!hardBreak || expected != "" && !strings.HasPrefix(expected, "\n")) {
+			return false
+		}
 	}
 	return expected == ""
 }

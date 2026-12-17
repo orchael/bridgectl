@@ -396,3 +396,12 @@ composer must be verified before any new paste. If evidence changes or
 recovery fails, local intervention is required. Existing unresolved
 dispatches cannot use this path. Claude's documented shortcuts are at
 https://code.claude.com/docs/en/interactive-mode.
+
+The Claude 2.1.296 multiline composer replay distinguishes visual soft
+wraps from explicit logical newlines. A soft continuation adds one display
+space, and a hard continuation adds two. The matcher consumes a hard
+boundary only when the original prompt contains that exact LF, retains
+all remaining whitespace byte-for-byte, and requires the armed exact
+submit hook and stable composer before Enter. Unsupported display shapes
+remain unresolved. The historical 290-byte prompt with a 298-byte
+display is preserved as a regression fixture.

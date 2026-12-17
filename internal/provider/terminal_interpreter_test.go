@@ -207,3 +207,19 @@ func TestClaudeCapturedInterruptReplay(t *testing.T) {
 		}
 	}
 }
+
+// DEV comment 7797267225 supplied five visual rows. Cursor and screen
+// sequence are reconstructed test inputs, rather than captured PTY metadata.
+func TestClaudeCapturedMultilineComposer(t *testing.T) {
+	a, b, c, d, e := strings.Repeat("a", 75), strings.Repeat("b", 19), strings.Repeat("c", 72), strings.Repeat("d", 74), strings.Repeat("e", 46)
+	rows := make([]string, 24)
+	rows[16], rows[22] = strings.Repeat("─", 80), strings.Repeat("─", 80)
+	copy(rows[17:22], []string{"❯\u00a0" + a, "  " + b, "  " + c, "  " + d, "  " + e})
+	rows[23] = "  ⏸ manual mode on"
+	snapshot := bridge.TerminalSnapshot{Text: strings.Join(rows, "\n"), Cols: 80, Rows: 24, CursorRow: 21, CursorCol: 48, Sequence: 1, AltScreen: true}
+	view := claudeTerminalInterpreter(snapshot)
+	draft := strings.Join([]string{a, "  " + b, "  " + c, "  " + d, "  " + e}, "\n")
+	if !view.ComposerRecognized || !view.WrappedManualDraft || !view.ComposerHasInput || view.ReadyForPrompt || len(view.ComposerContent) != 298 || view.ComposerContent != draft {
+		t.Fatalf("multiline capture: %+v", view)
+	}
+}
