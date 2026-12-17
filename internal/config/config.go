@@ -113,7 +113,9 @@ func (s *SecurityConfig) IsSecurityConfigured() bool {
 // runtime. When ProviderRoot is set, Node version validation reads
 // {provider_root}/.nvmrc and relative provider binary/arg paths are resolved
 // relative to {provider_root} instead of the daemon working directory. When
-// empty, existing CWD-relative behaviour is preserved.
+// empty, existing CWD-relative behaviour is preserved. Bare provider binary
+// names are looked up in {provider_root}/node_modules/.bin, or in
+// DefaultProviderRoot when ProviderRoot is empty, before PATH.
 type RuntimeConfig struct {
 	ProviderRoot string `yaml:"provider_root"`
 }

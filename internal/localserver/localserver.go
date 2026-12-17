@@ -614,6 +614,19 @@ func Start(cfg Config) (*Server, error) {
 		},
 	})
 
+	// Prefer working CLIs from the managed provider runtime over PATH for
+	// bare binary names, so `bridgectl update agents` installs are launched
+	// even when the daemon inherited a PATH without them.
+	binaryResolver := newProviderBinaryResolver(runtimeProviderRoot(providerRoot), logger)
+	if len(configProviderDefs) > 0 {
+		resolvedDefs := make(map[string]config.ProviderConfig, len(configProviderDefs))
+		for id, pc := range configProviderDefs {
+			pc.Binary = binaryResolver.resolve(context.Background(), pc.Binary)
+			resolvedDefs[id] = pc
+		}
+		configProviderDefs = resolvedDefs
+	}
+
 	// Register providers explicitly declared in the config file.
 	for id, pc := range configProviderDefs {
 		timeout := config.ParseDuration(pc.StartupTimeout, 60*time.Second)
@@ -689,7 +702,7 @@ func Start(cfg Config) (*Server, error) {
 	}
 
 	// Auto-detect additional providers not already registered via config.
-	detectedProviders := detectProviders()
+	detectedProviders := detectProviders(binaryResolver)
 	for _, pd := range detectedProviders {
 		if _, err := registry.Get(pd.ID); err == nil {
 			continue // already registered from config
@@ -1914,9 +1927,12 @@ type providerDef struct {
 	StreamJSON     bool
 }
 
-func detectProviders() []providerDef {
+// detectProviders returns the known providers whose binary is available,
+// preferring a working copy in the provider runtime over PATH.
+func detectProviders(resolver *providerBinaryResolver) []providerDef {
 	var found []providerDef
 	for _, pd := range knownProviders() {
+		pd.Binary = resolver.resolve(context.Background(), pd.Binary)
 		if _, err := exec.LookPath(pd.Binary); err != nil {
 			continue
 		}
@@ -1998,23 +2014,27 @@ func KnownProviderIDs() []string {
 }
 
 // DiscoverProviderIDs reports the provider IDs a local server would register
-// from the given config and the caller's PATH, without starting a server or
-// probing provider health. An empty configPath uses auto-detection alone.
+// from the given config, the provider runtime, and the caller's PATH, without
+// starting a server or running provider health checks. Runtime binaries get
+// the same --version check the server uses to choose them. An empty
+// configPath uses auto-detection alone.
 func DiscoverProviderIDs(configPath string) ([]string, error) {
 	var configured map[string]config.ProviderConfig
+	var providerRoot string
 	if configPath != "" {
 		cfg, err := config.Load(configPath)
 		if err != nil {
 			return nil, fmt.Errorf("load config %q: %w", configPath, err)
 		}
 		configured = cfg.Providers
+		providerRoot = cfg.Runtime.ProviderRoot
 	}
 
 	seen := make(map[string]bool)
 	for id := range configured {
 		seen[id] = true
 	}
-	for _, pd := range detectProviders() {
+	for _, pd := range detectProviders(newProviderBinaryResolver(runtimeProviderRoot(providerRoot), nil)) {
 		seen[pd.ID] = true
 	}
 	for _, agent := range []string{"codex", "claude"} {

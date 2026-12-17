@@ -1,0 +1,168 @@
+package localserver
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// writeRuntimeBinary installs a fake CLI into root/node_modules/.bin. A
+// healthy one answers --version; a broken one exits non-zero, like an npm
+// package whose postinstall never ran.
+func writeRuntimeBinary(t *testing.T, root, name string, healthy bool) string {
+	t.Helper()
+	dir := filepath.Join(root, "node_modules", ".bin")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	script := "#!/bin/sh\necho 1.0.0\nexit 0\n"
+	if !healthy {
+		script = "#!/bin/sh\necho 'postinstall script was not run' >&2\nexit 1\n"
+	}
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	return path
+}
+
+func TestProviderBinaryResolver(t *testing.T) {
+	root := t.TempDir()
+	healthy := writeRuntimeBinary(t, root, "codex", true)
+	writeRuntimeBinary(t, root, "claude", false)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "node_modules", ".bin", "noexec"), []byte("x"), 0o644))
+
+	tests := []struct {
+		name, root, binary, want string
+		warn                     bool
+	}{
+		{name: "healthy runtime binary", root: root, binary: "codex", want: healthy},
+		{name: "broken runtime binary falls back", root: root, binary: "claude", want: "claude", warn: true},
+		{name: "missing runtime binary", root: root, binary: "opencode", want: "opencode"},
+		{name: "non-executable runtime file", root: root, binary: "noexec", want: "noexec"},
+		{name: "absolute binary unchanged", root: root, binary: "/usr/bin/codex", want: "/usr/bin/codex"},
+		{name: "relative binary unchanged", root: root, binary: "./node_modules/.bin/codex", want: "./node_modules/.bin/codex"},
+		{name: "no runtime root", root: "", binary: "codex", want: "codex"},
+		{name: "empty binary", root: root, binary: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			r := newProviderBinaryResolver(tt.root, slog.New(slog.NewTextHandler(&logs, nil)))
+			assert.Equal(t, tt.want, r.resolve(context.Background(), tt.binary))
+			if tt.warn {
+				assert.Contains(t, logs.String(), "provider runtime binary failed its version check")
+			} else {
+				assert.Empty(t, logs.String())
+			}
+		})
+	}
+}
+
+func TestProviderBinaryResolverCachesProbe(t *testing.T) {
+	root := t.TempDir()
+	path := writeRuntimeBinary(t, root, "codex", true)
+	r := newProviderBinaryResolver(root, nil)
+	require.Equal(t, path, r.resolve(context.Background(), "codex"))
+	// Break the binary: a cached result must not re-probe.
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	assert.Equal(t, path, r.resolve(context.Background(), "codex"))
+}
+
+func TestDetectProvidersUsesRuntimeWhenAbsentFromPath(t *testing.T) {
+	root := t.TempDir()
+	path := writeRuntimeBinary(t, root, "codex", true)
+	t.Setenv("PATH", t.TempDir())
+
+	found := detectProviders(newProviderBinaryResolver(root, nil))
+	byID := map[string]string{}
+	for _, pd := range found {
+		byID[pd.ID] = pd.Binary
+	}
+	assert.Equal(t, path, byID["codex"])
+	assert.Equal(t, path, byID["codex-app-server"])
+	assert.NotContains(t, byID, "claude")
+}
+
+func TestStartRegistersRuntimeOnlyCodex(t *testing.T) {
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("PATH", t.TempDir())
+	runtimeRoot := filepath.Join(dataHome, "bridgectl", "providers")
+	writeRuntimeBinary(t, runtimeRoot, "codex", true)
+	opencodePath := writeRuntimeBinary(t, runtimeRoot, "opencode", true)
+
+	srv, err := Start(Config{StateDir: t.TempDir(), Logger: testLogger()})
+	require.NoError(t, err)
+	defer srv.Stop()
+	for _, id := range []string{"codex", "codex-app-server", "codex-edit", "codex-review", "opencode"} {
+		assert.Contains(t, registeredProviders(srv), id)
+	}
+	p, err := srv.registry.Get("codex")
+	require.NoError(t, err)
+	require.NoError(t, p.Health(context.Background()))
+	// opencode uses plain stdio, so BuildCommand shows the launched path
+	// without starting a Codex companion app-server.
+	oc, err := srv.registry.Get("opencode")
+	require.NoError(t, err)
+	cmd, err := oc.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
+	require.NoError(t, err)
+	assert.Equal(t, opencodePath, cmd.Path, "sessions must launch the runtime binary")
+}
+
+func TestStartConfiguredProviderRootOverridesDefault(t *testing.T) {
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("PATH", t.TempDir())
+	writeRuntimeBinary(t, filepath.Join(dataHome, "bridgectl", "providers"), "claude", true)
+	customRoot := t.TempDir()
+	writeRuntimeBinary(t, customRoot, "codex", true)
+
+	configPath := filepath.Join(t.TempDir(), "bridge.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("runtime:\n  provider_root: "+customRoot+"\n"), 0o600))
+	srv, err := Start(Config{StateDir: t.TempDir(), ConfigPath: configPath, Logger: testLogger()})
+	require.NoError(t, err)
+	defer srv.Stop()
+	ids := registeredProviders(srv)
+	assert.Contains(t, ids, "codex")
+	assert.NotContains(t, ids, "claude", "default runtime must not be used when provider_root is configured")
+}
+
+func TestStartConfigProviderBareBinaryUsesRuntime(t *testing.T) {
+	root := t.TempDir()
+	path := writeRuntimeBinary(t, root, "codex", true)
+	t.Setenv("PATH", t.TempDir())
+	configPath := filepath.Join(t.TempDir(), "bridge.yaml")
+	yaml := "runtime:\n  provider_root: " + root + "\nproviders:\n  codex:\n    binary: codex\n    transport: stdio\n    startup_probe: none\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(yaml), 0o600))
+
+	srv, err := Start(Config{StateDir: t.TempDir(), ConfigPath: configPath, Logger: testLogger()})
+	require.NoError(t, err)
+	defer srv.Stop()
+	for _, id := range []string{"codex", "codex-review"} {
+		p, err := srv.registry.Get(id)
+		require.NoError(t, err, id)
+		require.NoError(t, p.Health(context.Background()), id)
+	}
+	review, err := srv.registry.Get("codex-review")
+	require.NoError(t, err)
+	cmd, err := review.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
+	require.NoError(t, err)
+	assert.Equal(t, path, cmd.Path)
+}
+
+func TestDiscoverProviderIDsUsesRuntime(t *testing.T) {
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("PATH", t.TempDir())
+	writeRuntimeBinary(t, filepath.Join(dataHome, "bridgectl", "providers"), "codex", true)
+
+	ids, err := DiscoverProviderIDs("")
+	require.NoError(t, err)
+	for _, id := range []string{"codex", "codex-edit", "codex-review"} {
+		assert.Contains(t, ids, id)
+	}
+}

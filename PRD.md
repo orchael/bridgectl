@@ -744,6 +744,43 @@ Each adapter:
 - Handles graceful shutdown (SIGTERM, then SIGKILL after timeout).
 - Reports provider availability via `Health()`.
 
+### 9.3 Provider Binary Resolution
+
+`bridgectl update agents` and `install-provider-runtime` install provider CLIs
+into a user-owned runtime directory. The server must launch those CLIs without
+extra configuration, so a host's managed runtime is not silently ignored in
+favor of whatever happens to be on `PATH` (or nothing, when the daemon inherited
+a stale `PATH`).
+
+- The provider runtime directory is `runtime.provider_root` when set, otherwise
+  `$XDG_DATA_HOME/bridgectl/providers`, or `~/.local/share/bridgectl/providers`
+  when `XDG_DATA_HOME` is unset. `bridgectl update agents` and the server use
+  the same default.
+- At server startup, a provider whose `binary` is a bare command name (built-in
+  auto-detected providers and config providers alike) resolves to
+  `<runtime dir>/node_modules/.bin/<binary>` when that file exists, is
+  executable, and answers `--version` within a short timeout. The server then
+  launches that absolute path for health checks and sessions.
+- When the runtime copy is missing, the server uses `PATH` as before. When it
+  is present but fails its `--version` probe (for example an npm package whose
+  postinstall never ran), the server logs a warning naming the runtime path and
+  falls back to `PATH`, so a broken runtime never removes a provider that works
+  from `PATH`.
+- Absolute and relative (`./…`) binaries keep their existing behavior.
+- Resolution happens once per server start; updating the runtime still requires
+  a daemon restart, as `update agents` already documents.
+- `bridgectl provider list` without a running server uses the same resolution.
+
+Acceptance criteria:
+
+- With `codex` installed only in the default runtime directory and absent from
+  `PATH`, the server registers `codex`, `codex-app-server`, `codex-edit`, and
+  `codex-review`, and launches the runtime binary.
+- A runtime binary that fails `--version` is skipped with a warning, and the
+  same provider still registers from `PATH` when it is there.
+- A configured `runtime.provider_root` takes precedence over the default
+  directory.
+
 ---
 
 ## 10. Event Model
