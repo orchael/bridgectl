@@ -343,6 +343,9 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 					evidence, hasEvidence := ms.provider.(TerminalInterruptEvidence)
 					if hasEvidence && evidence.TerminalInterruptConfirmed(sessionID, turn.promptID, turn.interruptWrittenAt, view.ComposerContent) {
 						if s.completeTerminalInterruptLocked(ms, turn, false) {
+							ms.interruptedTitle = &interruptedTitleRecovery{promptID: turn.promptID, turnID: turn.turnID,
+								taskID: turn.taskID, writtenAt: turn.interruptWrittenAt, sequence: snapshot.Sequence,
+								digest: view.ComposerDigest, revision: ms.info.Interaction.Revision}
 							info := ms.info
 							ms.mu.Unlock()
 							s.notifyControl(info)

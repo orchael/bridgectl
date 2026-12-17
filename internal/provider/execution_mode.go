@@ -251,3 +251,17 @@ func (p *ExecutionModeProvider) SendInstruction(ctx context.Context, id, text st
 }
 
 var _ bridge.Provider = (*ExecutionModeProvider)(nil)
+
+func (p *ExecutionModeProvider) TerminalComposerRedrawSequence(id string) []byte {
+	if redrawer, ok := p.selected(id).(bridge.TerminalComposerRedrawer); ok {
+		return redrawer.TerminalComposerRedrawSequence(id)
+	}
+	return nil
+}
+
+func (p *ExecutionModeProvider) TerminalComposerClearTitleSequence(id string) []byte {
+	if redrawer, ok := p.selected(id).(bridge.TerminalComposerRedrawer); ok {
+		return redrawer.TerminalComposerClearTitleSequence(id)
+	}
+	return nil
+}

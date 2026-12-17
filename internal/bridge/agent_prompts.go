@@ -291,7 +291,10 @@ func (s *Supervisor) SendAgentPrompt(ctx context.Context, request AgentPrompt) (
 		if ms.info.Interaction.EffectiveState() != InteractionIdle || ms.info.Interaction.Evidence.Source == "" {
 			return AgentPrompt{}, ErrTerminalStateUnknown
 		}
-		cleanAtEntry := ms.interruptedDraftDigest == ""
+		cleanAtEntry := ms.interruptedDraftDigest == "" && ms.interruptedTitle == nil
+		if err := s.recoverInterruptedTitleLocked(ctx, ms, terminal); err != nil {
+			return AgentPrompt{}, err
+		}
 		if err := clearInterruptedRemoteDraftLocked(ctx, ms, terminal); err != nil {
 			return AgentPrompt{}, err
 		}

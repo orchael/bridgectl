@@ -205,8 +205,9 @@ type managedSession struct {
 	// stream-JSON, recovered and history sessions. Protected by ms.mu.
 	screen                 *liveScreen
 	terminalTurn           *terminalTurnCorrelation
-	interruptedDraftDigest string // exact remote prompt restored by provider after interruption
-	terminalInputDirty     bool   // local input may have left an unsubmitted draft
+	interruptedTitle       *interruptedTitleRecovery // private proof for a cancelled title
+	interruptedDraftDigest string                    // exact remote prompt restored by provider after interruption
+	terminalInputDirty     bool                      // local input may have left an unsubmitted draft
 }
 
 func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTimeout time.Duration, opts ...SupervisorOption) *Supervisor {
@@ -1620,6 +1621,7 @@ func (s *Supervisor) WriteInput(sessionID, clientID string, data []byte) (int, e
 			TaskID: turn.taskID, PromptID: turn.promptID, TurnID: turn.turnID,
 			Source: "bridgectl", Type: "agent.error", Payload: map[string]string{"code": "local_takeover"}})
 	}
+	ms.interruptedTitle = nil
 	ms.terminalInputDirty = true
 	ms.lastActivity = time.Now()
 	streamJSON := ms.streamJSON
@@ -1691,6 +1693,9 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 	observeStopTurn := ""
 	var observeStopSequence uint64
 	var observeStopRevision uint64
+	if next.Evidence.Source == "claude-hooks" && (next.Evidence.Signal == "UserPromptSubmit" || next.Evidence.Signal == "SessionStart") {
+		ms.interruptedTitle = nil
+	}
 	if next.Evidence.Source == "claude-hooks" && next.Evidence.Signal == "SessionStart" {
 		ms.terminalInputDirty = false
 	}
@@ -1919,6 +1924,7 @@ func (s *Supervisor) Attach(sessionID, clientID string, afterSeq uint64, role At
 	}
 
 	if role == AttachRoleWriter {
+		ms.interruptedTitle = nil
 		ms.info.ActiveWriterClientID = clientID
 		ms.info.Attached = true
 		ms.info.AttachedClientID = clientID
@@ -2307,6 +2313,7 @@ func (s *Supervisor) ClaimWriter(sessionID, clientID string, force bool) (*Claim
 	}
 
 	ms.observers[clientID].role = AttachRoleWriter
+	ms.interruptedTitle = nil
 	ms.info.ActiveWriterClientID = clientID
 	ms.info.Attached = true
 	ms.info.AttachedClientID = clientID

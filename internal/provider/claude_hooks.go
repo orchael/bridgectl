@@ -430,3 +430,15 @@ func (p *ClaudeHooksProvider) TerminalInterruptConfirmed(sessionID, promptID str
 	p.mu.Unlock()
 	return observer != nil && observer.InterruptConfirmed(promptID, after, title)
 }
+
+// Ctrl+L asks Claude to redraw without modifying draft or conversation.
+func (p *ClaudeHooksProvider) TerminalComposerRedrawSequence(string) []byte {
+	return []byte{0x0c}
+}
+
+// Ctrl+K is Claude's delete-to-end-of-current-line editing shortcut. It is
+// used only after the supervisor has attributed the single occupied title
+// and confirmed its cursor is at the start after a fresh redraw.
+func (p *ClaudeHooksProvider) TerminalComposerClearTitleSequence(string) []byte {
+	return []byte{0x0b}
+}

@@ -385,3 +385,14 @@ contains an exact abort and interrupt marker after the local write, and a
 fresh stable interrupt screen corroborates the matching title. Missing
 or ambiguous evidence keeps delivery unresolved. Cancellation does not
 grant composer input or change the interrupt write receipt.
+
+For a transcript-confirmed cancelled Claude turn, the next authorized
+prompt may first recover the exact generated title under the input fence.
+The provider's redraw shortcut preserves input. If a fresh stable redraw
+still shows the same authenticated single-line title and cursor, one
+line-editing shortcut may remove it. The cancellation ledger, transcript,
+and writer ownership are rechecked before editing and a fresh empty
+composer must be verified before any new paste. If evidence changes or
+recovery fails, local intervention is required. Existing unresolved
+dispatches cannot use this path. Claude's documented shortcuts are at
+https://code.claude.com/docs/en/interactive-mode.
