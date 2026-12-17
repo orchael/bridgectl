@@ -367,7 +367,7 @@ Acceptance criteria:
 - The fallback serves an unauthenticated unix socket, so it is only used when the state directory is owner-only (0700, as bridgectl creates it); otherwise Step CA failures still stop startup. The fallback socket is also owner-only (0600) regardless of umask.
 - The daemon records the degraded state in `direct-listener-status.json` (mode 0600) under the state directory, including the configured listen address, the failure reason, and whether a background retry is running.
 - The daemon retries Step CA issuance in the background, every minute by default. On success it starts the direct listener with the configured TLS/mTLS and JWT settings, records `active`, and keeps the recovered certificate renewed. Local discovery stays on the unix socket until the next restart.
-- A provisioner that would prompt for a password (any non-ACME provisioner without a password file) is never retried in the background; the status says a restart is required.
+- Background retries never prompt and always continue. mTLS renewal of an existing certificate needs no provisioner password and recovers without one. When JWK issuance fails only because no password file is configured, the status records the required action (set `step_ca.provisioner_password_file`, then restart), and `doctor` shows it instead of advising a plain restart.
 - Background retries are bounded by a per-attempt timeout and by daemon shutdown, including renewals of an existing certificate.
 - The active status records the address actually bound.
 - At the default WARN log level, the daemon logs both the degraded start and the recovery. The recovery line includes the new certificate's expiry. Retry log lines do not claim to run "before startup".

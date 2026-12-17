@@ -248,8 +248,8 @@ func directListenerLines(stateDir string) []string {
 		return []string{fmt.Sprintf("  direct        ✓ listening on %s (Step CA recovered after startup)", st.Listen)}
 	case localserver.DirectListenerDegraded:
 		retry := "retrying in the background"
-		if !st.Retrying {
-			retry = "restart bridgectl server to retry; the provisioner needs an interactive password"
+		if st.Action != "" {
+			retry = "to recover: " + st.Action
 		}
 		return []string{fmt.Sprintf("  direct        ! disabled on %s since %s: Step CA unavailable (%s); Bridge control is unaffected, %s",
 			st.Listen, st.Since.Local().Format(time.RFC3339), st.Reason, retry)}

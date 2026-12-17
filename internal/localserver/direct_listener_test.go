@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -169,26 +170,6 @@ func TestStart_StepCARecovers_DirectListenerStarts(t *testing.T) {
 	assert.Positive(t, *issued)
 }
 
-func TestStepCARetryNeedsPrompt(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  *StepCAConfig
-		want bool
-	}{
-		{"nil", nil, false},
-		{"password file", &StepCAConfig{Provisioner: "admin", ProvisionerPasswordFile: "/pw"}, false},
-		{"oidc without password file still uses JWK", &StepCAConfig{OIDCProviderURL: "https://idp.example"}, true},
-		{"acme", &StepCAConfig{Provisioner: "ACME"}, false},
-		{"jwk without password file", &StepCAConfig{Provisioner: "admin"}, true},
-		{"default provisioner without password file", &StepCAConfig{}, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, stepCARetryNeedsPrompt(tt.cfg))
-		})
-	}
-}
-
 func TestCanDegradeDirectListener(t *testing.T) {
 	step := &StepCAConfig{URL: "https://ca.example"}
 	assert.True(t, canDegradeDirectListener(step, true))
@@ -197,19 +178,10 @@ func TestCanDegradeDirectListener(t *testing.T) {
 	assert.False(t, canDegradeDirectListener(&StepCAConfig{}, true))
 }
 
-func TestStartDirectListenerRecovery_PromptingProvisionerDoesNotRetry(t *testing.T) {
-	stateDir := privateStateDir(t)
-	s := &Server{stateDir: stateDir, logger: testLogger()}
-	s.startDirectListenerRecovery(&directListenerPlan{
-		listenAddr: "127.0.0.1:9445",
-		stepCA:     &StepCAConfig{URL: "https://ca.example", Provisioner: "admin"},
-		initialErr: errors.New("step ca down"),
-	})
-	assert.Nil(t, s.directDone, "no background retry may prompt for a password")
-	st, err := ReadDirectListenerStatus(stateDir)
-	require.NoError(t, err)
-	assert.False(t, st.Retrying)
-	assert.Equal(t, "step ca down", st.Reason)
+func TestDirectListenerAction(t *testing.T) {
+	assert.Empty(t, directListenerAction(errors.New("step ca down")))
+	wrapped := fmt.Errorf("renew server cert (JWK fallback after mTLS failure): %w", errProvisionerPasswordRequired)
+	assert.Contains(t, directListenerAction(wrapped), "step_ca.provisioner_password_file")
 }
 
 // TestRenewServerCertMaterialHonorsRetryContext guards the retry path: a
@@ -412,11 +384,78 @@ func TestStart_PasswordPromptDoesNotBlockDegradedStartup(t *testing.T) {
 	st, err := ReadDirectListenerStatus(stateDir)
 	require.NoError(t, err)
 	assert.Equal(t, DirectListenerDegraded, st.State)
-	assert.False(t, st.Retrying, "a prompting provisioner is never retried in the background")
+	assert.True(t, st.Retrying, "non-interactive retries are always safe")
 	assert.Contains(t, st.Reason, "provisioner password required")
+	assert.Contains(t, st.Action, "step_ca.provisioner_password_file", "the status must say what to configure, not just to restart")
 }
 
 func TestRequestCertJWKNonInteractiveWithoutPasswordFile(t *testing.T) {
 	err := requestCertJWK(&StepCAConfig{URL: "https://ca.example", nonInteractive: true}, []string{"server"}, "", "", testLogger())
 	require.ErrorIs(t, err, errProvisionerPasswordRequired)
+}
+
+// TestStart_ExistingCertRecoversWithoutPasswordFile guards mTLS recovery: an
+// existing certificate can be renewed without a provisioner password, so a
+// daemon with no password file must keep retrying and recover once Step CA
+// accepts the renewal.
+func TestStart_ExistingCertRecoversWithoutPasswordFile(t *testing.T) {
+	stateDir := privateStateDir(t)
+	tlsDir := filepath.Join(t.TempDir(), "external-tls")
+	caCertPath, caKeyPath, err := pki.InitCA("external", tlsDir)
+	require.NoError(t, err)
+	caCert, caKey, err := pki.LoadCA(caCertPath, caKeyPath)
+	require.NoError(t, err)
+	serverCertPath, serverKeyPath, err := pki.IssueCert(caCert, caKey, pki.CertTypeServer, "bridge-host", []string{"bridge-host", "127.0.0.1"}, tlsDir, time.Nanosecond)
+	require.NoError(t, err)
+	time.Sleep(10 * time.Millisecond) // let the certificate expire
+
+	var caUp atomic.Bool
+	oldMTLS := renewCertMTLSFn
+	renewCertMTLSFn = func(_ *StepCAConfig, certPath, keyPath string, _ *slog.Logger) error {
+		if !caUp.Load() {
+			return errors.New("step ca unreachable")
+		}
+		issuedCert, issuedKey, err := pki.IssueCert(caCert, caKey, pki.CertTypeServer, "renewed", []string{"bridge-host", "127.0.0.1"}, t.TempDir(), 0)
+		if err != nil {
+			return err
+		}
+		for src, dst := range map[string]string{issuedCert: certPath, issuedKey: keyPath} {
+			data, err := os.ReadFile(src)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(dst, data, 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { renewCertMTLSFn = oldMTLS })
+
+	srv, err := Start(Config{
+		StateDir:                    stateDir,
+		ConfigPath:                  writeControlConfig(t, stateDir),
+		Logger:                      testLogger(),
+		ListenAddr:                  "127.0.0.1:0",
+		CABundlePath:                caCertPath,
+		TLSCertPath:                 serverCertPath,
+		TLSKeyPath:                  serverKeyPath,
+		StepCAURL:                   "https://ca.example.internal",
+		StepCARootPath:              caCertPath,
+		StepCAProvisioner:           "admin",
+		DirectListenerRetryInterval: 20 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	defer srv.Stop()
+	st, err := ReadDirectListenerStatus(stateDir)
+	require.NoError(t, err)
+	assert.True(t, st.Retrying, "no password file must not stop mTLS renewal retries")
+
+	caUp.Store(true)
+	require.Eventually(t, func() bool { return srv.DirectAddr() != "" }, 5*time.Second, 10*time.Millisecond,
+		"mTLS renewal must recover the direct listener without a provisioner password")
+	require.Eventually(t, func() bool {
+		st, err := ReadDirectListenerStatus(stateDir)
+		return err == nil && st.State == DirectListenerActive && st.Action == ""
+	}, 5*time.Second, 10*time.Millisecond)
 }

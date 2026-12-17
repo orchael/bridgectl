@@ -96,9 +96,9 @@ func TestDirectListenerLines(t *testing.T) {
 			wantStatus: "warn",
 		},
 		{
-			name:       "degraded needing restart",
-			status:     `{"state":"degraded","listen":"0.0.0.0:9445","reason":"step ca down","since":"2026-12-16T10:00:00Z","retrying":false}`,
-			want:       []string{"restart bridgectl server to retry"},
+			name:       "degraded needing a config change",
+			status:     `{"state":"degraded","listen":"0.0.0.0:9445","reason":"provisioner password required","since":"2026-12-16T10:00:00Z","retrying":true,"action":"set step_ca.provisioner_password_file in the daemon config, then restart bridgectl server"}`,
+			want:       []string{"to recover: set step_ca.provisioner_password_file"},
 			wantStatus: "warn",
 		},
 		{

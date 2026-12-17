@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -48,7 +47,10 @@ type DirectListenerStatus struct {
 	Since       time.Time           `json:"since"`
 	LastAttempt time.Time           `json:"last_attempt,omitzero"`
 	Retrying    bool                `json:"retrying"`
-	UpdatedAt   time.Time           `json:"updated_at"`
+	// Action is what the operator must change when retrying alone cannot
+	// succeed (for example a missing provisioner password file).
+	Action    string    `json:"action,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // DirectListenerStatusPath returns the status file path for stateDir.
@@ -136,17 +138,17 @@ func canDegradeDirectListener(stepCA *StepCAConfig, controlActive bool) bool {
 	return controlActive && stepCA != nil && stepCA.URL != ""
 }
 
-// stepCARetryNeedsPrompt reports whether a Step CA issuance attempt would
-// prompt on stdin for a provisioner password. A background retry must never
-// do that, so such configurations wait for a restart instead. Server
-// issuance dispatches on the provisioner alone: every non-ACME provisioner
-// (OIDC included) goes through JWK, which prompts without a password file.
-func stepCARetryNeedsPrompt(stepCA *StepCAConfig) bool {
-	if stepCA == nil {
-		return false
+// directListenerAction returns what the operator must change for a Step CA
+// failure that retrying alone cannot fix, or "" when retrying may succeed.
+// Retries never prompt (they are non-interactive), so a JWK provisioner
+// without a password file keeps failing until the config provides one;
+// mTLS renewal of an existing certificate still needs no password and is
+// retried regardless.
+func directListenerAction(err error) string {
+	if errors.Is(err, errProvisionerPasswordRequired) {
+		return "set step_ca.provisioner_password_file in the daemon config, then restart bridgectl server"
 	}
-	return stepCA.ProvisionerPasswordFile == "" &&
-		!strings.EqualFold(stepCA.Provisioner, "acme")
+	return ""
 }
 
 // directListenerPlan holds what a degraded daemon needs to bring up its
@@ -172,23 +174,24 @@ type directListenerPlan struct {
 // startDirectListenerRecovery records the degraded state and, when a
 // background retry is safe, starts the retry loop.
 func (s *Server) startDirectListenerRecovery(plan *directListenerPlan) {
-	retrying := !stepCARetryNeedsPrompt(plan.stepCA)
 	now := time.Now().UTC()
+	// Retries are non-interactive, so they are always safe to run: mTLS
+	// renewal of an existing certificate needs no password, and JWK issuance
+	// without a password file fails fast and records the required action.
 	status := DirectListenerStatus{
 		State:       DirectListenerDegraded,
 		Listen:      plan.listenAddr,
 		Reason:      plan.initialErr.Error(),
 		Since:       now,
 		LastAttempt: now,
-		Retrying:    retrying,
+		Retrying:    true,
+		Action:      directListenerAction(plan.initialErr),
 	}
 	if err := writeDirectListenerStatus(s.stateDir, status); err != nil {
 		s.logger.Warn("could not record direct listener status", "error", err)
 	}
-	if !retrying {
-		s.logger.Warn("Step CA provisioner needs an interactive password; direct listener stays disabled until bridgectl server restarts",
-			"listen", plan.listenAddr)
-		return
+	if status.Action != "" {
+		s.logger.Warn("direct listener needs a config change to recover", "listen", plan.listenAddr, "action", status.Action)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -237,6 +240,7 @@ func (s *Server) tryActivateDirectListener(ctx context.Context, plan *directList
 	if err != nil {
 		s.logger.Warn("direct listener still disabled: Step CA unavailable", "listen", plan.listenAddr, "error", err)
 		status.Reason = err.Error()
+		status.Action = directListenerAction(err)
 		if werr := writeDirectListenerStatus(s.stateDir, *status); werr != nil {
 			s.logger.Warn("could not record direct listener status", "error", werr)
 		}
@@ -293,6 +297,7 @@ func (s *Server) tryActivateDirectListener(ctx context.Context, plan *directList
 	// Record the address actually bound (a configured port 0 is resolved).
 	status.Listen = ln.Addr().String()
 	status.Reason = ""
+	status.Action = ""
 	status.Retrying = false
 	if err := writeDirectListenerStatus(s.stateDir, *status); err != nil {
 		s.logger.Warn("could not record direct listener status", "error", err)

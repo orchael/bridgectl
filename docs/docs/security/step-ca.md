@@ -128,7 +128,7 @@ Bridge-managed operation (`bridgectl login`, outbound WSS control to Bridge) doe
 
 If both are configured and Step CA is unreachable when the daemon starts:
 
-- **With Bridge control active** and an owner-only state directory (`0700`, the default bridgectl creates), the daemon still starts. The first Step CA attempt is limited to 4 seconds so a hung CA cannot delay startup. It never prompts for a provisioner password; without `provisioner_password_file` the daemon degrades and needs a restart to retry. The fallback socket is owner-only (`0600`). Bridge control and same-machine commands work over the local unix socket, and the direct listener is disabled. The daemon retries Step CA every minute and starts the direct listener when issuance succeeds. A JWK provisioner without a password file cannot be retried in the background, so it needs `bridgectl server` restarted.
+- **With Bridge control active** and an owner-only state directory (`0700`, the default bridgectl creates), the daemon still starts. The first Step CA attempt is limited to 4 seconds so a hung CA cannot delay startup. The fallback socket is owner-only (`0600`). Bridge control and same-machine commands work over the local unix socket, and the direct listener is disabled. The daemon retries Step CA every minute without ever prompting, and starts the direct listener when issuance succeeds. An existing certificate renews over mTLS without a provisioner password. If a new certificate is needed and no `provisioner_password_file` is configured, `doctor` says to set it and restart.
 - **Without Bridge control**, startup fails as before, because the direct listener is the only way to reach the daemon.
 
 `bridgectl doctor` shows the state in its Access section:
