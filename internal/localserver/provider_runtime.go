@@ -16,7 +16,11 @@ import (
 
 // providerVersionProbeTimeout bounds the --version check that decides whether
 // a provider runtime binary is usable.
-const providerVersionProbeTimeout = 15 * time.Second
+var providerVersionProbeTimeout = 15 * time.Second
+
+// providerProbeWaitDelay bounds how long a timed-out probe waits for its
+// output pipes to close.
+const providerProbeWaitDelay = 2 * time.Second
 
 // providerBinaryResolver maps bare provider binary names to the copy in the
 // managed provider runtime ({root}/node_modules/.bin) when that copy works,
@@ -77,8 +81,14 @@ func probeProviderVersion(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, providerVersionProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
-	cmd.Env = provider.FilterEnv(os.Environ())
+	// The credential-free probe env keeps --version from validating
+	// provider credentials over the network.
+	cmd.Env = provider.VersionProbeEnv()
 	cmd.Dir = filepath.Dir(path)
+	isolateProbe(cmd)
+	// Stop waiting for output shortly after cancellation even if a
+	// descendant still holds the pipes open.
+	cmd.WaitDelay = providerProbeWaitDelay
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if msg := firstLine(string(out)); msg != "" {

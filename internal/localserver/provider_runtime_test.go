@@ -6,7 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/orchael/bridgectl/internal/bridge"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +21,7 @@ import (
 // package whose postinstall never ran.
 func writeRuntimeBinary(t *testing.T, root, name string, healthy bool) string {
 	t.Helper()
+	skipWithoutShellFixtures(t)
 	dir := filepath.Join(root, "node_modules", ".bin")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	script := "#!/bin/sh\necho 1.0.0\nexit 0\n"
@@ -88,6 +92,7 @@ func TestDetectProvidersUsesRuntimeWhenAbsentFromPath(t *testing.T) {
 }
 
 func TestStartRegistersRuntimeOnlyCodex(t *testing.T) {
+	fakeCodexCredentials(t)
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("PATH", t.TempDir())
@@ -132,6 +137,7 @@ func TestStartConfiguredProviderRootOverridesDefault(t *testing.T) {
 }
 
 func TestStartConfigProviderBareBinaryUsesRuntime(t *testing.T) {
+	fakeCodexCredentials(t)
 	root := t.TempDir()
 	path := writeRuntimeBinary(t, root, "codex", true)
 	t.Setenv("PATH", t.TempDir())
@@ -165,4 +171,58 @@ func TestDiscoverProviderIDsUsesRuntime(t *testing.T) {
 	for _, id := range []string{"codex", "codex-edit", "codex-review"} {
 		assert.Contains(t, ids, id)
 	}
+}
+
+// skipWithoutShellFixtures skips tests whose fake provider CLIs are POSIX
+// shell scripts, which Windows cannot execute.
+func skipWithoutShellFixtures(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("runtime fixtures are POSIX shell scripts")
+	}
+}
+
+// fakeCodexCredentials lets Codex Health pass without a real login, so tests
+// exercise binary resolution rather than the host's Codex credentials.
+func fakeCodexCredentials(t *testing.T) {
+	t.Helper()
+	t.Setenv("CODEX_API_KEY", "test-key")
+}
+
+func TestProbeProviderVersionBoundedWhenChildHoldsOutput(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	path := filepath.Join(t.TempDir(), "hangs")
+	// The wrapper backgrounds a child that inherits stdout and outlives it,
+	// then never exits itself: the probe must still return promptly.
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755))
+	orig := providerVersionProbeTimeout
+	providerVersionProbeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { providerVersionProbeTimeout = orig })
+
+	start := time.Now()
+	err := probeProviderVersion(context.Background(), path)
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second, "probe must not wait on descendants holding the output pipe")
+}
+
+func TestProbeProviderVersionOmitsCredentials(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	for _, key := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"} {
+		t.Setenv(key, "secret-"+strings.ToLower(key))
+	}
+	out := filepath.Join(t.TempDir(), "env.txt")
+	path := filepath.Join(t.TempDir(), "dumpenv")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nenv > "+out+"\n"), 0o755))
+	require.NoError(t, probeProviderVersion(context.Background(), path))
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	// Report only variable names: a failure must never print env values,
+	// which on a developer machine or CI runner include real secrets.
+	var leaked []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok && strings.HasPrefix(value, "secret-") {
+			leaked = append(leaked, name)
+		}
+	}
+	assert.Empty(t, leaked, "credential variables passed to the version probe")
 }

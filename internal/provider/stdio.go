@@ -465,3 +465,9 @@ func hasEnvKey(env []string, key string) bool {
 	}
 	return false
 }
+
+// VersionProbeEnv returns the minimal, credential-free environment used for
+// provider --version checks, so probes never trigger credential validation.
+func VersionProbeEnv() []string {
+	return versionProbeEnv()
+}
