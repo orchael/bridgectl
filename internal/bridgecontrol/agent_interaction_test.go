@@ -53,6 +53,16 @@ func TestInteractionReceiptSurvivesReconnectWithoutResending(t *testing.T) {
 	if reply := reconnected.agentInteraction(context.Background(), req); reply.Code != "" || calls != 1 {
 		t.Fatalf("duplicate after reconnect: %+v calls=%d", reply, calls)
 	}
+	equivalent := req
+	var fields map[string]string
+	if err := json.Unmarshal(params, &fields); err != nil {
+		t.Fatal(err)
+	}
+	// Reverse the original (sorted) field order and use equivalent escaping.
+	equivalent.Params = json.RawMessage(`{"turnId":"turn-1","taskId":"task-\u0031","sessionId":"` + fields["sessionId"] + `","revision":"2","requestId":"request-1","promptId":"` + fields["promptId"] + `","idempotencyKey":"` + key + `","digest":"` + fields["digest"] + `","decision":"approve_once"}`)
+	if reply := reconnected.agentInteraction(context.Background(), equivalent); reply.Code != "" || calls != 1 {
+		t.Fatalf("equivalent duplicate: %+v calls=%d", reply, calls)
+	}
 	changed := req
 	changed.Params = json.RawMessage(strings.Replace(string(req.Params), "approve_once", "reject", 1))
 	if reply := reconnected.agentInteraction(context.Background(), changed); reply.Code != "idempotency_conflict" || calls != 1 {

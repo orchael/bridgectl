@@ -59,6 +59,26 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 	}
 }
 
+func TestPendingQuestionContextRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, description string
+		complete                  bool
+	}{
+		{"ordinary", "Choose", "An option", true},
+		{"nested secret", "Choose", `{"password":"example-secret"}`, false},
+		{"header secret", `{"password":"example-secret"}`, "An option", false},
+		{"escaped control", "Choose", "hidden\x1b[31mtext", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &bridgev1.AgentPendingRequest{RequestId: "question", Revision: 1, Digest: strings.Repeat("a", 64), Type: "input", Question: "Which?", Choices: []string{"one"}, Justification: bridge.AgentQuestionContext(tc.header, []string{tc.description})}
+			raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: request})
+			if err != nil || complete != tc.complete || strings.Contains(string(raw), "example-secret") || (!complete && !strings.Contains(string(raw), `"redacted":true`)) {
+				t.Fatalf("unsafe or incomplete display: %s %v %v", raw, complete, err)
+			}
+		})
+	}
+}
+
 type interactionProvider struct {
 	pending                        *bridge.AgentPendingRequest
 	sink                           func(bridge.AgentEvent) error

@@ -132,17 +132,24 @@ func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest)
 		return reply
 	}
 
-	mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
-	identity, _ := json.Marshal([]string{org, install, request.Method, string(request.Params)})
-	_, _ = mac.Write(identity)
-	fingerprint := hex.EncodeToString(mac.Sum(nil))
+	fingerprintFor := func(params []byte) string {
+		mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
+		identity, _ := json.Marshal([]string{org, install, request.Method, string(params)})
+		_, _ = mac.Write(identity)
+		return hex.EncodeToString(mac.Sum(nil))
+	}
+	// Fingerprint the validated values, retaining the order of answer strings.
+	canonical, _ := json.Marshal(payload)
+	fingerprint := fingerprintFor(canonical)
 	dir := c.interactionDir()
 	path := filepath.Join(dir, request.ID+".json")
 	if raw, err := os.ReadFile(path); err == nil {
 		var prior interactionRecord
 		if json.Unmarshal(raw, &prior) != nil {
 			reply.Code = "unavailable"
-		} else if !hmac.Equal([]byte(prior.Fingerprint), []byte(fingerprint)) {
+			// Accept the exact legacy wire fingerprint for existing durable records.
+		} else if !hmac.Equal([]byte(prior.Fingerprint), []byte(fingerprint)) &&
+			!hmac.Equal([]byte(prior.Fingerprint), []byte(fingerprintFor(request.Params))) {
 			reply.Code = "idempotency_conflict"
 		} else {
 			reply.Result, reply.Code = c.interactionReceipt(request.ID, prior)

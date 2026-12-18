@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -30,14 +31,35 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	redacted := false
 	clean := func(value string) string {
 		visible := telemetry.DefaultRedactor(value)
-		visible = stringMapControl(visible)
+		visible = telemetry.DefaultRedactor(stringMapControl(visible))
 		redacted = redacted || visible != value
 		return visible
 	}
 	p.Command = clean(p.Command)
 	p.WorkingDirectory = clean(p.WorkingDirectory)
 	p.PermissionScope = clean(p.PermissionScope)
-	p.Justification = clean(p.Justification)
+	if p.Type == string(bridge.PendingRequestInput) && p.Justification != "" {
+		// Question context is a JSON string containing provider-supplied text.
+		// Decode before sanitizing so escaped quotes and controls cannot hide.
+		var context struct {
+			Header             string   `json:"header,omitempty"`
+			ChoiceDescriptions []string `json:"choiceDescriptions,omitempty"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(p.Justification))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&context); err != nil || decoder.Decode(new(any)) != io.EOF {
+			p.Justification = ""
+			redacted = true
+		} else {
+			context.Header = clean(context.Header)
+			for i := range context.ChoiceDescriptions {
+				context.ChoiceDescriptions[i] = clean(context.ChoiceDescriptions[i])
+			}
+			p.Justification = bridge.AgentQuestionContext(context.Header, context.ChoiceDescriptions)
+		}
+	} else {
+		p.Justification = clean(p.Justification)
+	}
 	p.Question = clean(p.Question)
 	for i := range p.Choices {
 		p.Choices[i] = clean(p.Choices[i])

@@ -38,6 +38,8 @@ func TestInterruptedTitleRecovery(t *testing.T) {
 		third                    TerminalObservation
 		want                     string
 	}{
+		{"newer unchanged title", true, false, false, "cancelled", empty, empty, "\x0c"},
+		{"newer changed draft", true, false, false, "cancelled", empty, empty, ""},
 		{"redraw clears title", true, false, false, "cancelled", empty, empty, "\x0c"},
 		{"same title after redraw", true, false, false, "cancelled", title, empty, "\x0c\x0b"},
 		{"changed draft after redraw", true, false, false, "cancelled", changed, empty, "\x0c"},
@@ -77,6 +79,14 @@ func TestInterruptedTitleRecovery(t *testing.T) {
 			ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", Cols: 80, Rows: 24, Interaction: Interaction{State: InteractionIdle, Revision: 2}},
 				screen: screen, ptmx: file, provider: adapter, terminalInputDirty: tc.dirty,
 				interruptedTitle: &interruptedTitleRecovery{promptID: "p", turnID: "p", taskID: "task", digest: "title-digest", writtenAt: time.Now(), sequence: 1, revision: 2}}
+			if tc.name == "newer unchanged title" || tc.name == "newer changed draft" {
+				screen.apply(OutputChunk{Seq: 2, Payload: []byte("\x1b[1;3H"), Cols: 80, Rows: 24})
+				adapter.views[2] = title
+				if tc.name == "newer changed draft" {
+					adapter.views[2] = changed
+				}
+				adapter.views[3] = empty
+			}
 			if tc.writer {
 				ms.info.ActiveWriterClientID = "human"
 			}
@@ -113,13 +123,17 @@ func TestInterruptedTitleRecovery(t *testing.T) {
 				ms.mu.Unlock()
 			}
 			if len(tc.want) > 0 {
-				waitWrite(1, 2)
+				if tc.name == "newer unchanged title" {
+					waitWrite(1, 3)
+				} else {
+					waitWrite(1, 2)
+				}
 			}
 			if len(tc.want) > 1 {
 				waitWrite(2, 3)
 			}
 			err = <-done
-			wantSuccess := tc.name == "redraw clears title" || tc.name == "same title after redraw"
+			wantSuccess := tc.name == "newer unchanged title" || tc.name == "redraw clears title" || tc.name == "same title after redraw"
 			if (err == nil) != wantSuccess || err != nil && !errors.Is(err, ErrTerminalStateUnknown) {
 				t.Fatalf("recovery error %v", err)
 			}

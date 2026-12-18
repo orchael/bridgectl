@@ -333,8 +333,10 @@ descriptions in the same order as the selectable `choices` labels. Remote decisi
 refused when the exact view cannot be shown in full.
 
 The host writes a durable claim before provider I/O. A repeated interaction
-ID with the same input returns its prior receipt, while a changed input
-conflicts. `GetAgentInteractionReceipt` reads by interaction, session, and
+ID with the same validated input returns its prior receipt, while a changed
+input conflicts. JSON key order and equivalent escaping do not change the
+fingerprint; answer order does. Older durable records remain readable and
+accept exact wire retries. `GetAgentInteractionReceipt` reads by interaction, session, and
 task ID and can surface a later native response acknowledgement from the
 exact answer or decision ledger. It performs no provider mutation. A lost
 response stays unknown until there is authoritative evidence. Interrupt

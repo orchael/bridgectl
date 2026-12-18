@@ -40,8 +40,10 @@ func (s *Supervisor) recoverInterruptedTitleLocked(ctx context.Context, ms *mana
 		ms.interruptedTitle = nil
 		return nil
 	}
+	// New output may leave the same authenticated title in the composer.
+	// The redraw below must still yield a fresh stable frame before editing.
 	if !view.ManualInterruptHint || !view.ManualStopHint || !view.ComposerHasInput || view.WorkingIndicator ||
-		proof.digest == "" || view.ComposerDigest != proof.digest || snapshot.Sequence != proof.sequence {
+		proof.digest == "" || view.ComposerDigest != proof.digest || snapshot.Sequence < proof.sequence {
 		return ErrTerminalStateUnknown
 	}
 	correlated := func() bool {
