@@ -103,3 +103,56 @@ func TestCapturedInterruptTranscript(t *testing.T) {
 		})
 	}
 }
+
+func TestSameMessageThinkingBeforeAbort(t *testing.T) {
+	raw, err := os.ReadFile("testdata/interrupt-replay/interrupt.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prompt, session, providerPrompt string
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var record transcriptRecord
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Type == "user" && prompt == "" {
+			_ = json.Unmarshal(record.Message.Content, &prompt)
+			session = record.SessionID
+			providerPrompt = record.PromptID
+		}
+		if record.Type == "assistant" {
+			var thinking map[string]any
+			_ = json.Unmarshal([]byte(line), &thinking)
+			thinking["uuid"] = "10000000-0000-4000-8000-000000000099"
+			thinking["timestamp"] = "2026-12-16T20:56:25.000Z"
+			delete(thinking, "isAbortedMidStream")
+			thinking["message"].(map[string]any)["content"] = []map[string]string{{"type": "thinking", "thinking": "synthetic"}}
+			encoded, _ := json.Marshal(thinking)
+			lines = append(lines, string(encoded))
+			line = strings.Replace(line, record.ParentUUID, thinking["uuid"].(string), 1)
+		}
+		lines = append(lines, line)
+	}
+	key := []byte("fixture")
+	binding := transcriptBinding{session: session, providerPrompt: providerPrompt, mac: promptMAC(key, prompt)}
+	after, _ := time.Parse(time.RFC3339Nano, "2026-12-16T20:56:26.861Z")
+	fixture := strings.Join(lines, "\n") + "\n"
+	if !transcriptInterrupted(strings.NewReader(fixture), binding, key, after, "Silver sunrise garden passages") {
+		t.Fatal("valid same-message thinking/abort chain rejected")
+	}
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"foreign message", `"id":"msg_111111111111111111111111"`, `"id":"msg_different"`},
+		{"normal stop", `"stop_reason":null`, `"stop_reason":"end_turn"`},
+		{"unrelated text block", `"type":"thinking"`, `"type":"text"`},
+		{"stale abort", "2026-12-16T20:56:26.870Z", "2026-12-16T20:56:26.860Z"},
+		{"branch", `"parentUuid":"10000000-0000-4000-8000-000000000099"`, `"parentUuid":"wrong"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := strings.Replace(fixture, tc.old, tc.replacement, 1)
+			if changed == fixture || transcriptInterrupted(strings.NewReader(changed), binding, key, after, "Silver sunrise garden passages") {
+				t.Fatal("invalid chain accepted or fixture missing")
+			}
+		})
+	}
+}

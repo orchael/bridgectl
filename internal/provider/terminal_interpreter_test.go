@@ -223,3 +223,26 @@ func TestClaudeCapturedMultilineComposer(t *testing.T) {
 		t.Fatalf("multiline capture: %+v", view)
 	}
 }
+
+// DEV follow-up 7828896306 corrected the history preview. The final frame
+// had an idle footer and occupied title. The active footer must remain
+// working-only even when the earlier interrupt banner is visible.
+func TestClaudeRecurringInterruptFrameGeometry(t *testing.T) {
+	rows := make([]string, 24)
+	rows[18] = "  ⎿ \u00a0Interrupted · What should Claude do instead?"
+	rows[19] = "   ✘ Auto-update failed: no write permission to npm prefix · Run claude doctor"
+	rows[20], rows[22] = strings.Repeat("─", 80), strings.Repeat("─", 80)
+	rows[21] = "❯\u00a0 " + strings.Repeat("x", 33)
+	rows[23] = "  ⏸ manual mode on · ? for shortcuts · ← for agents"
+	snapshot := bridge.TerminalSnapshot{Text: strings.Join(rows, "\n"), Sequence: 56, Rows: 24, Cols: 80, AltScreen: true, CursorRow: 21, CursorCol: 2}
+	view := claudeTerminalInterpreter(snapshot)
+	if !view.ManualInterruptHint || !view.ComposerHasInput || view.ReadyForPrompt || view.WorkingIndicator {
+		t.Fatalf("reconstructed final frame: %+v", view)
+	}
+	rows[21] = "❯\u00a0"
+	rows[23] = "  ⏸ manual mode on · esc to interrupt · ← for agents"
+	snapshot.Text = strings.Join(rows, "\n")
+	if got := claudeTerminalInterpreter(snapshot); got != (bridge.TerminalObservation{WorkingIndicator: true}) {
+		t.Fatalf("active footer incorrectly grants interrupt settlement: %+v", got)
+	}
+}

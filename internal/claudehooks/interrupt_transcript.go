@@ -77,8 +77,9 @@ type transcriptRecord struct {
 func transcriptInterrupted(reader io.Reader, b transcriptBinding, key []byte, after time.Time, title string) bool {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 16<<10), 256<<10)
-	var parent, abortedID, marker, leaf, observedTitle string
-	var abortedAt time.Time
+	var parent, messageID, abortedID, marker, leaf, observedTitle string
+	var assistantAt, abortedAt time.Time
+	seen := make(map[string]struct{})
 	for scanner.Scan() {
 		var r transcriptRecord
 		if json.Unmarshal(scanner.Bytes(), &r) != nil {
@@ -101,22 +102,40 @@ func transcriptInterrupted(reader io.Reader, b transcriptBinding, key []byte, af
 			if r.Type == "user" && r.Message.Role == "user" && r.PromptID == b.providerPrompt &&
 				json.Unmarshal(r.Message.Content, &prompt) == nil && hmac.Equal([]byte(promptMAC(key, prompt)), []byte(b.mac)) {
 				parent = r.UUID
+				seen[r.UUID] = struct{}{}
 			}
 			continue
 		}
 		// Refuse branch ambiguity, later activity, and any completion record.
-		if r.ParentUUID != parent || marker != "" {
+		if _, duplicate := seen[r.UUID]; duplicate || r.ParentUUID != parent || marker != "" {
 			return false
 		}
+		seen[r.UUID] = struct{}{}
 		parent = r.UUID
 		switch r.Type {
 		case "attachment":
-			if abortedID != "" {
+			if messageID != "" {
 				return false
 			}
 		case "assistant":
-			if abortedID != "" || r.Message.Role != "assistant" || !r.IsAbortedMidStream ||
-				string(r.Message.StopReason) != "null" || r.Message.ID == "" || r.Timestamp.Before(after) {
+			if abortedID != "" || r.Message.Role != "assistant" ||
+				string(r.Message.StopReason) != "null" || r.Message.ID == "" ||
+				r.Timestamp.IsZero() || r.Timestamp.Before(assistantAt) ||
+				(messageID != "" && messageID != r.Message.ID) {
+				return false
+			}
+			messageID, assistantAt = r.Message.ID, r.Timestamp
+			if !r.IsAbortedMidStream {
+				// The captured streaming message had a preceding thinking
+				// record with the same message ID. No other intermediate
+				// assistant block can establish the observed abort.
+				var blocks []struct{ Type string }
+				if json.Unmarshal(r.Message.Content, &blocks) != nil || len(blocks) != 1 || blocks[0].Type != "thinking" {
+					return false
+				}
+				continue
+			}
+			if r.Timestamp.Before(after) {
 				return false
 			}
 			abortedID, abortedAt = r.Message.ID, r.Timestamp

@@ -413,3 +413,9 @@ The completion snapshot can recover missing messages and carries the bounded
 authoritative final result. Late notifications for another active turn cannot
 settle it. Older notifications without item identity retain the legacy
 fallback because their text alone cannot establish a duplicate.
+
+Claude's native cancellation transcript can contain a thinking block
+followed by an aborted text block with the same provider message ID.
+Both records must belong to the same unbranched prompt chain, and the
+later linked marker must confirm the abort. The stable idle interrupt
+screen and exact title attribution requirements continue to apply.
