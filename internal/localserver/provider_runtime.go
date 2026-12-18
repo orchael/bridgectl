@@ -3,6 +3,7 @@ package localserver
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -91,7 +92,20 @@ func (r *providerBinaryResolver) resolve(ctx context.Context, binary string) str
 		if candidate == "" {
 			return
 		}
-		if err := probeProviderVersion(ctx, candidate); err != nil {
+		err := probeProviderVersion(ctx, candidate)
+		if errors.Is(err, errProbeTimedOut) {
+			// The launcher exists and is still running: on a cold start or
+			// a loaded machine a working CLI can take longer than the
+			// probe allows. Falling back would hide a usable provider until
+			// the next restart, so launch the runtime copy anyway.
+			if r.logger != nil {
+				r.logger.Warn("provider runtime binary was slow to answer its version check; using it anyway",
+					"binary", binary, "runtime_path", candidate, "timeout", providerVersionProbeTimeout)
+			}
+			entry.path = candidate
+			return
+		}
+		if err != nil {
 			if r.logger != nil {
 				r.logger.Warn("provider runtime binary failed its version check; using PATH instead",
 					"binary", binary, "runtime_path", candidate, "error", err)
@@ -123,8 +137,17 @@ func runtimeBinaryCandidate(binDir, name string) string {
 // memory before its timeout.
 const maxProbeOutput = 4 << 10
 
-func probeProviderVersion(ctx context.Context, path string) error {
-	ctx, cancel := context.WithTimeout(ctx, providerVersionProbeTimeout)
+// errProbeTimedOut marks a probe killed by its own timeout rather than one
+// whose binary exited with an error.
+var errProbeTimedOut = errors.New("version check timed out")
+
+type timeoutError struct{ err error }
+
+func (e *timeoutError) Error() string   { return e.err.Error() + " (" + errProbeTimedOut.Error() + ")" }
+func (e *timeoutError) Unwrap() []error { return []error{e.err, errProbeTimedOut} }
+
+func probeProviderVersion(parent context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(parent, providerVersionProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
 	// The credential-free probe env keeps --version from validating
@@ -141,6 +164,11 @@ func probeProviderVersion(ctx context.Context, path string) error {
 	err := cmd.Run()
 	// Whatever the outcome, nothing the probe started may outlive it.
 	tree.close()
+	// Only the probe's own deadline counts as slow; a caller cancelling
+	// says nothing about the binary.
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+		err = &timeoutError{err: err}
+	}
 	if err != nil {
 		if msg := firstLine(out.String()); msg != "" {
 			return &probeError{err: err, msg: msg}

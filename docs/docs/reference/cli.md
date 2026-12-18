@@ -232,12 +232,15 @@ you use a custom directory so the daemon launches the updated CLIs.
 
 The daemon uses the same directory. At startup, a provider whose `binary` is a
 bare name such as `codex` runs `node_modules/.bin/codex` from the runtime when
-that copy answers `--version` within 3 seconds (macOS and Linux; Windows uses
+that copy answers `--version` or is still running after the 3-second check (macOS and Linux; Windows uses
 `PATH`), so agents installed here work even if the
 daemon's `PATH` does not include them. If the runtime copy is missing the
 daemon uses `PATH`. If the copy is present but broken, the daemon logs
 `provider runtime binary failed its version check; using PATH instead` and
-uses `PATH`. Absolute and `./`-relative `binary` paths are used as written.
+uses `PATH`. If the copy is only slow to answer (for example on a cold start
+while the machine is busy), the daemon logs
+`provider runtime binary was slow to answer its version check; using it anyway`
+and still launches the runtime copy. Absolute and `./`-relative `binary` paths are used as written.
 `bridgectl provider list` without a running daemon follows the same rules.
 `--version` requires one agent; an all-agent update can pin individual agents
 with `--claude-version`, `--codex-version`, or `--opencode-version` while the

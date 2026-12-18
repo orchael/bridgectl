@@ -255,7 +255,7 @@ func TestProbeKillsChildrenAfterLauncherExits(t *testing.T) {
 		"probe child %d survived the probe", pid)
 }
 
-func TestStartWithHangingRuntimeBinaryFallsBackWithinAutoStartDeadline(t *testing.T) {
+func TestStartWithSlowRuntimeBinariesUsesThemWithinAutoStartDeadline(t *testing.T) {
 	skipWithoutShellFixtures(t)
 	// Resolve sleep before PATH is replaced, so the runtime launchers really
 	// hang instead of failing fast with "sleep: not found".
@@ -270,9 +270,9 @@ func TestStartWithHangingRuntimeBinaryFallsBackWithinAutoStartDeadline(t *testin
 		script := "#!/bin/sh\n" + shellQuote(sleepPath) + " 60\n"
 		require.NoError(t, os.WriteFile(filepath.Join(runtimeDir, name), []byte(script), 0o755))
 	}
+	// A working PATH copy must not win over a runtime copy that is merely slow.
 	pathDir := t.TempDir()
-	pathOpencode := filepath.Join(pathDir, "opencode")
-	require.NoError(t, os.WriteFile(pathOpencode, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pathDir, "opencode"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	t.Setenv("PATH", pathDir)
 
 	var logs syncBuffer
@@ -284,14 +284,56 @@ func TestStartWithHangingRuntimeBinaryFallsBackWithinAutoStartDeadline(t *testin
 
 	// Every probe hit its timeout...
 	assert.GreaterOrEqual(t, elapsed, providerVersionProbeTimeout, "probes must actually hang until their timeout")
-	assert.Equal(t, len(hanging), strings.Count(logs.String(), "failed its version check"), logs.String())
+	assert.Equal(t, len(hanging), strings.Count(logs.String(), "was slow to answer its version check"), logs.String())
+	assert.NotContains(t, logs.String(), "failed its version check")
 	// ...in parallel, inside the 5s waitForAutoStartedServer allows.
 	assert.Less(t, elapsed, 5*time.Second, "hanging runtime probes must not exceed the auto-start deadline")
 	oc, err := srv.registry.Get("opencode")
 	require.NoError(t, err)
 	cmd, err := oc.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
 	require.NoError(t, err)
-	assert.Equal(t, pathOpencode, cmd.Path, "PATH fallback must still register the provider")
+	assert.Equal(t, filepath.Join(runtimeDir, "opencode"), cmd.Path, "a slow runtime copy must still be launched")
+}
+
+// TestProviderBinaryResolverUsesSlowRuntimeBinary covers a cold start on a
+// loaded machine: a runtime launcher that exists but answers --version after
+// the probe timeout is still the copy to launch, not a reason to fall back.
+func TestProviderBinaryResolverUsesSlowRuntimeBinary(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	sleepPath, err := exec.LookPath("sleep")
+	require.NoError(t, err)
+	root := t.TempDir()
+	dir := filepath.Join(root, "node_modules", ".bin")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	slow := filepath.Join(dir, "codex")
+	require.NoError(t, os.WriteFile(slow, []byte("#!/bin/sh\n"+shellQuote(sleepPath)+" 60\n"), 0o755))
+	orig := providerVersionProbeTimeout
+	providerVersionProbeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { providerVersionProbeTimeout = orig })
+
+	var logs bytes.Buffer
+	r := newProviderBinaryResolver(root, slog.New(slog.NewTextHandler(&logs, nil)))
+	assert.Equal(t, slow, r.resolve(context.Background(), "codex"))
+	assert.Contains(t, logs.String(), "provider runtime binary was slow to answer its version check; using it anyway")
+	assert.NotContains(t, logs.String(), "using PATH instead")
+}
+
+// TestProviderBinaryResolverFallsBackWhenCallerCancels keeps the timeout
+// rule narrow: a probe stopped because the caller gave up says nothing about
+// the binary, so it falls back to PATH like any other failed check.
+func TestProviderBinaryResolverFallsBackWhenCallerCancels(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	sleepPath, err := exec.LookPath("sleep")
+	require.NoError(t, err)
+	root := t.TempDir()
+	dir := filepath.Join(root, "node_modules", ".bin")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\n"+shellQuote(sleepPath)+" 60\n"), 0o755))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	r := newProviderBinaryResolver(root, nil)
+	assert.Equal(t, "codex", r.resolve(ctx, "codex"))
 }
 
 func TestProbeOutputIsCapped(t *testing.T) {
