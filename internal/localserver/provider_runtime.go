@@ -164,10 +164,22 @@ func probeProviderVersion(parent context.Context, path string) error {
 	err := cmd.Run()
 	// Whatever the outcome, nothing the probe started may outlive it.
 	tree.close()
-	// Only the probe's own deadline counts as slow; a caller cancelling
-	// says nothing about the binary.
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
-		err = &timeoutError{err: err}
+	if err != nil {
+		if ps := cmd.ProcessState; ps != nil && ps.Exited() {
+			// The launcher exited on its own, so its status decides. A
+			// successful exit whose only error is a descendant holding
+			// the output pipes past WaitDelay is cleanup, not a failure;
+			// a non-zero exit stays a failure however long the pipes
+			// were held.
+			if ps.Success() && errors.Is(err, exec.ErrWaitDelay) {
+				return nil
+			}
+		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+			// Still running when the probe's own deadline killed it:
+			// slow, not broken. A caller cancelling says nothing about
+			// the binary.
+			err = &timeoutError{err: err}
+		}
 	}
 	if err != nil {
 		if msg := firstLine(out.String()); msg != "" {

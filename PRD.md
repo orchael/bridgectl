@@ -785,6 +785,10 @@ a stale `PATH`).
   than the probe allows. The server logs a warning and still uses the runtime
   copy, so a slow start never hides a provider until the next restart. A probe
   stopped because its caller cancelled is treated as a failure.
+- The launcher's own exit status decides the probe: a launcher that exits 0 is
+  accepted even if a descendant keeps its output open, and one that exits
+  non-zero is a failure even if a descendant holds its output past the
+  timeout. Only a launcher still running at the deadline counts as slow.
 - Absolute and relative (`./…`) binaries keep their existing behavior.
 - Resolution happens once per server start; updating the runtime still requires
   a daemon restart, as `update agents` already documents.

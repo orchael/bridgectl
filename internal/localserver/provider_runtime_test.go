@@ -238,6 +238,29 @@ func TestProbeProviderVersionOmitsCredentials(t *testing.T) {
 	assert.Empty(t, leaked, "credential variables passed to the version probe")
 }
 
+// TestProbeNonzeroExitWithHeldPipesIsNotSlow covers a broken launcher that
+// exits non-zero at once but leaves a child holding its output past the
+// probe deadline: it failed, so it must not be classified as slow and win
+// over a working PATH copy.
+func TestProbeNonzeroExitWithHeldPipesIsNotSlow(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	sleepPath, err := exec.LookPath("sleep")
+	require.NoError(t, err)
+	root := t.TempDir()
+	dir := filepath.Join(root, "node_modules", ".bin")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	script := "#!/bin/sh\n" + shellQuote(sleepPath) + " 30 &\necho 'postinstall script was not run' >&2\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o755))
+	orig := providerVersionProbeTimeout
+	providerVersionProbeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { providerVersionProbeTimeout = orig })
+
+	err = probeProviderVersion(context.Background(), filepath.Join(dir, "codex"))
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, errProbeTimedOut)
+	assert.Equal(t, "codex", newProviderBinaryResolver(root, nil).resolve(context.Background(), "codex"))
+}
+
 func TestProbeKillsChildrenAfterLauncherExits(t *testing.T) {
 	skipWithoutShellFixtures(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
@@ -246,7 +269,9 @@ func TestProbeKillsChildrenAfterLauncherExits(t *testing.T) {
 	// exits immediately: the child must not outlive the probe.
 	script := "#!/bin/sh\nsleep 30 &\necho $! > " + shellQuote(pidFile) + "\necho 1.0.0\n"
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
-	_ = probeProviderVersion(context.Background(), path)
+	// The launcher succeeded; the child's leftover pipe is cleanup, not a
+	// failed version check.
+	require.NoError(t, probeProviderVersion(context.Background(), path))
 	data, err := os.ReadFile(pidFile)
 	require.NoError(t, err)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
