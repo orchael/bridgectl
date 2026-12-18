@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">CLI Reference | Bridgectl</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://orchael.github.io/bridgectl/reference/cli"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="CLI Reference | Bridgectl"><meta data-rh="true" name="description" content="The main CLI is bridgectl. Build it with make build-cli."><meta data-rh="true" property="og:description" content="The main CLI is bridgectl. Build it with make build-cli."><link data-rh="true" rel="canonical" href="https://orchael.github.io/bridgectl/reference/cli"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/cli" hreflang="en"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/reference/cli" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"CLI Reference","item":"https://orchael.github.io/bridgectl/reference/cli"}]}</script><link rel="stylesheet" href="/bridgectl/assets/css/styles.4c9ca108.css">
-<script src="/bridgectl/assets/js/runtime~main.96b73ae8.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/runtime~main.8be561a3.js" defer="defer"></script>
 <script src="/bridgectl/assets/js/main.1471c1b7.js" defer="defer"></script>
 </head>
 <body>
@@ -194,7 +194,19 @@ the daemon when its sessions can be stopped so it loads the new configuration.
 The default directory is <code>runtime.provider_root</code> from the discovered server
 config when set, otherwise <code>$XDG_DATA_HOME/bridgectl/providers</code> or
 <code>~/.local/share/bridgectl/providers</code>. Configure <code>runtime.provider_root</code> if
-you use a custom directory so the daemon launches the updated CLIs.
+you use a custom directory so the daemon launches the updated CLIs.</p>
+<p>The daemon uses the same directory. At startup, a provider whose <code>binary</code> is a
+bare name such as <code>codex</code> runs <code>node_modules/.bin/codex</code> from the runtime when
+that copy answers <code>--version</code> or is still running after the 3-second check (macOS and Linux; Windows uses
+<code>PATH</code>), so agents installed here work even if the
+daemon&#x27;s <code>PATH</code> does not include them. If the runtime copy is missing the
+daemon uses <code>PATH</code>. If the copy is present but broken, the daemon logs
+<code>provider runtime binary failed its version check; using PATH instead</code> and
+uses <code>PATH</code>. If the copy is only slow to answer (for example on a cold start
+while the machine is busy), the daemon logs
+<code>provider runtime binary was slow to answer its version check; using it anyway</code>
+and still launches the runtime copy. Absolute and <code>./</code>-relative <code>binary</code> paths are used as written.
+<code>bridgectl provider list</code> without a running daemon follows the same rules.
 <code>--version</code> requires one agent; an all-agent update can pin individual agents
 with <code>--claude-version</code>, <code>--codex-version</code>, or <code>--opencode-version</code> while the
 others use npm&#x27;s latest version. Gemini uses the native <code>agy</code> binary and is
