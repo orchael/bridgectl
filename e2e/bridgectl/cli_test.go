@@ -474,6 +474,60 @@ func (s *CLISuite) TestCLISessionListNoServer() {
 	s.Assert().Contains(out.String(), "No bridgectl server running")
 }
 
+// TestCLISessionListGroupsAllProjects checks that `session list` without
+// --project shows every project's sessions grouped by project, and that
+// --project still narrows to one project's flat table.
+func (s *CLISuite) TestCLISessionListGroupsAllProjects() {
+	if testing.Short() {
+		s.T().Skip("skipping in short mode")
+	}
+	stateDir := s.testStateDir()
+	repoDir := s.testRepoDir()
+	srv, err := localserver.Start(localserver.Config{StateDir: stateDir})
+	s.Require().NoError(err)
+	defer srv.Stop()
+
+	client, err := bridgeclient.New(bridgeclient.WithTarget(srv.Target()))
+	s.Require().NoError(err)
+	defer func() { _ = client.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	byProject := map[string]string{"local": uuid.NewString(), "web": uuid.NewString()}
+	for project, id := range byProject {
+		_, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
+			ProjectId: project, SessionId: id, RepoPath: repoDir, Provider: "echo",
+			InitialCols: 80, InitialRows: 24,
+		})
+		s.Require().NoError(err, "start session in project %s", project)
+	}
+	defer func() {
+		for _, id := range byProject {
+			_, _ = client.StopSession(ctx, &bridgev1.StopSessionRequest{SessionId: id, Force: true})
+		}
+	}()
+
+	run := func(args ...string) string {
+		cmd := exec.Command(cliBinary, append([]string{"session", "list"}, args...)...)
+		cmd.Env = append(os.Environ(), "BRIDGECTL_STATE_DIR="+stateDir)
+		out, err := cmd.CombinedOutput()
+		s.Require().NoError(err, string(out))
+		return string(out)
+	}
+
+	all := run()
+	s.Assert().Contains(all, "PROJECT: local (1 session)")
+	s.Assert().Contains(all, "PROJECT: web (1 session)")
+	s.Assert().Contains(all, byProject["local"])
+	s.Assert().Contains(all, byProject["web"])
+	s.Assert().Less(strings.Index(all, "PROJECT: local"), strings.Index(all, "PROJECT: web"), "projects are sorted")
+
+	web := run("--project", "web")
+	s.Assert().NotContains(web, "PROJECT:")
+	s.Assert().Contains(web, byProject["web"])
+	s.Assert().NotContains(web, byProject["local"])
+}
+
 // TestCLIServerStatus tests `server status` output.
 func (s *CLISuite) TestCLIServerStatus() {
 	if testing.Short() {
