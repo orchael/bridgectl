@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -15,28 +16,35 @@ import (
 )
 
 // providerVersionProbeTimeout bounds the --version check that decides whether
-// a provider runtime binary is usable.
-var providerVersionProbeTimeout = 15 * time.Second
+// a provider runtime binary is usable. Probes run in parallel before the
+// server opens its listener, so timeout plus providerProbeWaitDelay must stay
+// well inside the 5s that auto-start waits for the listener.
+var providerVersionProbeTimeout = 3 * time.Second
 
-// providerProbeWaitDelay bounds how long a timed-out probe waits for its
-// output pipes to close.
-const providerProbeWaitDelay = 2 * time.Second
+// providerProbeWaitDelay bounds how long a probe waits for its output pipes
+// to close after the launcher exits or is killed.
+const providerProbeWaitDelay = 500 * time.Millisecond
 
 // providerBinaryResolver maps bare provider binary names to the copy in the
 // managed provider runtime ({root}/node_modules/.bin) when that copy works,
 // so CLIs installed by `bridgectl update agents` are launched without
-// depending on the daemon's PATH. Results are cached for the resolver's
-// lifetime: resolution happens once per server start.
+// depending on the daemon's PATH. Each name is probed at most once per
+// resolver, which lives for one server start.
 type providerBinaryResolver struct {
 	root   string
 	logger *slog.Logger
 
-	mu    sync.Mutex
-	cache map[string]string
+	mu      sync.Mutex
+	entries map[string]*resolvedBinary
+}
+
+type resolvedBinary struct {
+	once sync.Once
+	path string
 }
 
 func newProviderBinaryResolver(root string, logger *slog.Logger) *providerBinaryResolver {
-	return &providerBinaryResolver{root: root, logger: logger, cache: make(map[string]string)}
+	return &providerBinaryResolver{root: root, logger: logger, entries: make(map[string]*resolvedBinary)}
 }
 
 // runtimeProviderRoot returns the configured provider root, or the shared
@@ -48,48 +56,92 @@ func runtimeProviderRoot(configured string) string {
 	return config.DefaultProviderRoot()
 }
 
+// warm resolves every binary concurrently, so startup waits for the slowest
+// probe rather than the sum of all probes.
+func (r *providerBinaryResolver) warm(ctx context.Context, binaries []string) {
+	var wg sync.WaitGroup
+	for _, binary := range binaries {
+		wg.Add(1)
+		go func(binary string) {
+			defer wg.Done()
+			r.resolve(ctx, binary)
+		}(binary)
+	}
+	wg.Wait()
+}
+
 // resolve returns the absolute runtime path for a bare binary name when the
-// runtime copy exists, is executable, and answers --version. Otherwise it
-// returns binary unchanged so the caller keeps its PATH lookup. Paths
-// (absolute or relative) are never rewritten.
+// runtime copy exists and answers --version. Otherwise it returns binary
+// unchanged so the caller keeps its PATH lookup. Paths (absolute or
+// relative) are never rewritten.
 func (r *providerBinaryResolver) resolve(ctx context.Context, binary string) string {
-	if r == nil || r.root == "" || binary == "" || strings.ContainsRune(binary, '/') || strings.ContainsRune(binary, filepath.Separator) {
+	if r == nil || r.root == "" || binary == "" || strings.ContainsAny(binary, `/\`) {
 		return binary
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if resolved, ok := r.cache[binary]; ok {
-		return resolved
+	entry, ok := r.entries[binary]
+	if !ok {
+		entry = &resolvedBinary{path: binary}
+		r.entries[binary] = entry
 	}
-	resolved := binary
-	candidate := filepath.Join(r.root, "node_modules", ".bin", binary)
-	if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+	r.mu.Unlock()
+	entry.once.Do(func() {
+		candidate := runtimeBinaryCandidate(filepath.Join(r.root, "node_modules", ".bin"), binary)
+		if candidate == "" {
+			return
+		}
 		if err := probeProviderVersion(ctx, candidate); err != nil {
 			if r.logger != nil {
 				r.logger.Warn("provider runtime binary failed its version check; using PATH instead",
 					"binary", binary, "runtime_path", candidate, "error", err)
 			}
-		} else {
-			resolved = candidate
+			return
 		}
+		entry.path = candidate
+	})
+	return entry.path
+}
+
+// runtimeBinaryCandidate returns the launcher for name in binDir, or "" when
+// none is usable. npm and pnpm create .cmd launchers on Windows, where file
+// mode bits do not mark executables.
+func runtimeBinaryCandidate(binDir, name string) string {
+	if runtime.GOOS == "windows" {
+		for _, ext := range []string{".cmd", ".exe"} {
+			path := filepath.Join(binDir, name+ext)
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				return path
+			}
+		}
+		return ""
 	}
-	r.cache[binary] = resolved
-	return resolved
+	path := filepath.Join(binDir, name)
+	if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		return path
+	}
+	return ""
 }
 
 func probeProviderVersion(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, providerVersionProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version")
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(path), ".cmd") {
+		cmd = exec.CommandContext(ctx, "cmd", "/c", path, "--version")
+	} else {
+		cmd = exec.CommandContext(ctx, path, "--version")
+	}
 	// The credential-free probe env keeps --version from validating
 	// provider credentials over the network.
 	cmd.Env = provider.VersionProbeEnv()
 	cmd.Dir = filepath.Dir(path)
 	isolateProbe(cmd)
-	// Stop waiting for output shortly after cancellation even if a
-	// descendant still holds the pipes open.
+	// Stop waiting for output shortly after the launcher exits or is
+	// killed, even if a descendant still holds the pipes open.
 	cmd.WaitDelay = providerProbeWaitDelay
 	out, err := cmd.CombinedOutput()
+	// Whatever the outcome, nothing the probe started may outlive it.
+	reapProbe(cmd)
 	if err != nil {
 		if msg := firstLine(string(out)); msg != "" {
 			return &probeError{err: err, msg: msg}

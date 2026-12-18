@@ -618,6 +618,7 @@ func Start(cfg Config) (*Server, error) {
 	// bare binary names, so `bridgectl update agents` installs are launched
 	// even when the daemon inherited a PATH without them.
 	binaryResolver := newProviderBinaryResolver(runtimeProviderRoot(providerRoot), logger)
+	binaryResolver.warm(context.Background(), providerBinaries(configProviderDefs))
 	if len(configProviderDefs) > 0 {
 		resolvedDefs := make(map[string]config.ProviderConfig, len(configProviderDefs))
 		for id, pc := range configProviderDefs {
@@ -1927,6 +1928,26 @@ type providerDef struct {
 	StreamJSON     bool
 }
 
+// providerBinaries lists the distinct binaries of the configured and known
+// providers, for resolving them all in parallel.
+func providerBinaries(configured map[string]config.ProviderConfig) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(b string) {
+		if b != "" && !seen[b] {
+			seen[b] = true
+			out = append(out, b)
+		}
+	}
+	for _, pc := range configured {
+		add(pc.Binary)
+	}
+	for _, pd := range knownProviders() {
+		add(pd.Binary)
+	}
+	return out
+}
+
 // detectProviders returns the known providers whose binary is available,
 // preferring a working copy in the provider runtime over PATH.
 func detectProviders(resolver *providerBinaryResolver) []providerDef {
@@ -2034,7 +2055,9 @@ func DiscoverProviderIDs(configPath string) ([]string, error) {
 	for id := range configured {
 		seen[id] = true
 	}
-	for _, pd := range detectProviders(newProviderBinaryResolver(runtimeProviderRoot(providerRoot), nil)) {
+	resolver := newProviderBinaryResolver(runtimeProviderRoot(providerRoot), nil)
+	resolver.warm(context.Background(), providerBinaries(configured))
+	for _, pd := range detectProviders(resolver) {
 		seen[pd.ID] = true
 	}
 	for _, agent := range []string{"codex", "claude"} {

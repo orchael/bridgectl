@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,9 +23,18 @@ import (
 // package whose postinstall never ran.
 func writeRuntimeBinary(t *testing.T, root, name string, healthy bool) string {
 	t.Helper()
-	skipWithoutShellFixtures(t)
 	dir := filepath.Join(root, "node_modules", ".bin")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
+	if runtime.GOOS == "windows" {
+		// npm and pnpm create .cmd launchers on Windows.
+		script := "@echo 1.0.0\r\n"
+		if !healthy {
+			script = "@echo postinstall script was not run 1>&2\r\n@exit /b 1\r\n"
+		}
+		path := filepath.Join(dir, name+".cmd")
+		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+		return path
+	}
 	script := "#!/bin/sh\necho 1.0.0\nexit 0\n"
 	if !healthy {
 		script = "#!/bin/sh\necho 'postinstall script was not run' >&2\nexit 1\n"
@@ -34,6 +45,7 @@ func writeRuntimeBinary(t *testing.T, root, name string, healthy bool) string {
 }
 
 func TestProviderBinaryResolver(t *testing.T) {
+	skipWithoutShellFixtures(t)
 	root := t.TempDir()
 	healthy := writeRuntimeBinary(t, root, "codex", true)
 	writeRuntimeBinary(t, root, "claude", false)
@@ -67,6 +79,7 @@ func TestProviderBinaryResolver(t *testing.T) {
 }
 
 func TestProviderBinaryResolverCachesProbe(t *testing.T) {
+	skipWithoutShellFixtures(t)
 	root := t.TempDir()
 	path := writeRuntimeBinary(t, root, "codex", true)
 	r := newProviderBinaryResolver(root, nil)
@@ -77,6 +90,7 @@ func TestProviderBinaryResolverCachesProbe(t *testing.T) {
 }
 
 func TestDetectProvidersUsesRuntimeWhenAbsentFromPath(t *testing.T) {
+	skipWithoutShellFixtures(t)
 	root := t.TempDir()
 	path := writeRuntimeBinary(t, root, "codex", true)
 	t.Setenv("PATH", t.TempDir())
@@ -92,6 +106,7 @@ func TestDetectProvidersUsesRuntimeWhenAbsentFromPath(t *testing.T) {
 }
 
 func TestStartRegistersRuntimeOnlyCodex(t *testing.T) {
+	skipWithoutShellFixtures(t)
 	fakeCodexCredentials(t)
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
@@ -119,6 +134,7 @@ func TestStartRegistersRuntimeOnlyCodex(t *testing.T) {
 }
 
 func TestStartConfiguredProviderRootOverridesDefault(t *testing.T) {
+	skipWithoutShellFixtures(t)
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("PATH", t.TempDir())
@@ -137,6 +153,7 @@ func TestStartConfiguredProviderRootOverridesDefault(t *testing.T) {
 }
 
 func TestStartConfigProviderBareBinaryUsesRuntime(t *testing.T) {
+	skipWithoutShellFixtures(t)
 	fakeCodexCredentials(t)
 	root := t.TempDir()
 	path := writeRuntimeBinary(t, root, "codex", true)
@@ -225,4 +242,56 @@ func TestProbeProviderVersionOmitsCredentials(t *testing.T) {
 		}
 	}
 	assert.Empty(t, leaked, "credential variables passed to the version probe")
+}
+
+func TestProbeKillsChildrenAfterLauncherExits(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	path := filepath.Join(t.TempDir(), "forks")
+	// The launcher prints its version, leaves a child holding stdout, and
+	// exits immediately: the child must not outlive the probe.
+	script := "#!/bin/sh\nsleep 30 &\necho $! > " + pidFile + "\necho 1.0.0\n"
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	_ = probeProviderVersion(context.Background(), path)
+	data, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool { return !processAlive(pid) }, 3*time.Second, 50*time.Millisecond,
+		"probe child %d survived the probe", pid)
+}
+
+func TestStartWithHangingRuntimeBinaryFallsBackWithinAutoStartDeadline(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	runtimeDir := filepath.Join(dataHome, "bridgectl", "providers", "node_modules", ".bin")
+	require.NoError(t, os.MkdirAll(runtimeDir, 0o755))
+	for _, name := range []string{"claude", "codex", "opencode", "agy"} {
+		require.NoError(t, os.WriteFile(filepath.Join(runtimeDir, name), []byte("#!/bin/sh\nsleep 60\n"), 0o755))
+	}
+	pathDir := t.TempDir()
+	pathOpencode := filepath.Join(pathDir, "opencode")
+	require.NoError(t, os.WriteFile(pathOpencode, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("PATH", pathDir)
+
+	start := time.Now()
+	srv, err := Start(Config{StateDir: t.TempDir(), Logger: testLogger()})
+	require.NoError(t, err)
+	defer srv.Stop()
+	// waitForAutoStartedServer gives the server 5s to open its listener.
+	assert.Less(t, time.Since(start), 5*time.Second, "hanging runtime probes must not exceed the auto-start deadline")
+	oc, err := srv.registry.Get("opencode")
+	require.NoError(t, err)
+	cmd, err := oc.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
+	require.NoError(t, err)
+	assert.Equal(t, pathOpencode, cmd.Path, "PATH fallback must still register the provider")
+}
+
+func processAlive(pid int) bool {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return proc.Signal(syscall.Signal(0)) == nil
 }

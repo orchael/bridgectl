@@ -231,8 +231,8 @@ config when set, otherwise `$XDG_DATA_HOME/bridgectl/providers` or
 you use a custom directory so the daemon launches the updated CLIs.
 
 The daemon uses the same directory. At startup, a provider whose `binary` is a
-bare name such as `codex` runs `node_modules/.bin/codex` from the runtime when
-that copy answers `--version`, so agents installed here work even if the
+bare name such as `codex` runs `node_modules/.bin/codex` (`codex.cmd` on
+Windows) from the runtime when that copy answers `--version` within 3 seconds, so agents installed here work even if the
 daemon's `PATH` does not include them. If the runtime copy is missing the
 daemon uses `PATH`. If the copy is present but broken, the daemon logs
 `provider runtime binary failed its version check; using PATH instead` and
