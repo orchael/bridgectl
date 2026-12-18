@@ -21,6 +21,7 @@ import (
 
 	"github.com/orchael/bridgectl/internal/bridgecontrol"
 	"github.com/orchael/bridgectl/internal/bridgeorigin"
+	"github.com/orchael/bridgectl/internal/config"
 	"github.com/orchael/bridgectl/internal/localserver"
 )
 
@@ -468,6 +469,9 @@ func authorizeRequestBody(organization, name string) map[string]string {
 func runBridgeLogin(cmd *cobra.Command, bridge, organization, name string, force, noBrowser bool) error {
 	ctx, cancel := signalContext(cmd.Context())
 	defer cancel()
+	if warning := stepCALoginWarning(bridgeConfigPath()); warning != "" {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), warning)
+	}
 	if _, err := readEnrollmentMetadata(); err == nil && !force {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Already logged into Bridge.")
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Use --force to re-enroll.")
@@ -549,6 +553,29 @@ func runBridgeLogin(cmd *cobra.Command, bridge, organization, name string, force
 		}
 	}
 }
+
+// stepCALoginWarning explains, before Bridge enrollment, that a step_ca
+// block in the daemon config is not needed for Bridge-managed operation and
+// only serves the direct listener. It returns "" when no Step CA is
+// configured or the config cannot be read (login reports config problems
+// elsewhere and must not fail on this advisory check).
+func stepCALoginWarning(configPath string) string {
+	fileCfg, err := config.Load(configPath)
+	if err != nil || fileCfg == nil || fileCfg.StepCA.URL == "" {
+		return ""
+	}
+	listen := fileCfg.Server.Listen
+	if listen == "" {
+		listen = "the direct listener"
+	}
+	return fmt.Sprintf(`Warning: %s configures step_ca (%s).
+Bridge-managed operation does not need Step CA; it only issues the certificate for %s.
+If Step CA is unreachable at startup, the daemon keeps Bridge control running and
+disables the direct listener until Step CA recovers (see bridgectl doctor).
+Remove the step_ca block (and server.listen) if you reach this machine only through Bridge.`,
+		configPath, fileCfg.StepCA.URL, listen)
+}
+
 func signalContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(parent, os.Interrupt)
 }

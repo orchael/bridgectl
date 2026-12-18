@@ -58,7 +58,10 @@ Login writes Bridge telemetry settings only when an explicit telemetry collector
 Enrollment also configures the returned outbound WSS control endpoint and a
 separate `bri_` control credential. No inbound port, Tailscale or step-ca setup
 is required for Bridge-managed operation. Existing explicitly configured direct
-listeners remain supported. Login starts a daemon when needed and asks a running
+listeners remain supported. If the daemon config also has a `step_ca` block, login
+prints a warning: Step CA only serves the direct listener. If Step CA is unreachable,
+the daemon keeps Bridge control running and disables only the direct listener until
+Step CA recovers (see [Step CA and Bridge](../security/step-ca.md#step-ca-and-bridge)). Login starts a daemon when needed and asks a running
 daemon to reload telemetry and control configuration without stopping sessions.
 It waits for the daemon to acknowledge activation and, when control is provisioned,
 for Bridge to confirm the connection. Existing sessions are included in its initial

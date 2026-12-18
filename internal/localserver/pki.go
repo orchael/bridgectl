@@ -317,6 +317,9 @@ func pkiRequestedSANsChanged(mat *PKIMaterial, certsDir string, serverSANs []str
 // generating a self-signed CA. The `step` CLI must be on PATH.
 type StepCAConfig struct {
 	requestContext context.Context // optional bound for background renewal HTTP requests
+	// nonInteractive makes JWK issuance fail instead of prompting on stdin
+	// for a provisioner password (bounded startup and background retries).
+	nonInteractive bool
 	// URL is the Step CA server URL (e.g. "https://step-ca.internal:443").
 	URL string
 	// RootPath is the path to the Step CA root certificate used to verify
@@ -409,7 +412,7 @@ func EnsurePKI(stateDir string, serverSANs []string, logger *slog.Logger, stepCA
 							return nil, err
 						}
 						if changed {
-							logger.Info("Step CA changed, requesting a new server certificate before startup", "url", stepCA.URL)
+							logger.Info("Step CA changed, requesting a new server certificate before serving", "url", stepCA.URL)
 							if err := switchStepCA(mat, certsDir, serverSANs, logger, stepCA); err != nil {
 								return nil, err
 							}
@@ -426,7 +429,7 @@ func EnsurePKI(stateDir string, serverSANs []string, logger *slog.Logger, stepCA
 					// --san value (issue #224), or the existing certificate
 					// is expired or approaching expiry (issue #225).
 					if pkiRequestedSANsChanged(mat, certsDir, serverSANs, stepCA) {
-						logger.Info("requested server SANs changed since the last start, reissuing certificate before startup",
+						logger.Info("requested server SANs changed since the last start, reissuing certificate before serving",
 							"cert", mat.ServerCertPath, "requested_sans", serverSANs)
 						if err := reissueServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity); err != nil {
 							return nil, err
@@ -856,7 +859,13 @@ func RenewServerCert(stateDir string, serverSANs []string, logger *slog.Logger, 
 // It is used both for state-dir managed certificates and for explicit TLS
 // certificate paths loaded from config.
 func RenewServerCertMaterial(mat *PKIMaterial, serverSANs []string, logger *slog.Logger, stepCA *StepCAConfig, certValidity time.Duration) error {
-	return renewServerCertMaterialContext(context.Background(), mat, serverSANs, logger, stepCA, certValidity)
+	// A caller that bound Step CA requests to a lifetime (the direct-listener
+	// retry) must keep that bound through freshness-driven renewal.
+	ctx := context.Background()
+	if stepCA != nil && stepCA.requestContext != nil {
+		ctx = stepCA.requestContext
+	}
+	return renewServerCertMaterialContext(ctx, mat, serverSANs, logger, stepCA, certValidity)
 }
 
 func renewServerCertMaterialContext(ctx context.Context, mat *PKIMaterial, serverSANs []string, logger *slog.Logger, stepCA *StepCAConfig, certValidity time.Duration) error {
@@ -945,7 +954,7 @@ func ensureServerCertFresh(mat *PKIMaterial, serverSANs []string, logger *slog.L
 
 	notBefore, notAfter, err := ServerCertExpiry(mat.ServerCertPath)
 	if err != nil {
-		logger.Warn(source+" certificate unreadable, renewing before startup",
+		logger.Warn(source+" certificate unreadable, renewing before serving",
 			"cert", mat.ServerCertPath, "error", err)
 		return RenewServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity)
 	}
@@ -956,7 +965,7 @@ func ensureServerCertFresh(mat *PKIMaterial, serverSANs []string, logger *slog.L
 	// Guard against certs with zero or inverted validity windows —
 	// treat them as expired so they are always renewed.
 	if lifetime <= 0 {
-		logger.Warn(source+" certificate has non-positive validity, renewing before startup",
+		logger.Warn(source+" certificate has non-positive validity, renewing before serving",
 			"cert", mat.ServerCertPath, "notBefore", notBefore.Format(time.RFC3339),
 			"notAfter", notAfter.Format(time.RFC3339))
 		return RenewServerCertMaterial(mat, serverSANs, logger, stepCA, certValidity)
@@ -968,10 +977,10 @@ func ensureServerCertFresh(mat *PKIMaterial, serverSANs []string, logger *slog.L
 	}
 
 	if remaining <= 0 {
-		logger.Warn(source+" certificate has expired, renewing before startup",
+		logger.Warn(source+" certificate has expired, renewing before serving",
 			"cert", mat.ServerCertPath, "expired", notAfter.Format(time.RFC3339))
 	} else {
-		logger.Info(source+" certificate approaching expiry, renewing before startup",
+		logger.Info(source+" certificate approaching expiry, renewing before serving",
 			"cert", mat.ServerCertPath, "expires", notAfter.Format(time.RFC3339),
 			"remaining", remaining.Round(time.Second))
 	}
@@ -1162,7 +1171,7 @@ func renewServerCertStepCA(mat *PKIMaterial, serverSANs []string, logger *slog.L
 			}
 		default:
 			if stepCA.ProvisionerPasswordFile == "" {
-				return fmt.Errorf("renew server cert (JWK fallback after mTLS failure): step_ca.provisioner_password_file is required for non-interactive renewal")
+				return fmt.Errorf("renew server cert (JWK fallback after mTLS failure): %w", errProvisionerPasswordRequired)
 			}
 			if err := requestCertJWKFn(stepCA, serverSANs, mat.ServerCertPath, mat.ServerKeyPath, logger); err != nil {
 				return fmt.Errorf("renew server cert (JWK fallback after mTLS failure): %w", err)
