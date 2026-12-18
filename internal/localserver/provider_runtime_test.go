@@ -419,10 +419,38 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+// processAlive reports whether pid is running. A killed child orphaned by
+// the probe can linger as a zombie when PID 1 does not reap (some
+// containers); signal 0 still succeeds for zombies, so on Linux the
+// /proc state decides.
 func processAlive(pid int) bool {
 	proc, err := os.FindProcess(pid)
 	if err != nil {
 		return false
 	}
-	return proc.Signal(syscall.Signal(0)) == nil
+	if proc.Signal(syscall.Signal(0)) != nil {
+		return false
+	}
+	return !processIsZombie(pid)
+}
+
+func processIsZombie(pid int) bool {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return false
+	}
+	// Format: pid (comm) state ...; comm may contain spaces or parens.
+	stat := string(data)
+	i := strings.LastIndexByte(stat, ')')
+	if i < 0 || i+2 >= len(stat) {
+		return false
+	}
+	return stat[i+2] == 'Z'
+}
+
+func TestProcessIsZombieParsesProcStat(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("/proc is Linux-only")
+	}
+	assert.False(t, processIsZombie(os.Getpid()), "the test process is running")
 }
