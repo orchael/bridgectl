@@ -486,6 +486,13 @@ func (s *BridgeServer) GetAgentPendingRequest(ctx context.Context, req *bridgev1
 	if !s.globalRL.allow("global") {
 		return nil, status.Error(codes.ResourceExhausted, "global RPC rate limit exceeded")
 	}
+	return s.AgentPendingRequestForInteraction(ctx, req)
+}
+
+// AgentPendingRequestForInteraction shares pending-request authorization and
+// projection with the RPC. The outbound interaction mutation charges the
+// global limiter once, so its internal validation read does not charge it.
+func (s *BridgeServer) AgentPendingRequestForInteraction(ctx context.Context, req *bridgev1.GetAgentPendingRequestRequest) (*bridgev1.GetAgentPendingRequestResponse, error) {
 	claims, err := mustClaims(ctx)
 	if err != nil {
 		return nil, err

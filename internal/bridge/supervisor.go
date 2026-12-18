@@ -205,8 +205,9 @@ type managedSession struct {
 	// stream-JSON, recovered and history sessions. Protected by ms.mu.
 	screen                 *liveScreen
 	terminalTurn           *terminalTurnCorrelation
-	interruptedDraftDigest string // exact remote prompt restored by provider after interruption
-	terminalInputDirty     bool   // local input may have left an unsubmitted draft
+	interruptedTitle       *interruptedTitleRecovery // private proof for a cancelled title
+	interruptedDraftDigest string                    // exact remote prompt restored by provider after interruption
+	terminalInputDirty     bool                      // local input may have left an unsubmitted draft
 }
 
 func NewSupervisor(registry *Registry, policy Policy, outputBufSize int, idleTimeout time.Duration, opts ...SupervisorOption) *Supervisor {
@@ -1620,6 +1621,7 @@ func (s *Supervisor) WriteInput(sessionID, clientID string, data []byte) (int, e
 			TaskID: turn.taskID, PromptID: turn.promptID, TurnID: turn.turnID,
 			Source: "bridgectl", Type: "agent.error", Payload: map[string]string{"code": "local_takeover"}})
 	}
+	ms.interruptedTitle = nil
 	ms.terminalInputDirty = true
 	ms.lastActivity = time.Now()
 	streamJSON := ms.streamJSON
@@ -1691,6 +1693,9 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 	observeStopTurn := ""
 	var observeStopSequence uint64
 	var observeStopRevision uint64
+	if next.Evidence.Source == "claude-hooks" && (next.Evidence.Signal == "UserPromptSubmit" || next.Evidence.Signal == "SessionStart") {
+		ms.interruptedTitle = nil
+	}
 	if next.Evidence.Source == "claude-hooks" && next.Evidence.Signal == "SessionStart" {
 		ms.terminalInputDirty = false
 	}
@@ -1724,6 +1729,7 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 				observeRejectedTurn = turn.turnID
 			}
 		case "UserPromptSubmit":
+			turn.promptVerified = next.Evidence.PromptVerified
 			if next.Evidence.PromptVerified {
 				verified := event
 				verified.Type, verified.Source = "prompt.verified", "provider-hook"
@@ -1785,32 +1791,8 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 	return nil
 }
 
-func (s *Supervisor) completeTerminalStop(sessionID, turnID string, stopSequence, stopRevision uint64) {
-	s.mu.RLock()
-	ms := s.sessions[sessionID]
-	s.mu.RUnlock()
-	if ms == nil {
-		return
-	}
-	ms.mu.Lock()
-	turn := ms.terminalTurn
-	if turn == nil || turn.turnID != turnID || !turn.stopPending || turn.stopSequence != stopSequence || turn.stopRevision != stopRevision ||
-		ms.info.Interaction.EffectiveState() != InteractionIdle {
-		ms.mu.Unlock()
-		return
-	}
-	observer, ok := ms.provider.(TerminalInteractionProvider)
-	snapshot, err := terminalSnapshotLocked(ms)
-	if err != nil || !ok || snapshot.Sequence < stopSequence {
-		ms.mu.Unlock()
-		return
-	}
-	view := observer.ObserveTerminal(snapshot)
-	if !terminalPromptReadyLocked(ms, observer) || view.WorkingIndicator {
-		ms.mu.Unlock()
-		return
-	}
-	event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+func (s *Supervisor) completeTerminalStopLocked(ms *managedSession, turn *terminalTurnCorrelation) bool {
+	event := AgentEvent{SessionID: ms.info.SessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
 		PromptID: turn.promptID, TurnID: turn.turnID}
 	if turn.stopCandidate != "" {
 		message := event
@@ -1818,20 +1800,16 @@ func (s *Supervisor) completeTerminalStop(sessionID, turnID string, stopSequence
 		message.Payload = map[string]string{"text": turn.stopCandidate, "phase": "final_answer"}
 		message.Source, message.Verification = "provider-hook", "observed_transition"
 		if _, err := s.AppendAgentEvent(message); err != nil {
-			ms.mu.Unlock()
-			return
+			return false
 		}
 	}
 	event.Type, event.Source, event.Verification = "turn.completed", "observation", "observed_transition"
 	if _, err := s.AppendAgentEvent(event); err != nil {
-		ms.mu.Unlock()
-		return
+		return false
 	}
 	ms.terminalTurn = nil
 	ms.refreshActiveTurnLocked()
-	info := ms.info
-	ms.mu.Unlock()
-	s.notifyControl(info)
+	return true
 }
 
 func (s *Supervisor) Resize(sessionID, clientID string, cols, rows uint32) error {
@@ -1946,6 +1924,7 @@ func (s *Supervisor) Attach(sessionID, clientID string, afterSeq uint64, role At
 	}
 
 	if role == AttachRoleWriter {
+		ms.interruptedTitle = nil
 		ms.info.ActiveWriterClientID = clientID
 		ms.info.Attached = true
 		ms.info.AttachedClientID = clientID
@@ -2334,6 +2313,7 @@ func (s *Supervisor) ClaimWriter(sessionID, clientID string, force bool) (*Claim
 	}
 
 	ms.observers[clientID].role = AttachRoleWriter
+	ms.interruptedTitle = nil
 	ms.info.ActiveWriterClientID = clientID
 	ms.info.Attached = true
 	ms.info.AttachedClientID = clientID

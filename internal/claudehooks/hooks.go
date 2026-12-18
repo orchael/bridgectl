@@ -36,12 +36,13 @@ func Capabilities() bridge.InteractionCapabilities { return capabilities }
 // Event excludes prompts and tool arguments/results. The bounded final
 // assistant message is forwarded only for Stop and redacted by the journal.
 type Event struct {
-	SessionID string `json:"session_id"`
-	Name      string `json:"hook_event_name"`
-	Tool      string `json:"tool_name,omitempty"`
-	ToolID    string `json:"tool_use_id,omitempty"`
-	ToolKey   string `json:"tool_key,omitempty"`
-	AgentID   string `json:"agent_id,omitempty"`
+	SessionID      string `json:"session_id"`
+	TranscriptPath string `json:"transcript_path,omitempty"`
+	Name           string `json:"hook_event_name"`
+	Tool           string `json:"tool_name,omitempty"`
+	ToolID         string `json:"tool_use_id,omitempty"`
+	ToolKey        string `json:"tool_key,omitempty"`
+	AgentID        string `json:"agent_id,omitempty"`
 	// Claude's prompt_id is a provider correlation key, distinct from the
 	// bridgectl prompt ID assigned to a remote submission.
 	ProviderPromptID string `json:"prompt_id,omitempty"`
@@ -71,6 +72,7 @@ type clientConfig struct {
 
 // Options configures optional observer behaviour.
 type Options struct {
+	TranscriptProject string
 	// RemoteApproval lets Bridge answer Bash permission requests. The hook
 	// helper waits for a remote decision while Claude Code shows its own
 	// dialog; whichever answers first wins (Claude kills the hook when the
@@ -316,7 +318,7 @@ func (o *Observer) PendingExact(sessionID string) *bridge.AgentPendingRequest {
 	defer o.mu.Unlock()
 	var selected *bridge.AgentPendingRequest
 	for _, p := range o.state.pending {
-		if !p.registered || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestApproval {
+		if !p.remoteOpen(time.Now()) || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestApproval {
 			continue
 		}
 		if selected != nil {
@@ -342,7 +344,7 @@ func (o *Observer) PendingQuestion(sessionID string) *bridge.AgentPendingRequest
 func (o *Observer) pendingQuestionLocked(sessionID string) *bridge.AgentPendingRequest {
 	var selected *bridge.AgentPendingRequest
 	for _, p := range o.state.pending {
-		if !p.registered || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestInput || !validHookQuestion(p.questions) {
+		if !p.remoteOpen(time.Now()) || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestInput || !validHookQuestion(p.questions) {
 			continue
 		}
 		if selected != nil {
@@ -352,11 +354,14 @@ func (o *Observer) pendingQuestionLocked(sessionID string) *bridge.AgentPendingR
 		binding, _ := json.Marshal([]any{p.request.ID, question})
 		sum := sha256.Sum256(binding)
 		choices := make([]string, 0, len(question.Options))
+		descriptions := make([]string, 0, len(question.Options))
 		for _, option := range question.Options {
 			choices = append(choices, option.Label)
+			descriptions = append(descriptions, option.Description)
 		}
 		selected = &bridge.AgentPendingRequest{ID: p.request.ID, Revision: 1, Digest: hex.EncodeToString(sum[:]),
 			Type: bridge.PendingRequestInput, SessionID: sessionID, Question: question.Question, Choices: choices,
+			Justification:  bridge.AgentQuestionContext(question.Header, descriptions),
 			MultipleChoice: question.MultiSelect, FreeTextSupported: true, CreatedAt: p.createdAt,
 			ExpiresAt: p.createdAt.Add(remoteWaitLimit)}
 	}
@@ -409,11 +414,16 @@ type hookQuestion struct {
 // nil. Callers hold the observer mutex.
 func (s *state) takeWaiter(id string) *waiter {
 	w := s.waiters[id]
-	if w == nil || !s.hasPending(id) {
+	if w == nil {
 		return nil
 	}
-	delete(s.waiters, id)
-	return w
+	for _, p := range s.pending {
+		if p.request.ID == id && p.remoteOpen(time.Now()) {
+			delete(s.waiters, id)
+			return w
+		}
+	}
+	return nil
 }
 
 // New creates an authenticated loopback receiver and private, session-local
@@ -534,6 +544,9 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			return
 		}
 		mu.Lock()
+		if event.Name == "SessionStart" || event.Name == "UserPromptSubmit" {
+			s.transcript = transcriptBinding{}
+		}
 		if event.Name == "UserPromptSubmit" && s.guard != nil {
 			guard := s.guard
 			s.guard = nil
@@ -553,6 +566,9 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 				return
 			}
 			event.PromptVerified = true
+			if s.session == event.SessionID && event.AgentID == "" {
+				s.transcript = bindTranscript(opts.TranscriptProject, event, guard.mac)
+			}
 		}
 		next, emit := s.apply(event)
 		if emit {
@@ -587,6 +603,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			mu.Lock()
 			next, emit := s.apply(req.Event)
 			id := ""
+			var expiresAt time.Time
 			// Register only for an event apply accepted: a stale session or
 			// prompt must never take over the current request's waiter.
 			// Identical concurrent calls can correlate to the same request, and
@@ -601,6 +618,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 				p.command, p.cwd, p.description = req.Command, req.Cwd, req.Description
 				p.questions = req.Questions
 				p.createdAt = time.Now().UTC()
+				expiresAt = p.createdAt.Add(remoteWaitLimit)
 				s.pending[s.keyFor(req.Event)] = p
 				s.waiters[id] = wt
 				next, emit = s.current(), true
@@ -611,7 +629,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			mu.Unlock()
 			var result remoteDecision
 			if id != "" {
-				timer := time.NewTimer(remoteWaitLimit)
+				timer := time.NewTimer(time.Until(expiresAt))
 				select {
 				case result = <-wt.decision:
 				case <-r.Context().Done():
@@ -751,6 +769,9 @@ func ReportTo(ctx context.Context, configPath string, input io.Reader, out io.Wr
 	var event Event
 	if err := json.Unmarshal(data, &event); err != nil {
 		return errors.New("invalid hook input")
+	}
+	if event.Name != "UserPromptSubmit" || len(event.TranscriptPath) > 4096 {
+		event.TranscriptPath = ""
 	}
 	if event.Name != "Stop" {
 		event.FinalMessage = ""
@@ -985,7 +1006,13 @@ type pending struct {
 	// its ID is single-use: a later correlated request can never reuse it.
 	registered bool
 }
+
+func (p pending) remoteOpen(now time.Time) bool {
+	return p.registered && now.Before(p.createdAt.Add(remoteWaitLimit))
+}
+
 type state struct {
+	transcript     transcriptBinding
 	session        string
 	prompt         string
 	providerPrompt string

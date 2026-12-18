@@ -17,7 +17,7 @@ function fakeQuery({ prompt, options }) {
         simulatedShellCwd = options.env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR === '1' ? options.cwd : `${options.cwd}/subdir`;
         yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: 'directory changed' }] } };
       } else if (user.message.content === 'question') {
-        const answer = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], multiSelect: false }] }, { signal: new AbortController().signal });
+        const answer = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which color?', header: 'Palette', options: [{ label: 'Blue', description: 'Ocean' }, { label: 'Green', description: 'Forest' }], multiSelect: false }] }, { signal: new AbortController().signal });
         yield { type: 'assistant', user_message_uuid: user.uuid, message: { content: [{ type: 'text', text: answer.updatedInput.answers['Which color?'] }] } };
       } else if (user.message.content === 'interrupt') {
         await new Promise(resolve => setTimeout(resolve, 30));
@@ -72,8 +72,9 @@ test('Claude SDK adapter has a multi-turn structured control loop', async () => 
     assert.equal(second.status, 200);
     const question = await until(async () => (await call('/pending')).body.request);
     assert.deepEqual(question.choices, ['Blue', 'Green']);
+    assert.deepEqual(JSON.parse(question.justification), { header: 'Palette', choiceDescriptions: ['Ocean', 'Forest'] });
     assert.equal(question.digest, createHash('sha256').update(JSON.stringify({ toolName: 'AskUserQuestion',
-      input: { questions: [{ question: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], multiSelect: false }] },
+      input: { questions: [{ question: 'Which color?', header: 'Palette', options: [{ label: 'Blue', description: 'Ocean' }, { label: 'Green', description: 'Forest' }], multiSelect: false }] },
       turnId: question.turnId })).digest('hex'));
     assert.equal((await call('/answer', { requestId: question.id, revision: 1, digest: question.digest, answers: ['Blue'] })).status, 200);
     await until(async () => (await call('/health')).body.ready);

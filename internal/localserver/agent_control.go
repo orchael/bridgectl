@@ -1,0 +1,148 @@
+package localserver
+
+import (
+	"context"
+	"encoding/json"
+
+	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
+	"github.com/orchael/bridgectl/internal/auth"
+	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/server"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+// The authenticated outbound connection is authorized by Bridge for the exact
+// installation and session. Reuse the gRPC handlers without opening a listener.
+func newAgentReadFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(context.Context, string, json.RawMessage) (json.RawMessage, string) {
+	return func(ctx context.Context, method string, raw json.RawMessage) (json.RawMessage, string) {
+		if ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
+		var selection struct {
+			Session string `json:"sessionId"`
+		}
+		if json.Unmarshal(raw, &selection) != nil || selection.Session == "" {
+			return nil, "invalid_request"
+		}
+		info, err := sup.Get(selection.Session)
+		if err != nil {
+			return nil, "not_found"
+		}
+		ctx = auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: info.ProjectID})
+		if ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
+
+		var result proto.Message
+		switch method {
+		case "GetAgentCapabilities":
+			var req bridgev1.GetAgentCapabilitiesRequest
+			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
+				return nil, "invalid_request"
+			}
+			result, err = rpc.GetAgentCapabilities(ctx, &req)
+		case "GetAgentPrompt":
+			var req bridgev1.GetAgentPromptRequest
+			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
+				return nil, "invalid_request"
+			}
+			result, err = rpc.GetAgentPrompt(ctx, &req)
+		case "GetAgentEvents":
+			var req bridgev1.GetAgentEventsRequest
+			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session || req.Limit == 0 || req.Limit > 16 {
+				return nil, "invalid_request"
+			}
+			result, err = rpc.GetAgentEvents(ctx, &req)
+		case "GetAgentPendingRequest":
+			var req bridgev1.GetAgentPendingRequestRequest
+			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
+				return nil, "invalid_request"
+			}
+			pending, err := rpc.GetAgentPendingRequest(ctx, &req)
+			if err != nil {
+				return nil, agentRPCErrorCode(err)
+			}
+			data, _, err := pendingDisplay(pending)
+			if err != nil {
+				return nil, "unavailable"
+			}
+			return data, ""
+		case "GetAgentTurnResult":
+			var req bridgev1.GetAgentTurnResultRequest
+			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
+				return nil, "invalid_request"
+			}
+			result, err = rpc.GetAgentTurnResult(ctx, &req)
+		default:
+			return nil, "unsupported"
+		}
+		if err != nil {
+			return nil, agentRPCErrorCode(err)
+		}
+		data, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(result)
+		if err != nil {
+			return nil, "unavailable"
+		}
+		return data, ""
+	}
+}
+
+func agentRPCErrorCode(err error) string {
+	switch status.Code(err) {
+	case codes.NotFound:
+		return "not_found"
+	case codes.Unimplemented:
+		return "unsupported"
+	case codes.InvalidArgument:
+		return "invalid_request"
+	case codes.AlreadyExists:
+		return "idempotency_conflict"
+	case codes.FailedPrecondition:
+		// Only the explicit pre-dispatch stale error is definitive. Other
+		// failed preconditions may represent ambiguous terminal writes.
+		if status.Convert(err).Message() == "stale agent request" {
+			return "stale_request"
+		}
+		return "unavailable"
+	case codes.DeadlineExceeded, codes.Canceled:
+		return "deadline_exceeded"
+	default:
+		return "unavailable"
+	}
+}
+
+// Prompt delivery uses both the transport deadline and the daemon's durable
+// prompt ledger. Keep the forwarded deadline bound to the request context.
+func newAgentPromptFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(context.Context, json.RawMessage) (json.RawMessage, string) {
+	return func(ctx context.Context, raw json.RawMessage) (json.RawMessage, string) {
+		var req bridgev1.SendAgentPromptRequest
+		if protojson.Unmarshal(raw, &req) != nil || req.ExecutionDeadline == nil ||
+			req.ExecutionDeadline.CheckValid() != nil {
+			return nil, "invalid_request"
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok || !req.ExecutionDeadline.AsTime().Equal(deadline) || ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
+		info, err := sup.Get(req.SessionId)
+		if err != nil {
+			return nil, "not_found"
+		}
+		if ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
+		ctx = auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: info.ProjectID})
+		result, err := rpc.SendAgentPrompt(ctx, &req)
+		if err != nil {
+			return nil, agentRPCErrorCode(err)
+		}
+		data, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(result)
+		if err != nil {
+			return nil, "unavailable"
+		}
+		return data, ""
+	}
+}

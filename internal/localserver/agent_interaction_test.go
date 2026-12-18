@@ -1,0 +1,262 @@
+package localserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
+	"github.com/orchael/bridgectl/internal/auth"
+	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/server"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.T) {
+	base := &bridgev1.AgentPendingRequest{RequestId: "request-1", Revision: 2, Digest: strings.Repeat("a", 64), Type: "approval",
+		SessionId: "session", Command: "printf 'first\\n'\nprintf 'second\\n'", WorkingDirectory: "/repo", PermissionScope: "single_command",
+		AvailableDecisions: []string{"approve_once", "reject"}}
+	for _, tc := range []struct {
+		name, command string
+		complete      bool
+	}{
+		{"multiline", base.Command, true},
+		{"secret", "TOKEN=example-secret\ncat file", false},
+		{"terminal escape", "printf hi\x1b[31m", false},
+		{"oversized", strings.Repeat("x", pendingDetailLimit+1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := proto.CloneOf(base)
+			copy.Command = tc.command
+			raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: copy})
+			if err != nil || complete != tc.complete || len(raw) > pendingDetailLimit+300 {
+				t.Fatalf("complete=%v, size=%d, error=%v", complete, len(raw), err)
+			}
+			var display struct {
+				Request struct {
+					Command   string   `json:"command"`
+					Decisions []string `json:"availableDecisions"`
+				} `json:"request"`
+				Complete bool `json:"complete"`
+			}
+			if err := json.Unmarshal(raw, &display); err != nil {
+				t.Fatal(err)
+			}
+			if tc.complete && display.Request.Command != base.Command {
+				t.Fatalf("multiline command changed: %q", display.Request.Command)
+			}
+			if !tc.complete && (display.Complete || len(display.Request.Decisions) > 0 || strings.Contains(string(raw), "example-secret")) {
+				t.Fatalf("unsafe details were offered")
+			}
+		})
+	}
+}
+
+func TestPendingQuestionContextRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, description string
+		complete                  bool
+	}{
+		{"ordinary", "Choose", "An option", true},
+		{"nested secret", "Choose", `{"password":"example-secret"}`, false},
+		{"header secret", `{"password":"example-secret"}`, "An option", false},
+		{"escaped control", "Choose", "hidden\x1b[31mtext", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &bridgev1.AgentPendingRequest{RequestId: "question", Revision: 1, Digest: strings.Repeat("a", 64), Type: "input", Question: "Which?", Choices: []string{"one"}, Justification: bridge.AgentQuestionContext(tc.header, []string{tc.description})}
+			raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: request})
+			if err != nil || complete != tc.complete || strings.Contains(string(raw), "example-secret") || (!complete && !strings.Contains(string(raw), `"redacted":true`)) {
+				t.Fatalf("unsafe or incomplete display: %s %v %v", raw, complete, err)
+			}
+		})
+	}
+}
+
+type interactionProvider struct {
+	pending                        *bridge.AgentPendingRequest
+	sink                           func(bridge.AgentEvent) error
+	prompt                         bridge.AgentPrompt
+	answers, decisions, interrupts int
+	answerUnknown                  bool
+	ackApproval                    bool
+	expireAfterRead                bool
+}
+
+func (*interactionProvider) ID() string                              { return "interaction-fixture" }
+func (*interactionProvider) Binary() string                          { return "/bin/cat" }
+func (*interactionProvider) PromptPattern() *regexp.Regexp           { return nil }
+func (*interactionProvider) StartupTimeout() time.Duration           { return time.Second }
+func (*interactionProvider) StopGrace() time.Duration                { return time.Second }
+func (*interactionProvider) ValidateStartup(context.Context) error   { return nil }
+func (*interactionProvider) Health(context.Context) error            { return nil }
+func (*interactionProvider) Version(context.Context) (string, error) { return "1", nil }
+func (*interactionProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConfig) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(ctx, "/bin/cat")
+	cmd.Dir = cfg.RepoPath
+	return cmd, nil
+}
+func (*interactionProvider) AgentControlCapabilities(string) bridge.AgentControlCapabilities {
+	return bridge.AgentControlCapabilities{StructuredPromptSupported: true, StructuredApprovalSupported: true,
+		StructuredQuestionsSupported: true, TurnInterruptionSupported: true, PendingSummarySupported: true, EventReplaySupported: true}
+}
+func (p *interactionProvider) SetAgentEventSink(_ string, sink func(bridge.AgentEvent) error) {
+	p.sink = sink
+}
+func (p *interactionProvider) StartAgentTurn(_ context.Context, prompt bridge.AgentPrompt) (bridge.AgentTurnStartResult, error) {
+	p.prompt = prompt
+	return bridge.AgentTurnStartResult{TurnID: "turn-1", ProviderAcknowledged: true}, nil
+}
+func (p *interactionProvider) GetAgentPendingRequest(string) (*bridge.AgentPendingRequest, error) {
+	pending := p.pending
+	if p.expireAfterRead {
+		p.pending = nil
+		p.expireAfterRead = false
+	}
+	return pending, nil
+}
+func (p *interactionProvider) AnswerExactQuestion(context.Context, string, string, uint64, string, []string) error {
+	p.answers++
+	if p.answerUnknown {
+		return errors.New("no provider response")
+	}
+	return nil
+}
+func (p *interactionProvider) DecideExactApproval(_ context.Context, session, request string, _ uint64, _, _ string) error {
+	p.decisions++
+	if p.ackApproval {
+		return p.sink(bridge.AgentEvent{SessionID: session, Provider: p.ID(), Source: "provider", Type: "response.acknowledged", RequestID: request})
+	}
+	return nil
+}
+func (p *interactionProvider) InterruptTurn(_ context.Context, _ string, turn string) error {
+	if turn != "turn-1" {
+		return bridge.ErrPendingRequestMismatch
+	}
+	p.interrupts++
+	return nil
+}
+func (*interactionProvider) ActiveTurnID(string) string { return "turn-1" }
+
+func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
+	p := &interactionProvider{}
+	reg := bridge.NewRegistry()
+	if err := reg.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	store, err := bridge.NewBoltSessionStore(filepath.Join(t.TempDir(), "session.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	sup := bridge.NewSupervisor(reg, bridge.DefaultPolicy(), 65536, time.Minute, bridge.WithStore(store))
+	defer sup.Close()
+	rpc := server.New(sup, reg, testLogger(), server.RateLimitConfig{}, "", nil, nil, "", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	claims := auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: "project"})
+	id, prompt := uuid.NewString(), uuid.NewString()
+	if _, err := rpc.StartSession(claims, &bridgev1.StartSessionRequest{SessionId: id, ProjectId: "project", RepoPath: t.TempDir(), Provider: p.ID()}); err != nil {
+		t.Fatal(err)
+	}
+	deadline, _ := ctx.Deadline()
+	params := func(fields map[string]any) json.RawMessage {
+		fields["sessionId"], fields["taskId"], fields["promptId"] = id, "task-1", prompt
+		raw, _ := json.Marshal(fields)
+		return raw
+	}
+	send := newAgentPromptFunc(rpc, sup)
+	if raw, code := send(ctx, params(map[string]any{"idempotencyKey": uuid.NewString(), "content": "Harmless fixture", "executionDeadline": deadline})); code != "" || !strings.Contains(string(raw), "provider_acknowledged") {
+		t.Fatalf("typed prompt: %s %s", code, raw)
+	}
+	mutate := newAgentInteractionFunc(rpc, sup)
+	burstOne := func() func(context.Context, string, json.RawMessage) (json.RawMessage, string) {
+		limited := server.New(sup, reg, testLogger(), server.RateLimitConfig{GlobalRPS: 0.0001, GlobalBurst: 1}, "", nil, nil, "", "")
+		return newAgentInteractionFunc(limited, sup)
+	}
+	prepare := func(kind bridge.PendingRequestType, request string) map[string]any {
+		digest := strings.Repeat("b", 64)
+		p.pending = &bridge.AgentPendingRequest{ID: request, Type: kind, Revision: 2, Digest: digest, SessionID: id, TaskID: "task-1",
+			PromptID: prompt, TurnID: "turn-1", Question: "Which color?", Choices: []string{"blue", "green"},
+			Command: "printf one\nprintf two", WorkingDirectory: "/repo", PermissionScope: "single_command", AvailableDecisions: []string{"approve_once", "reject"}}
+		return map[string]any{"requestId": request, "revision": "2", "digest": digest, "turnId": "turn-1", "idempotencyKey": uuid.NewString()}
+	}
+	stale := prepare(bridge.PendingRequestInput, "question-race")
+	stale["answers"] = []string{"blue"}
+	p.expireAfterRead = true
+	if raw, code := mutate(ctx, "AnswerAgentQuestion", params(stale)); code != "stale_request" || raw != nil || p.answers != 0 {
+		t.Fatalf("question expired between preflight and mutation: %s %s calls=%d", code, raw, p.answers)
+	}
+	answer := prepare(bridge.PendingRequestInput, "question-1")
+	answer["answers"] = []string{"blue"}
+	p.answerUnknown = true
+	limitedAnswer := burstOne()
+	if raw, code := limitedAnswer(ctx, "AnswerAgentQuestion", params(answer)); code != "" || !strings.Contains(string(raw), "delivery_unknown") || p.answers != 1 {
+		t.Fatalf("question uncertainty: %s %s, count=%d", code, raw, p.answers)
+	}
+	if _, code := limitedAnswer(ctx, "AnswerAgentQuestion", params(answer)); code != "unavailable" || p.answers != 1 {
+		t.Fatalf("single mutation admission was not enforced: %s calls=%d", code, p.answers)
+	}
+	if _, code := mutate(ctx, "AnswerAgentQuestion", params(answer)); code != "" || p.answers != 1 {
+		t.Fatalf("local answer ledger replay: %s calls=%d", code, p.answers)
+	}
+	if err := p.sink(bridge.AgentEvent{SessionID: id, Provider: p.ID(), Source: "provider", Type: "response.acknowledged", RequestID: "question-1"}); err != nil {
+		t.Fatal(err)
+	}
+	evidence, code := newAgentInteractionEvidenceFunc(sup)("AnswerAgentQuestion", id, "question-1", 2, p.pending.Digest, answer["idempotencyKey"].(string), bridge.AgentAnswerDigest([]string{"blue"}))
+	if code != "" || !strings.Contains(string(evidence), `"providerAcknowledged":true`) {
+		t.Fatalf("provider evidence: %s %s", code, evidence)
+	}
+
+	if data, code := newAgentInteractionEvidenceFunc(sup)("AnswerAgentQuestion", id, "question-1", 2, p.pending.Digest, answer["idempotencyKey"].(string), bridge.AgentAnswerDigest([]string{"green"})); data != nil || code != "not_found" {
+		t.Fatalf("acknowledgement crossed answer bodies: %s %s", code, data)
+	}
+
+	staleApproval := prepare(bridge.PendingRequestApproval, "approval-race")
+	staleApproval["decision"] = "reject"
+	p.expireAfterRead = true
+	if raw, code := mutate(ctx, "DecideAgentApproval", params(staleApproval)); code != "stale_request" || raw != nil || p.decisions != 0 {
+		t.Fatalf("approval expired between preflight and mutation: %s %s calls=%d", code, raw, p.decisions)
+	}
+	approval := prepare(bridge.PendingRequestApproval, "approval-1")
+	approval["decision"] = "approve_once"
+	approval["revision"] = "1"
+	if _, code := mutate(ctx, "DecideAgentApproval", params(approval)); code != "stale_request" || p.decisions != 0 {
+		t.Fatalf("stale approval: %s calls=%d", code, p.decisions)
+	}
+	approval["revision"] = "2"
+	p.pending.Command = "TOKEN=example-secret"
+	if _, code := mutate(ctx, "DecideAgentApproval", params(approval)); code != "incomplete_request" || p.decisions != 0 {
+		t.Fatalf("redacted approval: %s calls=%d", code, p.decisions)
+	}
+	p.pending.Command = "printf one\nprintf two"
+	p.ackApproval = true
+	if raw, code := burstOne()(ctx, "DecideAgentApproval", params(approval)); code != "" || !strings.Contains(string(raw), `"providerAcknowledged":true`) || p.decisions != 1 {
+		t.Fatalf("exact approval: %s %s calls=%d", code, raw, p.decisions)
+	}
+	reject := prepare(bridge.PendingRequestApproval, "approval-2")
+	reject["decision"] = "reject"
+	p.ackApproval = false
+	if raw, code := mutate(ctx, "DecideAgentApproval", params(reject)); code != "" || !strings.Contains(string(raw), `"status":"delivered"`) ||
+		!strings.Contains(string(raw), `"providerAcknowledged":false`) || p.decisions != 2 {
+		t.Fatalf("exact rejection: %s %s calls=%d", code, raw, p.decisions)
+	}
+	if raw, code := mutate(ctx, "InterruptTurn", params(map[string]any{"turnId": "turn-1", "idempotencyKey": uuid.NewString()})); code != "" ||
+		!strings.Contains(string(raw), `"providerAccepted":true`) || p.interrupts != 1 {
+		t.Fatalf("interrupt receipt: %s %s calls=%d", code, raw, p.interrupts)
+	}
+	if err := p.sink(bridge.AgentEvent{SessionID: id, Provider: p.ID(), Source: "provider", Type: "turn.interrupted", TaskID: "task-1", PromptID: prompt, TurnID: "turn-1"}); err != nil {
+		t.Fatal(err)
+	}
+	read := newAgentReadFunc(rpc, sup)
+	raw, code := read(ctx, "GetAgentTurnResult", json.RawMessage(`{"sessionId":"`+id+`","turnId":"turn-1"}`))
+	if code != "" || !strings.Contains(string(raw), `"status":"interrupted"`) {
+		t.Fatalf("terminal result: %s %s", code, raw)
+	}
+}

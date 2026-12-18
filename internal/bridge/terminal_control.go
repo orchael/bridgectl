@@ -22,13 +22,17 @@ type TerminalSnapshot struct {
 // TerminalObservation contains only UI states the interpreter can identify
 // from provider-owned chrome. Unknown output must produce the zero value.
 type TerminalObservation struct {
-	ReadyForPrompt     bool
-	ComposerRecognized bool
-	ComposerHasInput   bool
-	ComposerContent    string // current visible draft; never persisted
-	ComposerDigest     string // digest of visible composer cells; never persisted
-	WorkingIndicator   bool
-	Evidence           string
+	ManualInterruptHint  bool
+	ManualStopHint       bool // Post-Stop display evidence only. Never authorizes input.
+	RequireEmptyComposer bool
+	WrappedManualDraft   bool // populated Claude composer with display-indented continuations
+	ReadyForPrompt       bool
+	ComposerRecognized   bool
+	ComposerHasInput     bool
+	ComposerContent      string // current visible draft; never persisted
+	ComposerDigest       string // digest of visible composer cells; never persisted
+	WorkingIndicator     bool
+	Evidence             string
 }
 
 type terminalPromptDeliveryObservation struct {
@@ -44,7 +48,11 @@ func terminalPromptReadyLocked(ms *managedSession, observer TerminalInteractionP
 		return false
 	}
 	view := observer.ObserveTerminal(snapshot)
-	return (view.ReadyForPrompt || view.ComposerRecognized && snapshot.CursorCol == 2) && !ms.terminalInputDirty
+	return !ms.terminalInputDirty && composerReadyForPrompt(snapshot, view)
+}
+
+func composerReadyForPrompt(snapshot TerminalSnapshot, view TerminalObservation) bool {
+	return view.ReadyForPrompt || !view.RequireEmptyComposer && view.ComposerRecognized && snapshot.CursorCol == 2
 }
 
 // Claude may restore the just-interrupted remote prompt to its composer. Only
@@ -105,6 +113,37 @@ func clearInterruptedRemoteDraftLocked(ctx context.Context, ms *managedSession, 
 	}
 }
 
+// matchesWrappedManualDraft compares the displayed draft against the armed
+// prompt. Claude adds one display space on a soft wrap and two at an
+// explicit logical newline. The expected prompt determines the boundary;
+// preserve every other byte, including intentional indentation.
+func matchesWrappedManualDraft(draft, expected string) bool {
+	for index, row := range strings.Split(draft, "\n") {
+		hardBreak := strings.HasPrefix(expected, "\n")
+		if index != 0 {
+			indent := " "
+			if hardBreak {
+				expected = expected[1:]
+				indent = "  "
+			}
+			if !strings.HasPrefix(row, indent) {
+				return false
+			}
+			row = row[len(indent):]
+		}
+		if !strings.HasPrefix(expected, row) {
+			return false
+		}
+		expected = expected[len(row):]
+		// An empty visual row must account for a logical line boundary,
+		// never silently disappear as a soft wrap.
+		if row == "" && (!hardBreak || expected != "" && !strings.HasPrefix(expected, "\n")) {
+			return false
+		}
+	}
+	return expected == ""
+}
+
 // deliverTerminalPromptLocked keeps the input fence while allowing the PTY
 // reader to update the emulated screen between paste and Enter. It returns
 // with managedSession.mu held on every path. After any paste write error the
@@ -148,9 +187,17 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 			continue
 		}
 		view := observer.ObserveTerminal(snapshot)
+		renderedMatches := strings.ReplaceAll(view.ComposerContent, "\n", "") == strings.ReplaceAll(content, "\n", "")
+		if view.RequireEmptyComposer {
+			renderedMatches = view.ComposerContent == content
+			if view.WrappedManualDraft {
+				renderedMatches = guarded && beforeView.RequireEmptyComposer && matchesWrappedManualDraft(view.ComposerContent, content)
+			}
+		}
 		if !view.ComposerRecognized || !view.ComposerHasInput || (snapshot.CursorCol <= 2 && snapshot.CursorRow <= before.CursorRow) ||
 			(view.ComposerDigest == beforeView.ComposerDigest && snapshot.CursorRow == before.CursorRow && snapshot.CursorCol == before.CursorCol) ||
-			(!guarded && strings.ReplaceAll(view.ComposerContent, "\n", "") != strings.ReplaceAll(content, "\n", "")) {
+			((!guarded || beforeView.RequireEmptyComposer || view.RequireEmptyComposer) && !renderedMatches) ||
+			(beforeView.RequireEmptyComposer && !view.RequireEmptyComposer) {
 			settledSequence, settledSince = 0, time.Time{}
 			continue
 		}
@@ -163,7 +210,7 @@ func deliverTerminalPromptLocked(ctx context.Context, ms *managedSession, observ
 				continue
 			}
 		}
-		*observed = terminalPromptDeliveryObservation{RenderedMatches: strings.ReplaceAll(view.ComposerContent, "\n", "") == strings.ReplaceAll(content, "\n", ""),
+		*observed = terminalPromptDeliveryObservation{RenderedMatches: renderedMatches,
 			ComposerBytes: len(view.ComposerContent), ComposerDigest: view.ComposerDigest, Sequence: snapshot.Sequence}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -182,12 +229,29 @@ type terminalTurnCorrelation struct {
 	promptDigest       string
 	turnID             string
 	acked              bool
+	promptVerified     bool
 	stopPending        bool
 	stopCandidate      string
 	stopSequence       uint64
 	stopRevision       uint64
 	interruptRequested bool
 	interruptSequence  uint64
+	interruptWrittenAt time.Time
+}
+
+// A stable, idle manual-mode title can corroborate a verified Stop without
+// granting permission to overwrite the composer. The answer comes exclusively
+// from the hook. Keep this exception out of prompt and interrupt readiness.
+func terminalStopReadyLocked(ms *managedSession, turn *terminalTurnCorrelation, snapshot TerminalSnapshot, observer TerminalInteractionProvider) bool {
+	view := observer.ObserveTerminal(snapshot)
+	if view.WorkingIndicator || view.ManualInterruptHint || ms.terminalInputDirty {
+		return false
+	}
+	if view.ManualStopHint {
+		return ms.info.ActiveWriterClientID == "" && turn.promptVerified && turn.stopCandidate != "" &&
+			(!turn.interruptRequested || !turn.interruptWrittenAt.IsZero()) && snapshot.Sequence >= turn.stopSequence
+	}
+	return composerReadyForPrompt(snapshot, view)
 }
 
 // awaitTerminalStop treats a Stop hook as a candidate. Another Stop hook can
@@ -220,7 +284,7 @@ func (s *Supervisor) awaitTerminalStop(sessionID, turnID string, stopSequence, s
 			snapshot, err := terminalSnapshotLocked(ms)
 			ready := err == nil && ok && snapshot.Sequence >= stopSequence &&
 				ms.info.Interaction.EffectiveState() == InteractionIdle &&
-				terminalPromptReadyLocked(ms, observer) && !observer.ObserveTerminal(snapshot).WorkingIndicator
+				terminalStopReadyLocked(ms, turn, snapshot, observer)
 			if ready {
 				if quietSequence != snapshot.Sequence {
 					quietSequence, quietSince = snapshot.Sequence, time.Now()
@@ -229,11 +293,18 @@ func (s *Supervisor) awaitTerminalStop(sessionID, turnID string, stopSequence, s
 			} else {
 				quietSequence, quietSince = 0, time.Time{}
 			}
-			ms.mu.Unlock()
 			if ready {
-				s.completeTerminalStop(sessionID, turnID, stopSequence, stopRevision)
+				// Commit under the same lock as the final stable observation.
+				// A redraw or resumed hook must not replace that frame.
+				completed := s.completeTerminalStopLocked(ms, turn)
+				info := ms.info
+				ms.mu.Unlock()
+				if completed {
+					s.notifyControl(info)
+				}
 				return
 			}
+			ms.mu.Unlock()
 		case <-timeout.C:
 			return
 		}
@@ -251,7 +322,7 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 	timeout := time.NewTimer(15 * time.Second)
 	defer timeout.Stop()
 	var quietSequence uint64
-	var quietSince time.Time
+	var quietSince, nextTranscriptCheck time.Time
 	for {
 		select {
 		case <-ticker.C:
@@ -273,10 +344,35 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 			if err == nil && ok {
 				view = observer.ObserveTerminal(snapshot)
 			}
+			if view.ManualInterruptHint && turn.promptVerified && turn.acked && !turn.interruptWrittenAt.IsZero() &&
+				snapshot.Sequence > turn.interruptSequence && !view.WorkingIndicator && !turn.stopPending &&
+				!ms.terminalInputDirty && ms.info.ActiveWriterClientID == "" && ms.info.Interaction.Pending == nil {
+				if quietSequence != snapshot.Sequence {
+					quietSequence, quietSince = snapshot.Sequence, time.Now()
+				}
+				if now := time.Now(); now.Sub(quietSince) >= 2*time.Second && !now.Before(nextTranscriptCheck) {
+					nextTranscriptCheck = now.Add(500 * time.Millisecond)
+					evidence, hasEvidence := ms.provider.(TerminalInterruptEvidence)
+					if hasEvidence && evidence.TerminalInterruptConfirmed(sessionID, turn.promptID, turn.interruptWrittenAt, view.ComposerContent) {
+						if s.completeTerminalInterruptLocked(ms, turn, false) {
+							ms.interruptedTitle = &interruptedTitleRecovery{promptID: turn.promptID, turnID: turn.turnID,
+								taskID: turn.taskID, writtenAt: turn.interruptWrittenAt, sequence: snapshot.Sequence,
+								digest: view.ComposerDigest, revision: ms.info.Interaction.Revision}
+							info := ms.info
+							ms.mu.Unlock()
+							s.notifyControl(info)
+							return
+						}
+					}
+				}
+				ms.mu.Unlock()
+				continue
+			}
 			restoredExact := err == nil && ok && turn.acked && !turn.stopPending && turn.promptDigest != "" &&
 				view.ComposerRecognized && view.ComposerHasInput && view.ComposerDigest == turn.promptDigest &&
 				!ms.terminalInputDirty && ms.info.ActiveWriterClientID == ""
-			ready := err == nil && ok && snapshot.Sequence > turn.interruptSequence &&
+			ready := err == nil && ok && snapshot.Sequence > turn.interruptSequence && !view.ManualInterruptHint &&
+				!ms.terminalInputDirty && ms.info.ActiveWriterClientID == "" &&
 				(terminalPromptReadyLocked(ms, observer) || restoredExact) && !view.WorkingIndicator && !turn.stopPending
 			// RemoteRejected is a local hook reconciliation signal, not a
 			// provider-confirmed idle turn. It must take the stable-screen path.
@@ -291,16 +387,42 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 			} else if !ready {
 				quietSequence, quietSince = 0, time.Time{}
 			}
-			ms.mu.Unlock()
-			if ready {
-				_ = s.UpdateInteraction(sessionID, Interaction{State: InteractionIdle,
-					Evidence: InteractionEvidence{Source: "claude-terminal", Signal: "InterruptObserved"}})
+			if ready && s.completeTerminalInterruptLocked(ms, turn, true) {
+				info := ms.info
+				ms.mu.Unlock()
+				s.notifyControl(info)
 				return
 			}
+			ms.mu.Unlock()
 		case <-timeout.C:
 			return
 		}
 	}
+}
+
+// Complete the exact turn while holding the lock from the final observation.
+func (s *Supervisor) completeTerminalInterruptLocked(ms *managedSession, turn *terminalTurnCorrelation, restoredDraftPossible bool) bool {
+	if !restoredDraftPossible {
+		prompt, err := s.GetAgentPrompt(ms.info.SessionID, turn.promptID)
+		if err != nil || prompt.TaskID != turn.taskID || prompt.TurnID != turn.turnID ||
+			(prompt.Status != "delivered" && prompt.Status != "provider_acknowledged") {
+			return false
+		}
+	}
+	event := AgentEvent{SessionID: ms.info.SessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
+		PromptID: turn.promptID, TurnID: turn.turnID, Source: "observation", Verification: "observed_transition", Type: "turn.interrupted"}
+	if _, err := s.AppendAgentEvent(event); err != nil {
+		return false
+	}
+	ms.terminalTurn = nil
+	if restoredDraftPossible {
+		ms.interruptedDraftDigest = turn.promptDigest
+	}
+	now := nowUTC()
+	ms.info.Interaction = Interaction{State: InteractionIdle, Revision: ms.info.Interaction.Revision + 1,
+		UpdatedAt: now, LastActivityAt: now, Evidence: InteractionEvidence{Source: "claude-terminal", Signal: "InterruptObserved"}}
+	ms.refreshActiveTurnLocked()
+	return true
 }
 
 // TerminalInteractionProvider interprets an ordinary provider terminal. It
@@ -337,6 +459,10 @@ type TerminalPromptGuardRequirement interface {
 
 // TerminalTurnInterrupter supplies a documented, provider-specific stop key.
 // An observer without one cannot advertise PTY interruption.
+type TerminalInterruptEvidence interface {
+	TerminalInterruptConfirmed(sessionID, promptID string, after time.Time, title string) bool
+}
+
 type TerminalTurnInterrupter interface {
 	TerminalInterruptSequence(sessionID string) []byte
 }

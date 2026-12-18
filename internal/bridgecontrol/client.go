@@ -41,7 +41,11 @@ var minIdleReadTimeout = 30 * time.Second
 // enrollment has no control endpoint/credential, per the "no Bridge
 // configuration means no control connection is attempted" invariant.
 type Config struct {
-	StartFunc func(context.Context, StartRequest) error
+	AgentInteractionFunc         func(context.Context, string, json.RawMessage) (json.RawMessage, string)
+	AgentInteractionEvidenceFunc func(string, string, string, uint64, string, string, string) (json.RawMessage, string)
+	AgentPromptFunc              func(context.Context, json.RawMessage) (json.RawMessage, string)
+	AgentReadFunc                func(context.Context, string, json.RawMessage) (json.RawMessage, string)
+	StartFunc                    func(context.Context, StartRequest) error
 	// Scoped callbacks require protected containment and an authoritative,
 	// session-long lease hold with rollback-resistant state. The Desktops effect
 	// reservation alone is not a hold. No production implementation currently
@@ -125,18 +129,21 @@ type queuedNotification struct {
 // hot path; the actual network I/O happens on a single background
 // goroutine started by Start.
 type Client struct {
-	commandMu      sync.Mutex
-	startMu        sync.Mutex
-	leaseMu        sync.Mutex
-	workerMu       sync.Mutex
-	workerWG       sync.WaitGroup
-	workerStopping bool
-	workerCtx      context.Context
-	workerCancel   context.CancelFunc
-	workerSlots    chan struct{}
-	commandSlots   chan struct{}
-	stopSlots      chan struct{}
-	sealSlots      chan struct{}
+	commandMu          sync.Mutex
+	startMu            sync.Mutex
+	leaseMu            sync.Mutex
+	workerMu           sync.Mutex
+	workerWG           sync.WaitGroup
+	workerStopping     bool
+	workerCtx          context.Context
+	workerCancel       context.CancelFunc
+	workerSlots        chan struct{}
+	commandSlots       chan struct{}
+	agentReadSlots     chan struct{}
+	agentOverloadSlots chan struct{}
+	agentPromptSlots   chan struct{}
+	stopSlots          chan struct{}
+	sealSlots          chan struct{}
 	// identityMu guards organizationID/installationID independently of
 	// commandMu: executeCommand holds commandMu for the lifetime of a
 	// dispatched remote action, up to 30s (see command.go). setStatus reads
@@ -206,22 +213,25 @@ func New(cfg Config) *Client {
 	}
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	return &Client{
-		workerCtx:        workerCtx,
-		workerCancel:     workerCancel,
-		workerSlots:      make(chan struct{}, 16),
-		commandSlots:     make(chan struct{}, 4),
-		stopSlots:        make(chan struct{}, 8),
-		sealSlots:        make(chan struct{}, 8),
-		cfg:              cfg,
-		revisions:        NewRevisionStore(cfg.RevisionPath),
-		interactions:     NewRevisionStore(interactionRevisionPath(cfg.RevisionPath)),
-		lastSentLocalRev: make(map[string]int64),
-		rng:              rand.New(rand.NewSource(time.Now().UnixNano())),
-		pending:          make(map[string]queuedNotification),
-		dirty:            make(chan struct{}, 1),
-		reconcileCh:      make(chan struct{}, 1),
-		closeCh:          make(chan struct{}),
-		doneCh:           make(chan struct{}),
+		workerCtx:          workerCtx,
+		workerCancel:       workerCancel,
+		workerSlots:        make(chan struct{}, 16),
+		commandSlots:       make(chan struct{}, 4),
+		agentReadSlots:     make(chan struct{}, agentReadConcurrency),
+		agentOverloadSlots: make(chan struct{}, 1),
+		agentPromptSlots:   make(chan struct{}, 2),
+		stopSlots:          make(chan struct{}, 8),
+		sealSlots:          make(chan struct{}, 8),
+		cfg:                cfg,
+		revisions:          NewRevisionStore(cfg.RevisionPath),
+		interactions:       NewRevisionStore(interactionRevisionPath(cfg.RevisionPath)),
+		lastSentLocalRev:   make(map[string]int64),
+		rng:                rand.New(rand.NewSource(time.Now().UnixNano())),
+		pending:            make(map[string]queuedNotification),
+		dirty:              make(chan struct{}, 1),
+		reconcileCh:        make(chan struct{}, 1),
+		closeCh:            make(chan struct{}),
+		doneCh:             make(chan struct{}),
 	}
 }
 
@@ -627,6 +637,26 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			if err := c.writeEnvelope(ctx, conn, "session_activity", result); err != nil {
 				return
 			}
+		case "agent_control_interaction":
+			var request agentReadRequest
+			if json.Unmarshal(env.Payload, &request) == nil {
+				c.scheduleAgentReply(commandCtx, c.agentPromptSlots, request, c.agentInteraction, func(ctx context.Context, reply agentReadResponse) error {
+					return c.writeEnvelope(ctx, conn, "agent_control_interaction_result", reply)
+				})
+			}
+		case "agent_control_prompt":
+			var request agentReadRequest
+			if json.Unmarshal(env.Payload, &request) == nil {
+				c.scheduleAgentReply(commandCtx, c.agentPromptSlots, request, c.agentPrompt, func(ctx context.Context, reply agentReadResponse) error {
+					return c.writeEnvelope(ctx, conn, "agent_control_prompt_result", reply)
+				})
+			}
+		case "agent_control_read":
+			var request agentReadRequest
+			if json.Unmarshal(env.Payload, &request) != nil {
+				continue
+			}
+			c.dispatchAgentRead(commandCtx, conn, request)
 		case "diagnose_session":
 			var request DiagnosticRequest
 			if json.Unmarshal(env.Payload, &request) != nil {
@@ -796,7 +826,7 @@ func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
 	if len(version) > maxBridgectlVersion {
 		version = version[:maxBridgectlVersion]
 	}
-	caps, _ := json.Marshal(map[string]bool{"terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "interrupt_turn": c.cfg.InterruptFunc != nil || c.cfg.InterruptWithReceiptFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.canStop(), "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
+	caps, _ := json.Marshal(map[string]bool{"agent_control_interaction_v1": c.canInteract(), "agent_control_read_v1": c.cfg.AgentReadFunc != nil, "agent_control_write_v1": c.cfg.AgentPromptFunc != nil && c.cfg.CommandPath != "", "terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "interrupt_turn": c.cfg.InterruptFunc != nil || c.cfg.InterruptWithReceiptFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.canStop(), "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
 	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{BridgectlVersion: version, Capabilities: caps})
 }
 

@@ -88,6 +88,13 @@ func (s *BoltSessionStore) GetAgentAnswer(sessionID, requestID string) (AgentQue
 	return answer, found, err
 }
 
+// AgentAnswerDigest binds the ordered response values without storing them.
+func AgentAnswerDigest(answers []string) string {
+	encoded, _ := json.Marshal(answers)
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
 func (s *BoltSessionStore) ClaimAgentAnswer(answer AgentQuestionAnswer) (AgentQuestionAnswer, bool, error) {
 	if answer.SessionID == "" || answer.RequestID == "" || answer.Revision == 0 || len(answer.Digest) != 64 || answer.IdempotencyKey == "" ||
 		len(answer.SessionID) > 256 || len(answer.RequestID) > 256 || len(answer.IdempotencyKey) > 256 || len(answer.Answers) == 0 || len(answer.Answers) > 32 {
@@ -98,9 +105,7 @@ func (s *BoltSessionStore) ClaimAgentAnswer(answer AgentQuestionAnswer) (AgentQu
 			return AgentQuestionAnswer{}, false, ErrInvalidArgument
 		}
 	}
-	encodedAnswers, _ := json.Marshal(answer.Answers)
-	sum := sha256.Sum256(encodedAnswers)
-	answer.AnswerDigest = hex.EncodeToString(sum[:])
+	answer.AnswerDigest = AgentAnswerDigest(answer.Answers)
 	answer.Answers = nil
 	answer.Status, answer.AnsweredAt = "accepted", time.Now().UTC()
 	claimed := false
@@ -162,9 +167,7 @@ func (s *Supervisor) AnswerAgentQuestion(ctx context.Context, request AgentQuest
 		return AgentQuestionAnswer{}, ErrRemoteResponseUnsupported
 	}
 	validatePrevious := func(prior AgentQuestionAnswer) (AgentQuestionAnswer, error) {
-		encoded, _ := json.Marshal(request.Answers)
-		sum := sha256.Sum256(encoded)
-		if prior.Digest != request.Digest || prior.Revision != request.Revision || prior.AnswerDigest != hex.EncodeToString(sum[:]) || prior.IdempotencyKey != request.IdempotencyKey {
+		if prior.Digest != request.Digest || prior.Revision != request.Revision || prior.AnswerDigest != AgentAnswerDigest(request.Answers) || prior.IdempotencyKey != request.IdempotencyKey {
 			return AgentQuestionAnswer{}, ErrAnswerConflict
 		}
 		return prior, nil

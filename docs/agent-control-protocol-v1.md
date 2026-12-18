@@ -311,3 +311,113 @@ check `GetAgentCapabilities` after reconnect, reconcile `delivery_unknown`
 and event gaps before any retry, and require a human when an interactive
 request or interrupt cannot be verified. The contract fixture includes a
 terminal interrupt response and a native provider event.
+
+## Bridge outbound exact interactions
+
+The outbound hello advertises `agent_control_interaction_v1` only when the
+read, prompt, and exact interaction callbacks and durable claim directory are
+available. The installation still needs a provider session with the relevant
+runtime capability. The host routes `AnswerAgentQuestion`,
+`DecideAgentApproval`, and `InterruptTurn` through their existing typed RPC
+implementations. Ordinary remote dispatch is denied for sealed sessions and
+sessions bound to a scoped execution.
+
+Bridge sends `agent_control_interaction` with the durable interaction ID,
+operation, deadline, and exact protobuf-style IDs. Revision is a decimal
+string. The host confirms the active task, prompt, and turn before dispatch.
+Question and approval requests must also match request ID, revision, and
+digest. The live pending-request display retains safe multiline details and
+marks redacted or oversized views as incomplete. For Codex and Claude hook
+questions, `justification` carries display-only question headers and option
+descriptions in the same order as the selectable `choices` labels. Remote decisions are
+refused when the exact view cannot be shown in full.
+
+The host writes a durable claim before provider I/O. A repeated interaction
+ID with the same validated input returns its prior receipt, while a changed
+input conflicts. JSON key order and equivalent escaping do not change the
+fingerprint; answer order does. A ledger-specific key survives enrollment credential rotation. Older
+records replay only when their stored installation, binding and effect match. `GetAgentInteractionReceipt` reads by interaction, session, and
+task ID and can surface a later native response acknowledgement from the
+exact answer or decision ledger. It performs no provider mutation. A lost
+response stays unknown until there is authoritative evidence. Interrupt
+receipts report terminal input delivery separately from provider acceptance.
+The exact turn result determines whether the turn ultimately interrupted.
+
+For interactive Claude, the remote hook window closes at the
+pending request's `expiresAt` (285 seconds from registration). The
+helper then falls back to the provider's local dialog. The turn may
+still be running. Expiry does not prove that an in-flight answer was
+delivered or acknowledged. Reconcile its receipt rather than resend
+it. A provider-created replacement question has a new identity and
+requires its own explicit response.
+
+Claude Code's manual-mode footer can identify the composer when it occurs
+directly below its divider. Prompt input in this mode requires the empty
+composer, the expected cursor position, idle hook evidence, and no local
+writer. If the pre-input composer check conclusively refuses a prompt, the
+host can persist `failed` with `terminal_not_ready_before_input` in the
+bounded prompt ledger. That exact receipt survives duplicate submissions.
+Ambiguous writes and missing receipts still require reconciliation.
+
+Claude Code 2.1.296 shortens the manual-mode footer once the composer
+contains a draft. Bridgectl recognizes the shortened footer only in the
+populated composer at the bottom of the alternate screen. Before Enter,
+bridgectl checks the stable draft against the exact requested bytes after
+accounting for the displayed continuation indent, and requires the armed
+submit hook to check the exact prompt. A mismatched draft leaves delivery
+unknown and requires reconciliation.
+
+Claude Code 2.1.296 can display an inline title after Stop. A fresh, stable
+manual-mode frame with this title can corroborate completion only after an
+exact hook-verified submission and a Stop with a final message, while idle,
+without a local writer, dirty input or pending interrupt. The final answer
+comes from the Stop hook. The title remains occupied for input and cannot
+authorize a follow-up prompt or confirm an interrupt.
+
+The Claude Code 2.1.296 manual-mode interrupt footer provides evidence of
+active work only when it appears in the captured alternate-screen geometry.
+It does not indicate prompt or Stop readiness. Typed interruption still
+requires the matching turn, working hook state and exclusive input access.
+A terminal interrupt write remains distinct from observed cancellation.
+
+Claude 2.1.296 can leave its title in an occupied composer after a typed
+interrupt. An exact turn can settle as cancelled when the authenticated
+submit has a matching project transcript, the provider's main record chain
+contains an exact abort and interrupt marker after the local write, and a
+fresh stable interrupt screen corroborates the matching title. Missing
+or ambiguous evidence keeps delivery unresolved. Cancellation does not
+grant composer input or change the interrupt write receipt.
+
+For a transcript-confirmed cancelled Claude turn, the next authorized
+prompt may first recover the exact generated title under the input fence.
+The provider's redraw shortcut preserves input. If a fresh stable redraw
+still shows the same authenticated single-line title and cursor, one
+line-editing shortcut may remove it. The cancellation ledger, transcript,
+and writer ownership are rechecked before editing and a fresh empty
+composer must be verified before any new paste. If evidence changes or
+recovery fails, local intervention is required. Existing unresolved
+dispatches cannot use this path. Claude's documented shortcuts are at
+https://code.claude.com/docs/en/interactive-mode.
+
+The Claude 2.1.296 multiline composer replay distinguishes visual soft
+wraps from explicit logical newlines. A soft continuation adds one display
+space, and a hard continuation adds two. The matcher consumes a hard
+boundary only when the original prompt contains that exact LF, retains
+all remaining whitespace byte-for-byte, and requires the armed exact
+submit hook and stable composer before Enter. Unsupported display shapes
+remain unresolved. The historical 290-byte prompt with a 298-byte
+display is preserved as a regression fixture.
+
+Codex final messages observed through both item completion and the completed
+turn snapshot are reconciled using the provider thread, turn and item IDs.
+Distinct item IDs remain separate journal entries even when their text agrees.
+The completion snapshot can recover missing messages and carries the bounded
+authoritative final result. Late notifications for another active turn cannot
+settle it. Older notifications without item identity retain the legacy
+fallback because their text alone cannot establish a duplicate.
+
+Claude's native cancellation transcript can contain a thinking block
+followed by an aborted text block with the same provider message ID.
+Both records must belong to the same unbranched prompt chain, and the
+later linked marker must confirm the abort. The stable idle interrupt
+screen and exact title attribution requirements continue to apply.

@@ -24,9 +24,12 @@ func (c *ResponseClient) captureQuestionLocked(env envelope, p toolRequestUserIn
 	detail := &bridge.AgentPendingRequest{ID: c.state.pending.ID, Revision: 1, Digest: requestDigest(env), Type: bridge.PendingRequestInput,
 		SessionID: c.sessionID, TaskID: c.activeTaskID, PromptID: c.activePromptID, TurnID: c.turnID,
 		Question: q.Text, FreeTextSupported: q.IsOther || len(q.Options) == 0, CreatedAt: time.Now().UTC()}
+	descriptions := make([]string, 0, len(q.Options))
 	for _, option := range q.Options {
 		detail.Choices = append(detail.Choices, option.Label)
+		descriptions = append(descriptions, option.Description)
 	}
+	detail.Justification = bridge.AgentQuestionContext(q.Header, descriptions)
 	c.pendingDetail = detail
 }
 

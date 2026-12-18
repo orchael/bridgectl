@@ -44,7 +44,19 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		return bridge.TerminalObservation{}
 	}
 	footer := lines[bottom+1]
-	composerFooter := strings.Contains(footer, "shift+tab to cycle") ||
+	if strings.TrimSpace(footer) == "⏸ manual mode on · esc to interrupt · ← for agents" {
+		// This captured manual-mode footer is working evidence only. It
+		// provides neither a writable composer nor an idle Stop hint.
+		if snapshot.AltScreen && bottom+2 == int(snapshot.Rows) && first+1 == bottom &&
+			snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯" {
+			return bridge.TerminalObservation{WorkingIndicator: true}
+		}
+		return bridge.TerminalObservation{}
+	}
+	shortManualMode := strings.TrimSpace(footer) == "⏸ manual mode on"
+	manualMode := shortManualMode || strings.TrimSpace(footer) == "⏸ manual mode on · ? for shortcuts · ← for agents"
+	composerFooter := manualMode ||
+		strings.Contains(footer, "shift+tab to cycle") ||
 		strings.Contains(footer, "-- INSERT --") && strings.Contains(footer, "mode on") ||
 		strings.Contains(footer, "paste again to expand")
 	if !composerFooter {
@@ -54,6 +66,16 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 	parts[0] = strings.TrimPrefix(parts[0], "❯")
 	parts[0] = strings.TrimPrefix(strings.TrimPrefix(parts[0], "\u00a0"), " ")
 	content := strings.Join(parts, "\n")
+	if shortManualMode {
+		// Claude drops the shortcut hints only when its manual-mode composer
+		// holds input. Require the captured bottom-of-screen geometry.
+		if !snapshot.AltScreen || bottom+2 != int(snapshot.Rows) ||
+			snapshot.CursorRow != bottom-1 || snapshot.CursorCol <= 2 ||
+			strings.TrimSpace(content) == "" ||
+			(!strings.HasPrefix(lines[first], "❯ ") && !strings.HasPrefix(lines[first], "❯\u00a0")) {
+			return bridge.TerminalObservation{}
+		}
+	}
 	sum := sha256.Sum256([]byte(content))
 	// Claude renders the stop hint in provider chrome below the lower
 	// separator while a turn is active. Transcript text cannot set this.
@@ -67,7 +89,30 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 			working = true
 		}
 	}
+	manualTitle := manualMode && !shortManualMode && snapshot.AltScreen &&
+		bottom+2 == int(snapshot.Rows) && first+1 == bottom && snapshot.CursorRow == first &&
+		snapshot.CursorCol == 2 && strings.HasPrefix(lines[first], "❯\u00a0 ") && strings.TrimSpace(content) != ""
+	interruptHint := false
+	if manualTitle {
+		// The exact interruption banner may directly precede the divider or
+		// be followed by the captured auto-update warning (up to two rows).
+		// Arbitrary transcript text between the banner and composer is denied.
+		for row := first - 2; row >= 0 && row >= first-4; row-- {
+			if strings.TrimSpace(lines[row]) != "⎿ \u00a0Interrupted · What should Claude do instead?" {
+				continue
+			}
+			warning := strings.Join(strings.Fields(strings.Join(lines[row+1:first-1], " ")), " ")
+			interruptHint = warning == "" || warning == "✘ Auto-update failed: no write permission to npm prefix · Run claude doctor"
+			break
+		}
+	}
 	return bridge.TerminalObservation{
+		ManualInterruptHint:  interruptHint,
+		RequireEmptyComposer: manualMode,
+		WrappedManualDraft:   shortManualMode,
+		// Claude 2.1.296 can leave an inline title beside the cursor after Stop.
+		// Text alone cannot distinguish this from a draft. Keep it occupied.
+		ManualStopHint:     manualTitle,
 		ReadyForPrompt:     first+1 == bottom && snapshot.CursorRow == first && snapshot.CursorCol == 2 && strings.TrimSpace(lines[first]) == "❯",
 		ComposerRecognized: true, ComposerHasInput: strings.TrimSpace(content) != "",
 		ComposerContent: content,

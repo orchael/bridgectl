@@ -1,0 +1,218 @@
+package localserver
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
+	"github.com/orchael/bridgectl/internal/auth"
+	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/server"
+	"github.com/orchael/bridgectl/internal/telemetry"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+const pendingDetailLimit = 32 * 1024
+
+// Keep the separation between exact bytes and a display copy. A redaction,
+// unsupported request shape or omitted detail disables remote decisions.
+func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, bool, error) {
+	if response.Request == nil {
+		return []byte(`{"request":null,"complete":true,"redacted":false}`), true, nil
+	}
+	p := proto.CloneOf(response.Request)
+	redacted := false
+	clean := func(value string) string {
+		visible := telemetry.DefaultRedactor(value)
+		visible = telemetry.DefaultRedactor(stringMapControl(visible))
+		redacted = redacted || visible != value
+		return visible
+	}
+	p.Command = clean(p.Command)
+	p.WorkingDirectory = clean(p.WorkingDirectory)
+	p.PermissionScope = clean(p.PermissionScope)
+	if p.Type == string(bridge.PendingRequestInput) && p.Justification != "" {
+		// Question context is a JSON string containing provider-supplied text.
+		// Decode before sanitizing so escaped quotes and controls cannot hide.
+		var context struct {
+			Header             string   `json:"header,omitempty"`
+			ChoiceDescriptions []string `json:"choiceDescriptions,omitempty"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(p.Justification))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&context); err != nil || decoder.Decode(new(any)) != io.EOF {
+			p.Justification = ""
+			redacted = true
+		} else {
+			context.Header = clean(context.Header)
+			for i := range context.ChoiceDescriptions {
+				context.ChoiceDescriptions[i] = clean(context.ChoiceDescriptions[i])
+			}
+			p.Justification = bridge.AgentQuestionContext(context.Header, context.ChoiceDescriptions)
+		}
+	} else {
+		p.Justification = clean(p.Justification)
+	}
+	p.Question = clean(p.Question)
+	for i := range p.Choices {
+		p.Choices[i] = clean(p.Choices[i])
+	}
+	_, digestErr := hex.DecodeString(p.Digest)
+	complete := !redacted && p.RequestId != "" && len(p.RequestId) <= 256 &&
+		p.Revision > 0 && len(p.Digest) == 64 && digestErr == nil
+	switch p.Type {
+	case string(bridge.PendingRequestApproval):
+		complete = complete && p.Command != "" && p.WorkingDirectory != "" && p.PermissionScope != "" && len(p.AvailableDecisions) != 0
+	case string(bridge.PendingRequestInput):
+		complete = complete && p.Question != "" && (p.FreeTextSupported || len(p.Choices) != 0)
+	default:
+		complete = false
+	}
+	if !complete {
+		p.AvailableDecisions = nil
+	}
+	raw, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(p)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(raw) > pendingDetailLimit {
+		complete = false
+		raw, err = (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(&bridgev1.AgentPendingRequest{
+			SessionId: p.SessionId, Type: p.Type,
+		})
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	data, err := json.Marshal(struct {
+		Request  json.RawMessage `json:"request"`
+		Complete bool            `json:"complete"`
+		Redacted bool            `json:"redacted"`
+	}{raw, complete, redacted})
+	return data, complete, err
+}
+
+func stringMapControl(value string) string {
+	return strings.Map(func(r rune) rune {
+		if (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, value)
+}
+
+type agentInteractionParams struct {
+	Session  string   `json:"sessionId"`
+	Task     string   `json:"taskId"`
+	Prompt   string   `json:"promptId"`
+	Turn     string   `json:"turnId"`
+	Request  string   `json:"requestId"`
+	Revision uint64   `json:"revision,string"`
+	Digest   string   `json:"digest"`
+	Key      string   `json:"idempotencyKey"`
+	Decision string   `json:"decision,omitempty"`
+	Answers  []string `json:"answers,omitempty"`
+}
+
+func newAgentInteractionFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(context.Context, string, json.RawMessage) (json.RawMessage, string) {
+	return func(ctx context.Context, method string, raw json.RawMessage) (json.RawMessage, string) {
+		var p agentInteractionParams
+		if json.Unmarshal(raw, &p) != nil || p.Task == "" || p.Prompt == "" || p.Turn == "" {
+			return nil, "invalid_request"
+		}
+		if ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
+		info, err := sup.Get(p.Session)
+		if err != nil {
+			return nil, "not_found"
+		}
+		ctx = auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: info.ProjectID})
+		prompt, err := sup.GetAgentPrompt(p.Session, p.Prompt)
+		if err != nil || prompt.TaskID != p.Task || prompt.TurnID != p.Turn {
+			return nil, "stale_request"
+		}
+		switch prompt.Status {
+		case "completed", "failed", "cancelled":
+			return nil, "stale_request"
+		}
+		caps, err := sup.GetAgentControlCapabilities(p.Session)
+		if err != nil || caps.ProtocolVersion != "1.0" {
+			return nil, "unsupported"
+		}
+		if ctx.Err() != nil {
+			return nil, "deadline_exceeded"
+		}
+		var reply proto.Message
+		switch method {
+		case "InterruptTurn":
+			if !caps.TurnInterruptionSupported {
+				return nil, "unsupported"
+			}
+			reply, err = rpc.InterruptTurn(ctx, &bridgev1.InterruptTurnRequest{SessionId: p.Session, TurnId: p.Turn})
+		case "AnswerAgentQuestion", "DecideAgentApproval":
+			detail, readErr := rpc.AgentPendingRequestForInteraction(ctx, &bridgev1.GetAgentPendingRequestRequest{SessionId: p.Session})
+			if readErr != nil {
+				return nil, agentRPCErrorCode(readErr)
+			}
+			pending := detail.Request
+			if pending == nil || pending.SessionId != p.Session || pending.RequestId != p.Request || pending.Revision != p.Revision ||
+				pending.Digest != p.Digest || pending.TurnId != p.Turn || pending.PromptId != p.Prompt || pending.TaskId != p.Task ||
+				(pending.ExpiresAt != nil && !pending.ExpiresAt.AsTime().After(time.Now())) {
+				return nil, "stale_request"
+			}
+			if _, complete, err := pendingDisplay(detail); err != nil || !complete {
+				return nil, "incomplete_request"
+			}
+			if ctx.Err() != nil {
+				return nil, "deadline_exceeded"
+			}
+			if method == "AnswerAgentQuestion" {
+				if !caps.StructuredQuestionsSupported || pending.Type != string(bridge.PendingRequestInput) {
+					return nil, "unsupported"
+				}
+				reply, err = rpc.AnswerAgentQuestion(ctx, &bridgev1.AnswerAgentQuestionRequest{SessionId: p.Session, RequestId: p.Request, Revision: p.Revision, Digest: p.Digest, IdempotencyKey: p.Key, Answers: p.Answers})
+			} else {
+				if !caps.StructuredApprovalSupported || pending.Type != string(bridge.PendingRequestApproval) ||
+					!slices.Contains(pending.AvailableDecisions, p.Decision) {
+					return nil, "unsupported"
+				}
+				reply, err = rpc.DecideAgentApproval(ctx, &bridgev1.DecideAgentApprovalRequest{SessionId: p.Session, RequestId: p.Request, Revision: p.Revision, Digest: p.Digest, IdempotencyKey: p.Key, Decision: p.Decision})
+			}
+		default:
+			return nil, "unsupported"
+		}
+		if err != nil {
+			return nil, agentRPCErrorCode(err)
+		}
+		data, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(reply)
+		if err != nil {
+			return nil, "unavailable"
+		}
+		return data, ""
+	}
+}
+
+func newAgentInteractionEvidenceFunc(sup *bridge.Supervisor) func(string, string, string, uint64, string, string, string) (json.RawMessage, string) {
+	return func(method, session, request string, revision uint64, digest, key, effect string) (json.RawMessage, string) {
+		evidence, ok, err := sup.ReadAgentInteractionEvidence(method, session, request, revision, digest, key, effect)
+		if err != nil {
+			return nil, "unavailable"
+		}
+		if !ok {
+			return nil, "not_found"
+		}
+		data, err := json.Marshal(evidence)
+		if err != nil {
+			return nil, "unavailable"
+		}
+		return data, ""
+	}
+}

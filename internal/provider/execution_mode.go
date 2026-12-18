@@ -173,6 +173,10 @@ func (p *ExecutionModeProvider) CancelTerminalPrompt(id, promptID string) {
 		guard.CancelTerminalPrompt(id, promptID)
 	}
 }
+func (p *ExecutionModeProvider) TerminalInterruptConfirmed(id, prompt string, after time.Time, title string) bool {
+	evidence, ok := p.selected(id).(bridge.TerminalInterruptEvidence)
+	return ok && evidence.TerminalInterruptConfirmed(id, prompt, after, title)
+}
 func (p *ExecutionModeProvider) TerminalInterruptSequence(id string) []byte {
 	interrupter, ok := p.selected(id).(bridge.TerminalTurnInterrupter)
 	if !ok {
@@ -247,3 +251,17 @@ func (p *ExecutionModeProvider) SendInstruction(ctx context.Context, id, text st
 }
 
 var _ bridge.Provider = (*ExecutionModeProvider)(nil)
+
+func (p *ExecutionModeProvider) TerminalComposerRedrawSequence(id string) []byte {
+	if redrawer, ok := p.selected(id).(bridge.TerminalComposerRedrawer); ok {
+		return redrawer.TerminalComposerRedrawSequence(id)
+	}
+	return nil
+}
+
+func (p *ExecutionModeProvider) TerminalComposerClearTitleSequence(id string) []byte {
+	if redrawer, ok := p.selected(id).(bridge.TerminalComposerRedrawer); ok {
+		return redrawer.TerminalComposerClearTitleSequence(id)
+	}
+	return nil
+}

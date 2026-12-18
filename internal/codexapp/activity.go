@@ -3,6 +3,7 @@ package codexapp
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -13,6 +14,7 @@ import (
 )
 
 type codexResultItem struct {
+	ID    string `json:"id"`
 	Type  string `json:"type"`
 	Phase string `json:"phase"`
 	Text  string `json:"text"`
@@ -24,6 +26,7 @@ type codexResultItem struct {
 func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 	var p struct {
 		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
 		Turn     struct {
 			ID     string            `json:"id"`
 			Status string            `json:"status"`
@@ -46,6 +49,9 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 	label, kind := "", "status"
 	switch env.Method {
 	case "turn/started":
+		if p.Turn.ID != "" && slices.Contains(c.completedTurns, p.Turn.ID) {
+			return false
+		}
 		c.turnID = p.Turn.ID
 		c.activeTaskID, c.activePromptID = c.pendingTaskID, c.pendingPromptID
 		c.pendingTaskID, c.pendingPromptID = "", ""
@@ -54,9 +60,26 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "turn.started", TaskID: c.activeTaskID, PromptID: c.activePromptID, TurnID: p.Turn.ID})
 		label = "Agent started work"
 	case "turn/completed":
+		if p.Turn.ID != "" && (c.turnID != "" && p.Turn.ID != c.turnID ||
+			slices.Contains(c.completedTurns, p.Turn.ID) ||
+			c.turnID == "" && c.lastCompletedTurnID != "" && len(c.instructionResults) == 0 && !c.promptInFlight) {
+			return false
+		}
 		if p.Turn.Status == "completed" {
-			if final := durableFinalAnswer(p.Turn.Items); final != "" {
-				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: p.Turn.ID, Payload: map[string]string{"text": final, "phase": "final_answer"}})
+			identified := false
+			for _, item := range p.Turn.Items {
+				if item.Type != "agentMessage" || item.Phase != "final_answer" || item.ID == "" || p.Turn.ID == "" {
+					continue
+				}
+				identified = true
+				c.emitAssistantMessageLocked(p.Turn.ID, item)
+			}
+			if !identified {
+				// Older notifications can omit item IDs. Retain the bounded
+				// final snapshot fallback; do not collapse messages by text.
+				if final := durableFinalAnswer(p.Turn.Items); final != "" {
+					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: p.Turn.ID, Payload: map[string]string{"text": final, "phase": "final_answer"}})
+				}
 			}
 		}
 		turnType := ""
@@ -70,8 +93,14 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		}
 		if turnType != "" {
 			payload := map[string]string{"status": p.Turn.Status}
-			if p.Turn.Status == "completed" && finalAnswerOmitted(p.Turn.Items) {
-				payload["final_omitted"] = "true"
+			if p.Turn.Status == "completed" {
+				if finalAnswerOmitted(p.Turn.Items) {
+					payload["final_omitted"] = "true"
+				} else if final := durableFinalAnswer(p.Turn.Items); final != "" {
+					// A snapshot can recover an earlier missing item after a
+					// later one was journaled. Preserve the authoritative result.
+					payload["result"] = final
+				}
 			}
 			c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: turnType, TurnID: p.Turn.ID, Payload: payload})
 		} else {
@@ -80,6 +109,12 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		c.retireTurnRPCsLocked(c.turnGeneration)
 		c.turnGeneration++
 		c.lastCompletedTurnID = p.Turn.ID
+		if p.Turn.ID != "" {
+			if len(c.completedTurns) == 128 {
+				c.completedTurns = c.completedTurns[1:]
+			}
+			c.completedTurns = append(c.completedTurns, p.Turn.ID)
+		}
 		c.turnID = ""
 		c.promptInFlight = false
 		c.interruptInFlight = false
@@ -106,6 +141,9 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 			c.activity.Append("outcome", "unknown", time.Now())
 		}
 	case "item/started", "item/completed":
+		if p.TurnID != "" && p.TurnID != c.turnID {
+			return false
+		}
 		labels := map[string]string{"agentMessage": "Assistant message", "commandExecution": "Command execution", "fileChange": "File change", "mcpToolCall": "Tool call", "dynamicToolCall": "Tool call", "webSearch": "Web search"}
 		label = labels[p.Item.Type]
 		if label == "" {
@@ -114,12 +152,8 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		kind = "tool"
 		if p.Item.Type == "agentMessage" {
 			kind = "message"
-			if env.Method == "item/completed" && p.Item.Text != "" && utf8.ValidString(p.Item.Text) {
-				text := p.Item.Text
-				if len(text) > 2048 {
-					text = "[omitted: message size limit]"
-				}
-				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "assistant.message", TurnID: c.turnID, Payload: map[string]string{"text": text, "phase": p.Item.Phase}})
+			if env.Method == "item/completed" {
+				c.emitAssistantMessageLocked(c.turnID, codexResultItem{ID: p.Item.ID, Type: p.Item.Type, Phase: p.Item.Phase, Text: p.Item.Text})
 			}
 		} else {
 			eventType := "tool.started"
@@ -144,6 +178,47 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		c.activity.Append(kind, label, time.Now())
 	}
 	return previousTurn != c.turnID
+}
+
+// Reconcile the item/completed notification and the terminal turn snapshot
+// using the native item identity, scoped to its exact provider thread/turn.
+// Identical text from different item IDs remains independently replayable.
+func (c *ResponseClient) emitAssistantMessageLocked(turnID string, item codexResultItem) {
+	if item.Text == "" || !utf8.ValidString(item.Text) || c.eventSink == nil || c.journalFailed {
+		return
+	}
+	eventID := ""
+	if turnID != "" && item.ID != "" {
+		if len(item.ID) > 256 || len(turnID) > 256 {
+			c.journalFailed = true
+			return
+		}
+		if c.messageThreadID != c.state.threadID || c.messageTurnID != turnID {
+			c.messageThreadID, c.messageTurnID = c.state.threadID, turnID
+			c.completedMessages = make(map[string]struct{})
+		}
+		if _, seen := c.completedMessages[item.ID]; seen {
+			return
+		}
+		// A bounded live turn must fail closed rather than evict item
+		// identities and silently duplicate/reorder its journal.
+		if len(c.completedMessages) >= 4096 {
+			c.journalFailed = true
+			return
+		}
+		c.completedMessages[item.ID] = struct{}{}
+		identity, _ := json.Marshal([]string{"codex-assistant-message", c.state.threadID, turnID, item.ID})
+		eventID = uuid.NewSHA1(uuid.NameSpaceOID, identity).String()
+	}
+	text := item.Text
+	if len(text) > 2048 {
+		text = "[omitted: message size limit]"
+	}
+	payload := map[string]string{"text": text, "phase": item.Phase}
+	if item.ID != "" && len(item.ID) <= 256 {
+		payload["itemId"] = item.ID
+	}
+	c.emitEventLocked(bridge.AgentEvent{EventID: eventID, Source: "provider", Type: "assistant.message", TurnID: turnID, Payload: payload})
 }
 
 // Only final-answer agent messages from a provider-confirmed completed turn

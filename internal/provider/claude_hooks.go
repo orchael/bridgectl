@@ -49,7 +49,7 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 	}
 	observerCtx, cancel := context.WithCancel(ctx)
 	blockOnFailure := claudeVersionAtLeast(ctx, cmd, 295)
-	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled(), DisableSuggestions: true,
+	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled(), DisableSuggestions: true, TranscriptProject: claudeTranscriptProject(cmd),
 		EnableInterrupt: claudeSupportsInterrupt(ctx, cmd), BlockPromptFailure: blockOnFailure})
 	if err != nil {
 		cancel()
@@ -396,4 +396,49 @@ func mergeClaudeSettings(args []string, generated, repo string) ([]string, error
 		return nil, err
 	}
 	return append(append(out, "--settings", generated), positional...), nil
+}
+
+func claudeTranscriptProject(cmd *exec.Cmd) string {
+	var home, config string
+	for _, variable := range cmd.Environ() {
+		name, value, _ := strings.Cut(variable, "=")
+		switch name {
+		case "HOME":
+			home = value
+		case "CLAUDE_CONFIG_DIR":
+			config = value
+		}
+	}
+	if config == "" && filepath.IsAbs(home) {
+		config = filepath.Join(home, ".claude")
+	}
+	if !filepath.IsAbs(config) || !filepath.IsAbs(cmd.Dir) {
+		return ""
+	}
+	project := strings.Map(func(r rune) rune {
+		if 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' {
+			return r
+		}
+		return '-'
+	}, filepath.Clean(cmd.Dir))
+	return filepath.Join(config, "projects", project)
+}
+
+func (p *ClaudeHooksProvider) TerminalInterruptConfirmed(sessionID, promptID string, after time.Time, title string) bool {
+	p.mu.Lock()
+	observer := p.sessions[sessionID]
+	p.mu.Unlock()
+	return observer != nil && observer.InterruptConfirmed(promptID, after, title)
+}
+
+// Ctrl+L asks Claude to redraw without modifying draft or conversation.
+func (p *ClaudeHooksProvider) TerminalComposerRedrawSequence(string) []byte {
+	return []byte{0x0c}
+}
+
+// Ctrl+K is Claude's delete-to-end-of-current-line editing shortcut. It is
+// used only after the supervisor has attributed the single occupied title
+// and confirmed its cursor is at the start after a fresh redraw.
+func (p *ClaudeHooksProvider) TerminalComposerClearTitleSequence(string) []byte {
+	return []byte{0x0b}
 }

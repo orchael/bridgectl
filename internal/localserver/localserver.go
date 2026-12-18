@@ -840,7 +840,7 @@ func Start(cfg Config) (*Server, error) {
 	// Never publish an authoritative snapshot of incomplete recovered state.
 	controlActive := false
 	if historyLoaded {
-		controlClient, err := newControlClient(controlCfg, stateDir, cfg.Version, logger, sup, cfg.RateLimits, cfg.ProviderFallbacks, sharedRateLimits)
+		controlClient, err := newControlClient(controlCfg, stateDir, cfg.Version, logger, sup, cfg.RateLimits, cfg.ProviderFallbacks, sharedRateLimits, store != nil)
 		if err != nil {
 			logger.Warn("bridge control disabled", "error", err)
 		} else if controlClient != nil {

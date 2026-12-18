@@ -681,6 +681,10 @@ func (p *ClaudeSDKProvider) GetAgentPendingRequest(id string) (*bridge.AgentPend
 		return nil, nil
 	}
 	r := response.Request
+	if r.Type == string(bridge.PendingRequestInput) && r.Justification == "" {
+		// Older or malformed SDK projections cannot prove their display is complete.
+		return nil, bridge.ErrRemoteResponseUnsupported
+	}
 	return &bridge.AgentPendingRequest{ID: r.ID, Revision: r.Revision, Digest: r.Digest, Type: bridge.PendingRequestType(r.Type), SessionID: id,
 		TaskID: r.TaskID, PromptID: r.PromptID, TurnID: r.TurnID, Question: r.Question, Choices: r.Choices, MultipleChoice: r.MultipleChoice,
 		FreeTextSupported: r.FreeTextSupported, Command: r.Command, WorkingDirectory: r.WorkingDirectory, PermissionScope: r.PermissionScope,

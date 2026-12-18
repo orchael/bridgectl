@@ -120,6 +120,7 @@ func TestClaudeSDKRestoresFilteredInheritedBedrockKey(t *testing.T) {
 func TestClaudeSDKControlTransport(t *testing.T) {
 	var mu sync.Mutex
 	status := 200
+	missingContext := false
 	calls := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-token" {
@@ -129,6 +130,7 @@ func TestClaudeSDKControlTransport(t *testing.T) {
 		mu.Lock()
 		calls[r.URL.Path]++
 		code := status
+		missing := missingContext
 		mu.Unlock()
 		if code != 200 {
 			w.WriteHeader(code)
@@ -142,7 +144,11 @@ func TestClaudeSDKControlTransport(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"turnId":"turn-1","providerAcknowledged":false}`))
 		case "/pending":
-			_, _ = w.Write([]byte(`{"request":{"id":"req-1","revision":2,"digest":"` + strings.Repeat("a", 64) + `","type":"input","taskId":"task","promptId":"p","turnId":"turn-1","question":"Choose a color","choices":["Blue","Red"]}}`))
+			if missing {
+				_, _ = w.Write([]byte(`{"request":{"type":"input","question":"Choose a color","choices":["Blue","Red"]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"request":{"id":"req-1","revision":2,"digest":"` + strings.Repeat("a", 64) + `","type":"input","taskId":"task","promptId":"p","turnId":"turn-1","question":"Choose a color","choices":["Blue","Red"],"justification":"{\"header\":\"Palette\",\"choiceDescriptions\":[\"Ocean\",\"Rose\"]}"}}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
 		}
@@ -161,9 +167,18 @@ func TestClaudeSDKControlTransport(t *testing.T) {
 		t.Fatalf("turn = %+v, %v", turn, err)
 	}
 	pending, err := provider.GetAgentPendingRequest("s")
-	if err != nil || pending.ID != "req-1" || pending.Revision != 2 || pending.Type != bridge.PendingRequestInput || pending.Question != "Choose a color" {
+	if err != nil || pending.ID != "req-1" || pending.Revision != 2 || pending.Type != bridge.PendingRequestInput || pending.Question != "Choose a color" || pending.Justification != `{"header":"Palette","choiceDescriptions":["Ocean","Rose"]}` {
 		t.Fatalf("pending = %+v, %v", pending, err)
 	}
+	mu.Lock()
+	missingContext = true
+	mu.Unlock()
+	if _, err := provider.GetAgentPendingRequest("s"); !errors.Is(err, bridge.ErrRemoteResponseUnsupported) {
+		t.Fatalf("missing SDK question context accepted: %v", err)
+	}
+	mu.Lock()
+	missingContext = false
+	mu.Unlock()
 	if err := provider.DecideExactApproval(ctx, "s", pending.ID, pending.Revision, pending.Digest, "approve_once"); !errors.Is(err, bridge.ErrRemoteResponseUnsupported) {
 		t.Fatalf("SDK exact approval must fail closed: %v", err)
 	}

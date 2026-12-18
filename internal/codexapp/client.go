@@ -46,6 +46,10 @@ type ResponseClient struct {
 	turnID              string
 	turnGeneration      uint64
 	lastCompletedTurnID string
+	messageThreadID     string
+	messageTurnID       string
+	completedMessages   map[string]struct{}
+	completedTurns      []string
 	// promptInFlight fences another turn/start until Codex has reported a
 	// turn boundary. Ambiguous delivery must never be retried blindly.
 	promptInFlight     bool
