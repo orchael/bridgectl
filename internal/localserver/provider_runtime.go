@@ -1,7 +1,9 @@
 package localserver
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -125,30 +127,81 @@ func runtimeBinaryCandidate(binDir, name string) string {
 func probeProviderVersion(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, providerVersionProbeTimeout)
 	defer cancel()
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(path), ".cmd") {
-		cmd = exec.CommandContext(ctx, "cmd", "/c", path, "--version")
-	} else {
-		cmd = exec.CommandContext(ctx, path, "--version")
+	cmd, err := probeCommand(ctx, path)
+	if err != nil {
+		return err
 	}
 	// The credential-free probe env keeps --version from validating
 	// provider credentials over the network.
-	cmd.Env = provider.VersionProbeEnv()
+	cmd.Env = append(provider.VersionProbeEnv(), probePlatformEnv()...)
 	cmd.Dir = filepath.Dir(path)
-	isolateProbe(cmd)
 	// Stop waiting for output shortly after the launcher exits or is
 	// killed, even if a descendant still holds the pipes open.
 	cmd.WaitDelay = providerProbeWaitDelay
-	out, err := cmd.CombinedOutput()
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	tree := newProbeTree(cmd)
+	if err := cmd.Start(); err != nil {
+		tree.close()
+		return err
+	}
+	tree.attach(cmd)
+	err = cmd.Wait()
 	// Whatever the outcome, nothing the probe started may outlive it.
-	reapProbe(cmd)
+	tree.close()
 	if err != nil {
-		if msg := firstLine(string(out)); msg != "" {
+		if msg := firstLine(out.String()); msg != "" {
 			return &probeError{err: err, msg: msg}
 		}
 		return err
 	}
 	return nil
+}
+
+// probeCommand builds the --version command. Windows .cmd launchers run
+// through an absolute cmd.exe so the probe does not depend on PATH.
+func probeCommand(ctx context.Context, path string) (*exec.Cmd, error) {
+	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(path), ".cmd") {
+		interpreter, err := windowsCommandInterpreter(os.Getenv)
+		if err != nil {
+			return nil, err
+		}
+		return exec.CommandContext(ctx, interpreter, "/c", path, "--version"), nil
+	}
+	return exec.CommandContext(ctx, path, "--version"), nil
+}
+
+// windowsCommandInterpreter returns an absolute cmd.exe from ComSpec, or from
+// SystemRoot\System32 when ComSpec is unset or not absolute.
+func windowsCommandInterpreter(getenv func(string) string) (string, error) {
+	if comspec := getenv("ComSpec"); comspec != "" && filepath.IsAbs(comspec) {
+		if _, err := os.Stat(comspec); err == nil {
+			return comspec, nil
+		}
+	}
+	if root := getenv("SystemRoot"); root != "" {
+		path := filepath.Join(root, "System32", "cmd.exe")
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		}
+	}
+	return "", errors.New("cmd.exe not found via ComSpec or SystemRoot")
+}
+
+// probePlatformEnv adds the variables Windows needs to run cmd.exe and
+// system DLLs; the shared probe env carries only portable variables.
+func probePlatformEnv() []string {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	var env []string
+	for _, key := range []string{"SystemRoot", "ComSpec", "PATHEXT"} {
+		if v := os.Getenv(key); v != "" {
+			env = append(env, key+"="+v)
+		}
+	}
+	return env
 }
 
 type probeError struct {

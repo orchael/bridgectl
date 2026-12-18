@@ -7,19 +7,28 @@ import (
 	"syscall"
 )
 
-// isolateProbe runs the probe in its own process group so cancellation and
-// reapProbe reach any children a launcher script started.
-func isolateProbe(cmd *exec.Cmd) {
+// probeTree groups everything a probe starts so it can be killed together:
+// a process group on Unix.
+type probeTree struct {
+	cmd *exec.Cmd
+}
+
+func newProbeTree(cmd *exec.Cmd) *probeTree {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
+	return &probeTree{cmd: cmd}
 }
 
-// reapProbe kills whatever is left in the probe's process group, including
-// children of a launcher that has already exited.
-func reapProbe(cmd *exec.Cmd) {
-	if cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+// attach is a no-op on Unix: Setpgid already placed the launcher in its own
+// group, which its children inherit.
+func (t *probeTree) attach(*exec.Cmd) {}
+
+// close kills whatever is left in the group, including children of a
+// launcher that has already exited.
+func (t *probeTree) close() {
+	if t.cmd.Process != nil {
+		_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
 	}
 }

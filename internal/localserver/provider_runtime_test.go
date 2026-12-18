@@ -5,10 +5,12 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -263,29 +265,92 @@ func TestProbeKillsChildrenAfterLauncherExits(t *testing.T) {
 
 func TestStartWithHangingRuntimeBinaryFallsBackWithinAutoStartDeadline(t *testing.T) {
 	skipWithoutShellFixtures(t)
+	// Resolve sleep before PATH is replaced, so the runtime launchers really
+	// hang instead of failing fast with "sleep: not found".
+	sleepPath, err := exec.LookPath("sleep")
+	require.NoError(t, err)
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	runtimeDir := filepath.Join(dataHome, "bridgectl", "providers", "node_modules", ".bin")
 	require.NoError(t, os.MkdirAll(runtimeDir, 0o755))
-	for _, name := range []string{"claude", "codex", "opencode", "agy"} {
-		require.NoError(t, os.WriteFile(filepath.Join(runtimeDir, name), []byte("#!/bin/sh\nsleep 60\n"), 0o755))
+	hanging := []string{"claude", "codex", "opencode", "agy"}
+	for _, name := range hanging {
+		script := "#!/bin/sh\n'" + sleepPath + "' 60\n"
+		require.NoError(t, os.WriteFile(filepath.Join(runtimeDir, name), []byte(script), 0o755))
 	}
 	pathDir := t.TempDir()
 	pathOpencode := filepath.Join(pathDir, "opencode")
 	require.NoError(t, os.WriteFile(pathOpencode, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	t.Setenv("PATH", pathDir)
 
+	var logs syncBuffer
 	start := time.Now()
-	srv, err := Start(Config{StateDir: t.TempDir(), Logger: testLogger()})
+	srv, err := Start(Config{StateDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 	require.NoError(t, err)
 	defer srv.Stop()
-	// waitForAutoStartedServer gives the server 5s to open its listener.
-	assert.Less(t, time.Since(start), 5*time.Second, "hanging runtime probes must not exceed the auto-start deadline")
+	elapsed := time.Since(start)
+
+	// Every probe hit its timeout...
+	assert.GreaterOrEqual(t, elapsed, providerVersionProbeTimeout, "probes must actually hang until their timeout")
+	assert.Equal(t, len(hanging), strings.Count(logs.String(), "failed its version check"), logs.String())
+	// ...in parallel, inside the 5s waitForAutoStartedServer allows.
+	assert.Less(t, elapsed, 5*time.Second, "hanging runtime probes must not exceed the auto-start deadline")
 	oc, err := srv.registry.Get("opencode")
 	require.NoError(t, err)
 	cmd, err := oc.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
 	require.NoError(t, err)
 	assert.Equal(t, pathOpencode, cmd.Path, "PATH fallback must still register the provider")
+}
+
+func TestWindowsCommandInterpreter(t *testing.T) {
+	dir := t.TempDir()
+	comspec := filepath.Join(dir, "comspec.exe")
+	require.NoError(t, os.WriteFile(comspec, nil, 0o755))
+	systemRoot := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(systemRoot, "System32"), 0o755))
+	systemCmd := filepath.Join(systemRoot, "System32", "cmd.exe")
+	require.NoError(t, os.WriteFile(systemCmd, nil, 0o755))
+
+	tests := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"absolute ComSpec", map[string]string{"ComSpec": comspec, "SystemRoot": systemRoot}, comspec},
+		{"relative ComSpec ignored", map[string]string{"ComSpec": "cmd.exe", "SystemRoot": systemRoot}, systemCmd},
+		{"missing ComSpec file", map[string]string{"ComSpec": filepath.Join(dir, "gone.exe"), "SystemRoot": systemRoot}, systemCmd},
+		{"nothing found", map[string]string{}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := windowsCommandInterpreter(func(k string) string { return tt.env[k] })
+			if tt.want == "" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for the concurrent writes parallel
+// probes make through the logger.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func processAlive(pid int) bool {
