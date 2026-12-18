@@ -3,6 +3,7 @@ package bridgecontrol
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -30,17 +31,46 @@ type interactionBinding struct {
 }
 
 type interactionRecord struct {
-	Organization string             `json:"organizationId"`
-	Installation string             `json:"installationId"`
-	Binding      interactionBinding `json:"binding"`
-	Method       string             `json:"method"`
-	Fingerprint  string             `json:"fingerprint"`
-	Effect       string             `json:"effect,omitempty"`
-	Evidence     json.RawMessage    `json:"evidence"`
+	Organization       string             `json:"organizationId"`
+	Installation       string             `json:"installationId"`
+	Binding            interactionBinding `json:"binding"`
+	Method             string             `json:"method"`
+	FingerprintVersion int                `json:"fingerprintVersion,omitempty"`
+	Fingerprint        string             `json:"fingerprint"`
+	Effect             string             `json:"effect,omitempty"`
+	Evidence           json.RawMessage    `json:"evidence"`
 }
 
 func (c *Client) interactionDir() string {
 	return filepath.Join(c.cfg.CommandPath, "agent-interactions")
+}
+
+// A ledger key survives control credential rotation. The durable exclusive
+// creation helper never overwrites a key belonging to an existing ledger.
+func (c *Client) interactionFingerprintKey() ([]byte, error) {
+	dir := c.interactionDir()
+	if err := ensureDurableCommandDir(dir); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "fingerprint.key")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		if err := writeCommandRecord(path, key, true); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var key []byte
+	if json.Unmarshal(raw, &key) != nil || len(key) != 32 {
+		return nil, errors.New("invalid interaction ledger key")
+	}
+	return key, nil
 }
 
 func (c *Client) canInteract() bool {
@@ -49,7 +79,7 @@ func (c *Client) canInteract() bool {
 		return false
 	}
 	dir := c.interactionDir()
-	if ensureDurableCommandDir(dir) != nil {
+	if _, err := c.interactionFingerprintKey(); err != nil {
 		return false
 	}
 	count, err := stopClaimCount(dir)
@@ -132,24 +162,25 @@ func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest)
 		return reply
 	}
 
-	fingerprintFor := func(params []byte) string {
-		mac := hmac.New(sha256.New, []byte(c.cfg.Credential))
-		identity, _ := json.Marshal([]string{org, install, request.Method, string(params)})
-		_, _ = mac.Write(identity)
-		return hex.EncodeToString(mac.Sum(nil))
+	ledgerKey, err := c.interactionFingerprintKey()
+	if err != nil {
+		reply.Code = "unavailable"
+		return reply
 	}
 	// Fingerprint the validated values, retaining the order of answer strings.
 	canonical, _ := json.Marshal(payload)
-	fingerprint := fingerprintFor(canonical)
+	mac := hmac.New(sha256.New, ledgerKey)
+	identity, _ := json.Marshal([]string{org, install, request.Method, string(canonical)})
+	_, _ = mac.Write(identity)
+	fingerprint := hex.EncodeToString(mac.Sum(nil))
 	dir := c.interactionDir()
 	path := filepath.Join(dir, request.ID+".json")
 	if raw, err := os.ReadFile(path); err == nil {
 		var prior interactionRecord
 		if json.Unmarshal(raw, &prior) != nil {
 			reply.Code = "unavailable"
-			// Accept the exact legacy wire fingerprint for existing durable records.
-		} else if !hmac.Equal([]byte(prior.Fingerprint), []byte(fingerprint)) &&
-			!hmac.Equal([]byte(prior.Fingerprint), []byte(fingerprintFor(request.Params))) {
+		} else if prior.Organization != org || prior.Installation != install || prior.Binding != b || prior.Method != request.Method || prior.Effect != effect ||
+			(prior.FingerprintVersion != 0 && (prior.FingerprintVersion != 1 || !hmac.Equal([]byte(prior.Fingerprint), []byte(fingerprint)))) {
 			reply.Code = "idempotency_conflict"
 		} else {
 			reply.Result, reply.Code = c.interactionReceipt(request.ID, prior)
@@ -173,7 +204,7 @@ func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest)
 		reply.Code = "deadline_exceeded"
 		return reply
 	}
-	record := interactionRecord{Organization: org, Installation: install, Binding: b, Method: request.Method, Fingerprint: fingerprint, Effect: effect,
+	record := interactionRecord{Organization: org, Installation: install, Binding: b, Method: request.Method, FingerprintVersion: 1, Fingerprint: fingerprint, Effect: effect,
 		Evidence: json.RawMessage(`{"status":"delivery_unknown","providerAcknowledged":false}`)}
 	if writeCommandRecord(path, record, true) != nil {
 		reply.Code = "unavailable"

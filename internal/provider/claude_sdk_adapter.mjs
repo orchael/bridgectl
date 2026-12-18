@@ -97,7 +97,10 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
     const questions = isQuestion && Array.isArray(input.questions) ? input.questions : [];
     // SDK settings can override options.env, so the effective Bash working
     // directory cannot be bound to an exact remote approval request.
-    const supported = isQuestion && questions.length === 1 && typeof questions[0].question === 'string';
+    const supported = isQuestion && questions.length === 1 && typeof questions[0].question === 'string' &&
+      (questions[0].header === undefined || typeof questions[0].header === 'string') &&
+      Array.isArray(questions[0].options) && questions[0].options.every(option => option && typeof option.label === 'string' &&
+        (option.description === undefined || typeof option.description === 'string'));
     if (!supported) {
       emit('agent.error', 'bridgectl', { code: 'unsupported_pending_request', toolName });
       return { behavior: 'deny', message: 'This exact request cannot be controlled remotely' };
@@ -105,7 +108,8 @@ export function createAdapter({ query, cwd, token, permissionMode = 'default', s
     const request = { id: randomUUID(), revision: 1, type: 'input', sessionId, taskId: current.taskId,
       promptId: current.promptId, turnId: current.turnId, createdAt: new Date().toISOString(), toolName,
       question: questions[0].question,
-      choices: (questions[0].options || []).map(o => o.label).filter(x => typeof x === 'string'),
+      choices: questions[0].options.map(o => o.label),
+      justification: JSON.stringify({ header: questions[0].header || '', choiceDescriptions: questions[0].options.map(o => o.description || '') }),
       multipleChoice: questions[0].multiSelect === true,
       freeTextSupported: true,
       availableDecisions: [] };

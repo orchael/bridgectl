@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -667,6 +668,14 @@ func (*manualStopProbe) ObserveTerminal(s TerminalSnapshot) TerminalObservation 
 }
 
 func TestVerifiedManualStopWithTitleHint(t *testing.T) {
+	for _, beforeHook := range []bool{false, true} {
+		t.Run(fmt.Sprintf("title_before_hook_%v", beforeHook), func(t *testing.T) {
+			testVerifiedManualStopWithTitleHint(t, beforeHook)
+		})
+	}
+}
+
+func testVerifiedManualStopWithTitleHint(t *testing.T, beforeHook bool) {
 	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -692,12 +701,19 @@ func TestVerifiedManualStopWithTitleHint(t *testing.T) {
 		{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "PreToolUse"}},
 		{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "verified answer"}},
 	} {
+		if beforeHook && event.Evidence.FinalMessage == "verified answer" {
+			ms.mu.Lock()
+			screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯\u00a0 Title hint\x1b[2;3H"), Cols: 80, Rows: 24})
+			ms.mu.Unlock()
+		}
 		if err := sup.UpdateInteraction("s", event); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ms.mu.Lock()
-	screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯\u00a0 Title hint\x1b[2;3H"), Cols: 80, Rows: 24})
+	if !beforeHook {
+		screen.apply(OutputChunk{Seq: 2, Payload: []byte("\r\n❯\u00a0 Title hint\x1b[2;3H"), Cols: 80, Rows: 24})
+	}
 	ready := terminalPromptReadyLocked(ms, probe)
 	ms.mu.Unlock()
 	if ready {
@@ -746,7 +762,7 @@ func TestManualStopTitleRequiresCorroboration(t *testing.T) {
 		{"writer", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalSnapshot) {
 			m.info.ActiveWriterClientID = "writer"
 		}},
-		{"no fresh frame", func(_ *managedSession, _ *terminalTurnCorrelation, s *TerminalSnapshot) { s.Sequence = 37 }},
+		{"stale frame", func(_ *managedSession, _ *terminalTurnCorrelation, s *TerminalSnapshot) { s.Sequence = 36 }},
 		{"still working", func(_ *managedSession, t *terminalTurnCorrelation, s *TerminalSnapshot) {
 			t.stopSequence = 0
 			s.Sequence = 1

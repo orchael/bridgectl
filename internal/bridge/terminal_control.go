@@ -249,7 +249,7 @@ func terminalStopReadyLocked(ms *managedSession, turn *terminalTurnCorrelation, 
 	}
 	if view.ManualStopHint {
 		return ms.info.ActiveWriterClientID == "" && turn.promptVerified && turn.stopCandidate != "" &&
-			(!turn.interruptRequested || !turn.interruptWrittenAt.IsZero()) && snapshot.Sequence > turn.stopSequence
+			(!turn.interruptRequested || !turn.interruptWrittenAt.IsZero()) && snapshot.Sequence >= turn.stopSequence
 	}
 	return composerReadyForPrompt(snapshot, view)
 }

@@ -3,6 +3,8 @@ package bridgecontrol
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +49,7 @@ func TestInteractionReceiptSurvivesReconnectWithoutResending(t *testing.T) {
 	if reply := c.agentInteraction(context.Background(), req); reply.Code != "" || !strings.Contains(string(reply.Result), "delivery_unknown") || calls != 1 {
 		t.Fatalf("first dispatch: %+v calls=%d", reply, calls)
 	}
+	cfg.Credential = "rotated-test-credential"
 	reconnected := New(cfg)
 	defer reconnected.stopStartWorkers()
 	reconnected.organizationID, reconnected.installationID = org, install
@@ -67,6 +70,28 @@ func TestInteractionReceiptSurvivesReconnectWithoutResending(t *testing.T) {
 	changed.Params = json.RawMessage(strings.Replace(string(req.Params), "approve_once", "reject", 1))
 	if reply := reconnected.agentInteraction(context.Background(), changed); reply.Code != "idempotency_conflict" || calls != 1 {
 		t.Fatalf("conflicting duplicate: %+v calls=%d", reply, calls)
+	}
+	// Existing version-zero records retain the complete validated binding
+	// and effect, so rotation can replay them without re-dispatching.
+	path := filepath.Join(reconnected.interactionDir(), req.ID+".json")
+	rawRecord, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy interactionRecord
+	if err := json.Unmarshal(rawRecord, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	legacy.FingerprintVersion = 0
+	legacy.Fingerprint = strings.Repeat("b", 64)
+	if err := writeCommandRecord(path, legacy, false); err != nil {
+		t.Fatal(err)
+	}
+	if reply := reconnected.agentInteraction(context.Background(), equivalent); reply.Code != "" || calls != 1 {
+		t.Fatalf("legacy record after rotation: %+v calls=%d", reply, calls)
+	}
+	if reply := reconnected.agentInteraction(context.Background(), changed); reply.Code != "idempotency_conflict" || calls != 1 {
+		t.Fatalf("legacy conflicting effect: %+v calls=%d", reply, calls)
 	}
 	late = true
 	read, _ := json.Marshal(map[string]string{"interactionId": req.ID, "taskId": "task-1", "sessionId": session})
