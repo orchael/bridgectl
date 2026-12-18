@@ -27,16 +27,7 @@ func writeRuntimeBinary(t *testing.T, root, name string, healthy bool) string {
 	t.Helper()
 	dir := filepath.Join(root, "node_modules", ".bin")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	if runtime.GOOS == "windows" {
-		// npm and pnpm create .cmd launchers on Windows.
-		script := "@echo 1.0.0\r\n"
-		if !healthy {
-			script = "@echo postinstall script was not run 1>&2\r\n@exit /b 1\r\n"
-		}
-		path := filepath.Join(dir, name+".cmd")
-		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
-		return path
-	}
+	skipWithoutShellFixtures(t)
 	script := "#!/bin/sh\necho 1.0.0\nexit 0\n"
 	if !healthy {
 		script = "#!/bin/sh\necho 'postinstall script was not run' >&2\nexit 1\n"
@@ -302,36 +293,45 @@ func TestStartWithHangingRuntimeBinaryFallsBackWithinAutoStartDeadline(t *testin
 	assert.Equal(t, pathOpencode, cmd.Path, "PATH fallback must still register the provider")
 }
 
-func TestWindowsCommandInterpreter(t *testing.T) {
-	dir := t.TempDir()
-	comspec := filepath.Join(dir, "comspec.exe")
-	require.NoError(t, os.WriteFile(comspec, nil, 0o755))
-	systemRoot := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(systemRoot, "System32"), 0o755))
-	systemCmd := filepath.Join(systemRoot, "System32", "cmd.exe")
-	require.NoError(t, os.WriteFile(systemCmd, nil, 0o755))
+func TestProbeOutputIsCapped(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	yes, err := exec.LookPath("yes")
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "noisy")
+	// Emits output nonstop until killed by the probe timeout.
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexec '"+yes+"' noisy-launcher-output\n"), 0o755))
+	orig := providerVersionProbeTimeout
+	providerVersionProbeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { providerVersionProbeTimeout = orig })
 
-	tests := []struct {
-		name string
-		env  map[string]string
-		want string
-	}{
-		{"absolute ComSpec", map[string]string{"ComSpec": comspec, "SystemRoot": systemRoot}, comspec},
-		{"relative ComSpec ignored", map[string]string{"ComSpec": "cmd.exe", "SystemRoot": systemRoot}, systemCmd},
-		{"missing ComSpec file", map[string]string{"ComSpec": filepath.Join(dir, "gone.exe"), "SystemRoot": systemRoot}, systemCmd},
-		{"nothing found", map[string]string{}, ""},
+	err = probeProviderVersion(context.Background(), path)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "noisy-launcher-output")
+}
+
+func TestCappedBufferKeepsPrefixAndDrains(t *testing.T) {
+	b := &cappedBuffer{limit: 5}
+	n, err := b.Write([]byte("abc"))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	n, err = b.Write([]byte("defgh"))
+	require.NoError(t, err)
+	assert.Equal(t, 5, n, "writes past the cap must still report success")
+	n, err = b.Write([]byte("ijk"))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	assert.Equal(t, "abcde", b.String())
+}
+
+func TestDiscoverProviderIDsRuntimeResolutionDisabledOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only behavior")
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := windowsCommandInterpreter(func(k string) string { return tt.env[k] })
-			if tt.want == "" {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "node_modules", ".bin")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@echo 1.0.0\r\n"), 0o755))
+	assert.Equal(t, "codex", newProviderBinaryResolver(root, nil).resolve(context.Background(), "codex"))
 }
 
 // syncBuffer is a bytes.Buffer safe for the concurrent writes parallel

@@ -21,10 +21,6 @@ func newProbeTree(cmd *exec.Cmd) *probeTree {
 	return &probeTree{cmd: cmd}
 }
 
-// attach is a no-op on Unix: Setpgid already placed the launcher in its own
-// group, which its children inherit.
-func (t *probeTree) attach(*exec.Cmd) {}
-
 // close kills whatever is left in the group, including children of a
 // launcher that has already exited.
 func (t *probeTree) close() {

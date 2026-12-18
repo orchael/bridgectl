@@ -758,14 +758,17 @@ a stale `PATH`).
   the same default.
 - At server startup, a provider whose `binary` is a bare command name (built-in
   auto-detected providers and config providers alike) resolves to
-  `<runtime dir>/node_modules/.bin/<binary>` (`<binary>.cmd` or `.exe` on
-  Windows) when that file exists, is executable, and answers `--version`
-  within 3 seconds. The server then launches that absolute path for health
-  checks and sessions.
+  `<runtime dir>/node_modules/.bin/<binary>` when that file exists, is
+  executable, and answers `--version` within 3 seconds. The server then
+  launches that absolute path for health checks and sessions.
 - Probes run in parallel, use the credential-free version-probe environment,
-  and run in their own process group that is killed once the probe finishes,
-  so a hanging or forking launcher can neither push startup past the 5-second
-  auto-start deadline nor leave processes behind.
+  keep at most 4 KiB of output, and run in their own process group that is
+  killed once the probe finishes, so a hanging, noisy, or forking launcher can
+  neither push startup past the 5-second auto-start deadline, grow daemon
+  memory, nor leave processes behind.
+- Runtime resolution applies to macOS and Linux. Windows keeps resolving
+  providers on `PATH`: it cannot run PTY provider sessions, and its `.cmd`
+  launchers are not handled by provider health and launch paths.
 - When the runtime copy is missing, the server uses `PATH` as before. When it
   is present but fails its `--version` probe (for example an npm package whose
   postinstall never ran), the server logs a warning naming the runtime path and

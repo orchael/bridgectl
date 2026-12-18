@@ -3,7 +3,6 @@ package localserver
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -104,17 +103,12 @@ func (r *providerBinaryResolver) resolve(ctx context.Context, binary string) str
 	return entry.path
 }
 
-// runtimeBinaryCandidate returns the launcher for name in binDir, or "" when
-// none is usable. npm and pnpm create .cmd launchers on Windows, where file
-// mode bits do not mark executables.
+// runtimeBinaryCandidate returns the executable launcher for name in binDir,
+// or "" when none is usable. Runtime resolution is Unix-only: Windows cannot
+// run PTY provider sessions, and its .cmd launchers would fail provider
+// health and launch handling, so Windows keeps resolving providers on PATH.
 func runtimeBinaryCandidate(binDir, name string) string {
 	if runtime.GOOS == "windows" {
-		for _, ext := range []string{".cmd", ".exe"} {
-			path := filepath.Join(binDir, name+ext)
-			if info, err := os.Stat(path); err == nil && !info.IsDir() {
-				return path
-			}
-		}
 		return ""
 	}
 	path := filepath.Join(binDir, name)
@@ -124,30 +118,27 @@ func runtimeBinaryCandidate(binDir, name string) string {
 	return ""
 }
 
+// maxProbeOutput caps how much probe output is kept for diagnostics; the
+// rest is drained and discarded so a noisy launcher cannot grow daemon
+// memory before its timeout.
+const maxProbeOutput = 4 << 10
+
 func probeProviderVersion(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, providerVersionProbeTimeout)
 	defer cancel()
-	cmd, err := probeCommand(ctx, path)
-	if err != nil {
-		return err
-	}
+	cmd := exec.CommandContext(ctx, path, "--version")
 	// The credential-free probe env keeps --version from validating
 	// provider credentials over the network.
-	cmd.Env = append(provider.VersionProbeEnv(), probePlatformEnv()...)
+	cmd.Env = provider.VersionProbeEnv()
 	cmd.Dir = filepath.Dir(path)
 	// Stop waiting for output shortly after the launcher exits or is
 	// killed, even if a descendant still holds the pipes open.
 	cmd.WaitDelay = providerProbeWaitDelay
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := &cappedBuffer{limit: maxProbeOutput}
+	cmd.Stdout = out
+	cmd.Stderr = out
 	tree := newProbeTree(cmd)
-	if err := cmd.Start(); err != nil {
-		tree.close()
-		return err
-	}
-	tree.attach(cmd)
-	err = cmd.Wait()
+	err := cmd.Run()
 	// Whatever the outcome, nothing the probe started may outlive it.
 	tree.close()
 	if err != nil {
@@ -159,49 +150,32 @@ func probeProviderVersion(ctx context.Context, path string) error {
 	return nil
 }
 
-// probeCommand builds the --version command. Windows .cmd launchers run
-// through an absolute cmd.exe so the probe does not depend on PATH.
-func probeCommand(ctx context.Context, path string) (*exec.Cmd, error) {
-	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(path), ".cmd") {
-		interpreter, err := windowsCommandInterpreter(os.Getenv)
-		if err != nil {
-			return nil, err
-		}
-		return exec.CommandContext(ctx, interpreter, "/c", path, "--version"), nil
-	}
-	return exec.CommandContext(ctx, path, "--version"), nil
+// cappedBuffer keeps the first limit bytes written and discards the rest
+// while still reporting every write as successful, so the writer keeps
+// draining the child's output.
+type cappedBuffer struct {
+	mu    sync.Mutex
+	limit int
+	buf   bytes.Buffer
 }
 
-// windowsCommandInterpreter returns an absolute cmd.exe from ComSpec, or from
-// SystemRoot\System32 when ComSpec is unset or not absolute.
-func windowsCommandInterpreter(getenv func(string) string) (string, error) {
-	if comspec := getenv("ComSpec"); comspec != "" && filepath.IsAbs(comspec) {
-		if _, err := os.Stat(comspec); err == nil {
-			return comspec, nil
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if room := b.limit - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			b.buf.Write(p[:room])
+		} else {
+			b.buf.Write(p)
 		}
 	}
-	if root := getenv("SystemRoot"); root != "" {
-		path := filepath.Join(root, "System32", "cmd.exe")
-		if _, err := os.Stat(path); err == nil {
-			return path, nil
-		}
-	}
-	return "", errors.New("cmd.exe not found via ComSpec or SystemRoot")
+	return len(p), nil
 }
 
-// probePlatformEnv adds the variables Windows needs to run cmd.exe and
-// system DLLs; the shared probe env carries only portable variables.
-func probePlatformEnv() []string {
-	if runtime.GOOS != "windows" {
-		return nil
-	}
-	var env []string
-	for _, key := range []string{"SystemRoot", "ComSpec", "PATHEXT"} {
-		if v := os.Getenv(key); v != "" {
-			env = append(env, key+"="+v)
-		}
-	}
-	return env
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 type probeError struct {
