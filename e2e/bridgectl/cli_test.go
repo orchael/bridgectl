@@ -46,6 +46,12 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 
+	// Keep the CLI and the servers it starts away from the host's real
+	// provider runtime (~/.local/share/bridgectl/providers).
+	if err := os.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data")); err != nil {
+		panic(err)
+	}
+
 	bin := filepath.Join(dir, "bridgectl")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"

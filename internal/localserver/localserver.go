@@ -405,6 +405,7 @@ type Config struct {
 // listens on a unix socket (or TCP localhost on Windows) without auth.
 // In secure mode (ListenAddr set) it binds to TCP with mTLS + JWT.
 func Start(cfg Config) (*Server, error) {
+	startupBegan := time.Now()
 	// Merge YAML config file values into cfg. Explicit fields in cfg take
 	// precedence: we only apply file values when the cfg field is still at
 	// its zero value.
@@ -945,7 +946,9 @@ func Start(cfg Config) (*Server, error) {
 			} else {
 				degradable = true
 				bounded := *stepCAConfig
-				startupCtx, cancelStartup := context.WithTimeout(context.Background(), startupStepCATimeout)
+				// Runtime probes ran first; the CA gets what is left of the
+				// shared startup budget.
+				startupCtx, cancelStartup := context.WithTimeout(context.Background(), startupStepCAWindow(startupBegan))
 				defer cancelStartup()
 				bounded.requestContext = startupCtx
 				bounded.nonInteractive = true

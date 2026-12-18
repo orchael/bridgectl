@@ -113,6 +113,31 @@ func removeDirectListenerStatus(stateDir string) {
 // from appearing within the CLI's auto-start wait. Overridable in tests.
 var startupStepCATimeout = 4 * time.Second
 
+// startupBudget is the time Start may spend before it opens the local
+// socket, shared by provider runtime probes and the first Step CA attempt so
+// their sum stays inside the CLI's 5s auto-start wait. Overridable in tests.
+var startupBudget = 4500 * time.Millisecond
+
+// minStartupStepCAWindow keeps a first Step CA attempt possible when runtime
+// probes used most of the budget; the deferred direct listener retries after
+// startup either way.
+const minStartupStepCAWindow = 500 * time.Millisecond
+
+// startupStepCAWindow returns how long the first Step CA attempt may take
+// given when Start began: startupStepCATimeout, cut to the remaining startup
+// budget. The cut never goes below minStartupStepCAWindow, but a smaller
+// startupStepCATimeout is kept as configured.
+func startupStepCAWindow(began time.Time) time.Duration {
+	remaining := startupBudget - time.Since(began)
+	if remaining < minStartupStepCAWindow {
+		remaining = minStartupStepCAWindow
+	}
+	if startupStepCATimeout < remaining {
+		return startupStepCATimeout
+	}
+	return remaining
+}
+
 // stateDirPrivate reports an error unless stateDir is owner-only (no group
 // or other bits). A degraded daemon serves an unauthenticated unix socket.
 // The socket is bound before it can be chmod'ed to 0600, so only a directory

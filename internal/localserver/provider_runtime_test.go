@@ -3,6 +3,7 @@ package localserver
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -222,7 +223,7 @@ func TestProbeProviderVersionOmitsCredentials(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "env.txt")
 	path := filepath.Join(t.TempDir(), "dumpenv")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nenv > "+out+"\n"), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nenv > "+shellQuote(out)+"\n"), 0o755))
 	require.NoError(t, probeProviderVersion(context.Background(), path))
 	data, err := os.ReadFile(out)
 	require.NoError(t, err)
@@ -243,7 +244,7 @@ func TestProbeKillsChildrenAfterLauncherExits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "forks")
 	// The launcher prints its version, leaves a child holding stdout, and
 	// exits immediately: the child must not outlive the probe.
-	script := "#!/bin/sh\nsleep 30 &\necho $! > " + pidFile + "\necho 1.0.0\n"
+	script := "#!/bin/sh\nsleep 30 &\necho $! > " + shellQuote(pidFile) + "\necho 1.0.0\n"
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	_ = probeProviderVersion(context.Background(), path)
 	data, err := os.ReadFile(pidFile)
@@ -266,7 +267,7 @@ func TestStartWithHangingRuntimeBinaryFallsBackWithinAutoStartDeadline(t *testin
 	require.NoError(t, os.MkdirAll(runtimeDir, 0o755))
 	hanging := []string{"claude", "codex", "opencode", "agy"}
 	for _, name := range hanging {
-		script := "#!/bin/sh\n'" + sleepPath + "' 60\n"
+		script := "#!/bin/sh\n" + shellQuote(sleepPath) + " 60\n"
 		require.NoError(t, os.WriteFile(filepath.Join(runtimeDir, name), []byte(script), 0o755))
 	}
 	pathDir := t.TempDir()
@@ -299,7 +300,7 @@ func TestProbeOutputIsCapped(t *testing.T) {
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "noisy")
 	// Emits output nonstop until killed by the probe timeout.
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexec '"+yes+"' noisy-launcher-output\n"), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexec "+shellQuote(yes)+" noisy-launcher-output\n"), 0o755))
 	orig := providerVersionProbeTimeout
 	providerVersionProbeTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { providerVersionProbeTimeout = orig })
@@ -321,6 +322,71 @@ func TestCappedBufferKeepsPrefixAndDrains(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, n)
 	assert.Equal(t, "abcde", b.String())
+}
+
+// TestStartHangingProbesAndStalledStepCAShareStartupBudget guards the sum of
+// both startup waits: hanging runtime probes followed by a stalled Step CA
+// must still open the local socket inside the CLI's 5s auto-start wait.
+func TestStartHangingProbesAndStalledStepCAShareStartupBudget(t *testing.T) {
+	skipWithoutShellFixtures(t)
+	sleepPath, err := exec.LookPath("sleep")
+	require.NoError(t, err)
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	runtimeDir := filepath.Join(dataHome, "bridgectl", "providers", "node_modules", ".bin")
+	require.NoError(t, os.MkdirAll(runtimeDir, 0o755))
+	for _, name := range []string{"claude", "codex", "opencode", "agy"} {
+		require.NoError(t, os.WriteFile(filepath.Join(runtimeDir, name), []byte("#!/bin/sh\n"+shellQuote(sleepPath)+" 60\n"), 0o755))
+	}
+	t.Setenv("PATH", t.TempDir())
+
+	oldJWK := requestCertJWKFn
+	requestCertJWKFn = func(stepCA *StepCAConfig, _ []string, _, _ string, _ *slog.Logger) error {
+		if stepCA.requestContext == nil {
+			time.Sleep(10 * time.Second)
+			return errors.New("stalled Step CA")
+		}
+		<-stepCA.requestContext.Done()
+		return stepCA.requestContext.Err()
+	}
+	t.Cleanup(func() { requestCertJWKFn = oldJWK })
+
+	// Scaled-down timings keep the test fast and far from CI timing noise;
+	// TestStartupBudgetFitsAutoStartWait checks the production values.
+	origProbe, origBudget, origCA := providerVersionProbeTimeout, startupBudget, startupStepCATimeout
+	providerVersionProbeTimeout, startupBudget, startupStepCATimeout = time.Second, 1500*time.Millisecond, 4*time.Second
+	t.Cleanup(func() {
+		providerVersionProbeTimeout, startupBudget, startupStepCATimeout = origProbe, origBudget, origCA
+	})
+
+	stateDir := privateStateDir(t)
+	cfg, rootPath := unavailableStepCAConfig(t, stateDir, writeControlConfig(t, stateDir))
+	cfg.DirectListenerRetryInterval = time.Hour
+	require.NoError(t, os.WriteFile(rootPath, stepCARootPEM(t), 0o644))
+
+	start := time.Now()
+	srv, err := Start(cfg)
+	require.NoError(t, err)
+	defer srv.Stop()
+	elapsed := time.Since(start)
+	assert.GreaterOrEqual(t, elapsed, providerVersionProbeTimeout, "probes must actually hang")
+	// Without the shared budget this takes probe timeout + 4s CA timeout.
+	assert.Less(t, elapsed, startupStepCATimeout, "the Step CA attempt must only get what the probes left of the budget")
+	assert.Equal(t, ModeLocal, DiscoverMode(stateDir))
+}
+
+// TestStartupBudgetFitsAutoStartWait checks the production timings: the
+// slowest parallel probe plus the minimum Step CA window fits the budget,
+// and the budget fits the 5s waitForAutoStartedServer allows.
+func TestStartupBudgetFitsAutoStartWait(t *testing.T) {
+	const autoStartWait = 5 * time.Second
+	assert.Less(t, providerVersionProbeTimeout+providerProbeWaitDelay+minStartupStepCAWindow, startupBudget+time.Nanosecond)
+	assert.Less(t, startupBudget, autoStartWait)
+}
+
+// shellQuote single-quotes s for a POSIX shell script.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func TestDiscoverProviderIDsRuntimeResolutionDisabledOnWindows(t *testing.T) {

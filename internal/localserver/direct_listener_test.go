@@ -459,3 +459,29 @@ func TestStart_ExistingCertRecoversWithoutPasswordFile(t *testing.T) {
 		return err == nil && st.State == DirectListenerActive && st.Action == ""
 	}, 5*time.Second, 10*time.Millisecond)
 }
+
+func TestStartupStepCAWindow(t *testing.T) {
+	origTimeout, origBudget := startupStepCATimeout, startupBudget
+	startupStepCATimeout, startupBudget = 4*time.Second, 4500*time.Millisecond
+	t.Cleanup(func() { startupStepCATimeout, startupBudget = origTimeout, origBudget })
+
+	now := time.Now()
+	tests := []struct {
+		name    string
+		elapsed time.Duration
+		want    time.Duration
+	}{
+		{"fresh start keeps the CA timeout", 0, 4 * time.Second},
+		{"probes used part of the budget", 2 * time.Second, 2500 * time.Millisecond},
+		{"budget nearly spent keeps a minimum window", 4400 * time.Millisecond, minStartupStepCAWindow},
+		{"budget overrun keeps a minimum window", 10 * time.Second, minStartupStepCAWindow},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := startupStepCAWindow(now.Add(-tt.elapsed))
+			assert.InDelta(t, float64(tt.want), float64(got), float64(50*time.Millisecond))
+		})
+	}
+	startupStepCATimeout = 200 * time.Millisecond
+	assert.Equal(t, 200*time.Millisecond, startupStepCAWindow(now), "the floor must not raise a smaller CA timeout")
+}

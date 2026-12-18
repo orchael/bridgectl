@@ -766,6 +766,11 @@ a stale `PATH`).
   killed once the probe finishes, so a hanging, noisy, or forking launcher can
   neither push startup past the 5-second auto-start deadline, grow daemon
   memory, nor leave processes behind.
+- Runtime probes and the first Step CA attempt share one 4.5-second startup
+  budget: the Step CA attempt gets what the probes leave, but never less than
+  500 ms, so slow probes plus a stalled CA still open the local socket inside
+  the 5-second auto-start wait. The deferred direct listener retries Step CA
+  after startup.
 - Runtime resolution applies to macOS and Linux. Windows keeps resolving
   providers on `PATH`: it cannot run PTY provider sessions, and its `.cmd`
   launchers are not handled by provider health and launch paths.
