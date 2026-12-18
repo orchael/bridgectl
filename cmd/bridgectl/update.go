@@ -848,8 +848,8 @@ func defaultAgentRuntimeDir() string {
 			return cfg.Runtime.ProviderRoot
 		}
 	}
-	if data := os.Getenv("XDG_DATA_HOME"); data != "" {
-		return filepath.Join(data, "bridgectl", "providers")
+	if root := config.DefaultProviderRoot(); root != "" {
+		return root
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".local", "share", "bridgectl", "providers")
