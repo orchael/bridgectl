@@ -251,11 +251,15 @@ func TestProbeNonzeroExitWithHeldPipesIsNotSlow(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	script := "#!/bin/sh\n" + shellQuote(sleepPath) + " 30 &\necho 'postinstall script was not run' >&2\nexit 1\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o755))
-	orig := providerVersionProbeTimeout
-	providerVersionProbeTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { providerVersionProbeTimeout = orig })
+	// The launcher gets a generous second to exit even on a loaded runner,
+	// and the held pipes are waited on well past that deadline.
+	origTimeout, origDelay := providerVersionProbeTimeout, providerProbeWaitDelay
+	providerVersionProbeTimeout, providerProbeWaitDelay = time.Second, 3*time.Second
+	t.Cleanup(func() { providerVersionProbeTimeout, providerProbeWaitDelay = origTimeout, origDelay })
 
+	start := time.Now()
 	err = probeProviderVersion(context.Background(), filepath.Join(dir, "codex"))
+	require.Greater(t, time.Since(start), providerVersionProbeTimeout, "the held pipes must outlast the probe deadline")
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, errProbeTimedOut)
 	assert.Equal(t, "codex", newProviderBinaryResolver(root, nil).resolve(context.Background(), "codex"))

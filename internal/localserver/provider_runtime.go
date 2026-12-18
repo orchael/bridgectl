@@ -25,7 +25,7 @@ var providerVersionProbeTimeout = 3 * time.Second
 
 // providerProbeWaitDelay bounds how long a probe waits for its output pipes
 // to close after the launcher exits or is killed.
-const providerProbeWaitDelay = 500 * time.Millisecond
+var providerProbeWaitDelay = 500 * time.Millisecond
 
 // providerBinaryResolver maps bare provider binary names to the copy in the
 // managed provider runtime ({root}/node_modules/.bin) when that copy works,
