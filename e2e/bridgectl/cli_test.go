@@ -482,7 +482,6 @@ func (s *CLISuite) TestCLISessionListGroupsAllProjects() {
 		s.T().Skip("skipping in short mode")
 	}
 	stateDir := s.testStateDir()
-	repoDir := s.testRepoDir()
 	srv, err := localserver.Start(localserver.Config{StateDir: stateDir})
 	s.Require().NoError(err)
 	defer srv.Stop()
@@ -490,11 +489,41 @@ func (s *CLISuite) TestCLISessionListGroupsAllProjects() {
 	client, err := bridgeclient.New(bridgeclient.WithTarget(srv.Target()))
 	s.Require().NoError(err)
 	defer func() { _ = client.Close() }()
+	s.assertSessionListGroupsAllProjects(stateDir, client)
+}
+
+// TestCLISessionListGroupsAllProjectsSecureMode covers the JWT path: the CLI
+// mints its own token, which now carries no project unless --project is set.
+func (s *CLISuite) TestCLISessionListGroupsAllProjectsSecureMode() {
+	if testing.Short() {
+		s.T().Skip("skipping in short mode")
+	}
+	if runtime.GOOS == "windows" {
+		s.T().Skip("secure mode not supported on Windows")
+	}
+	stateDir := s.testStateDir()
+	srv, err := localserver.Start(localserver.Config{
+		StateDir:   stateDir,
+		ListenAddr: "127.0.0.1:0",
+		ServerSANs: []string{"127.0.0.1"},
+	})
+	s.Require().NoError(err)
+	defer srv.Stop()
+
+	target, _ := localserver.DiscoverTarget(stateDir)
+	client := s.secureClient(target, stateDir)
+	defer func() { _ = client.Close() }()
+	s.assertSessionListGroupsAllProjects(stateDir, client)
+}
+
+func (s *CLISuite) assertSessionListGroupsAllProjects(stateDir string, client *bridgeclient.Client) {
+	repoDir := s.testRepoDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	byProject := map[string]string{"local": uuid.NewString(), "web": uuid.NewString()}
 	for project, id := range byProject {
+		client.SetProject(project)
 		_, err := client.StartSession(ctx, &bridgev1.StartSessionRequest{
 			ProjectId: project, SessionId: id, RepoPath: repoDir, Provider: "echo",
 			InitialCols: 80, InitialRows: 24,
@@ -502,7 +531,8 @@ func (s *CLISuite) TestCLISessionListGroupsAllProjects() {
 		s.Require().NoError(err, "start session in project %s", project)
 	}
 	defer func() {
-		for _, id := range byProject {
+		for project, id := range byProject {
+			client.SetProject(project)
 			_, _ = client.StopSession(ctx, &bridgev1.StopSessionRequest{SessionId: id, Force: true})
 		}
 	}()
