@@ -158,7 +158,7 @@ func newAgentInteractionFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) f
 			}
 			reply, err = rpc.InterruptTurn(ctx, &bridgev1.InterruptTurnRequest{SessionId: p.Session, TurnId: p.Turn})
 		case "AnswerAgentQuestion", "DecideAgentApproval":
-			detail, readErr := rpc.GetAgentPendingRequest(ctx, &bridgev1.GetAgentPendingRequestRequest{SessionId: p.Session})
+			detail, readErr := rpc.AgentPendingRequestForInteraction(ctx, &bridgev1.GetAgentPendingRequestRequest{SessionId: p.Session})
 			if readErr != nil {
 				return nil, agentRPCErrorCode(readErr)
 			}

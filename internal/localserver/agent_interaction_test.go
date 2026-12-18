@@ -86,6 +86,7 @@ type interactionProvider struct {
 	answers, decisions, interrupts int
 	answerUnknown                  bool
 	ackApproval                    bool
+	expireAfterRead                bool
 }
 
 func (*interactionProvider) ID() string                              { return "interaction-fixture" }
@@ -113,7 +114,12 @@ func (p *interactionProvider) StartAgentTurn(_ context.Context, prompt bridge.Ag
 	return bridge.AgentTurnStartResult{TurnID: "turn-1", ProviderAcknowledged: true}, nil
 }
 func (p *interactionProvider) GetAgentPendingRequest(string) (*bridge.AgentPendingRequest, error) {
-	return p.pending, nil
+	pending := p.pending
+	if p.expireAfterRead {
+		p.pending = nil
+		p.expireAfterRead = false
+	}
+	return pending, nil
 }
 func (p *interactionProvider) AnswerExactQuestion(context.Context, string, string, uint64, string, []string) error {
 	p.answers++
@@ -170,6 +176,10 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 		t.Fatalf("typed prompt: %s %s", code, raw)
 	}
 	mutate := newAgentInteractionFunc(rpc, sup)
+	burstOne := func() func(context.Context, string, json.RawMessage) (json.RawMessage, string) {
+		limited := server.New(sup, reg, testLogger(), server.RateLimitConfig{GlobalRPS: 0.0001, GlobalBurst: 1}, "", nil, nil, "", "")
+		return newAgentInteractionFunc(limited, sup)
+	}
 	prepare := func(kind bridge.PendingRequestType, request string) map[string]any {
 		digest := strings.Repeat("b", 64)
 		p.pending = &bridge.AgentPendingRequest{ID: request, Type: kind, Revision: 2, Digest: digest, SessionID: id, TaskID: "task-1",
@@ -177,11 +187,21 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 			Command: "printf one\nprintf two", WorkingDirectory: "/repo", PermissionScope: "single_command", AvailableDecisions: []string{"approve_once", "reject"}}
 		return map[string]any{"requestId": request, "revision": "2", "digest": digest, "turnId": "turn-1", "idempotencyKey": uuid.NewString()}
 	}
+	stale := prepare(bridge.PendingRequestInput, "question-race")
+	stale["answers"] = []string{"blue"}
+	p.expireAfterRead = true
+	if raw, code := mutate(ctx, "AnswerAgentQuestion", params(stale)); code != "stale_request" || raw != nil || p.answers != 0 {
+		t.Fatalf("question expired between preflight and mutation: %s %s calls=%d", code, raw, p.answers)
+	}
 	answer := prepare(bridge.PendingRequestInput, "question-1")
 	answer["answers"] = []string{"blue"}
 	p.answerUnknown = true
-	if raw, code := mutate(ctx, "AnswerAgentQuestion", params(answer)); code != "" || !strings.Contains(string(raw), "delivery_unknown") || p.answers != 1 {
+	limitedAnswer := burstOne()
+	if raw, code := limitedAnswer(ctx, "AnswerAgentQuestion", params(answer)); code != "" || !strings.Contains(string(raw), "delivery_unknown") || p.answers != 1 {
 		t.Fatalf("question uncertainty: %s %s, count=%d", code, raw, p.answers)
+	}
+	if _, code := limitedAnswer(ctx, "AnswerAgentQuestion", params(answer)); code != "unavailable" || p.answers != 1 {
+		t.Fatalf("single mutation admission was not enforced: %s calls=%d", code, p.answers)
 	}
 	if _, code := mutate(ctx, "AnswerAgentQuestion", params(answer)); code != "" || p.answers != 1 {
 		t.Fatalf("local answer ledger replay: %s calls=%d", code, p.answers)
@@ -198,6 +218,12 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 		t.Fatalf("acknowledgement crossed answer bodies: %s %s", code, data)
 	}
 
+	staleApproval := prepare(bridge.PendingRequestApproval, "approval-race")
+	staleApproval["decision"] = "reject"
+	p.expireAfterRead = true
+	if raw, code := mutate(ctx, "DecideAgentApproval", params(staleApproval)); code != "stale_request" || raw != nil || p.decisions != 0 {
+		t.Fatalf("approval expired between preflight and mutation: %s %s calls=%d", code, raw, p.decisions)
+	}
 	approval := prepare(bridge.PendingRequestApproval, "approval-1")
 	approval["decision"] = "approve_once"
 	approval["revision"] = "1"
@@ -211,7 +237,7 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 	}
 	p.pending.Command = "printf one\nprintf two"
 	p.ackApproval = true
-	if raw, code := mutate(ctx, "DecideAgentApproval", params(approval)); code != "" || !strings.Contains(string(raw), `"providerAcknowledged":true`) || p.decisions != 1 {
+	if raw, code := burstOne()(ctx, "DecideAgentApproval", params(approval)); code != "" || !strings.Contains(string(raw), `"providerAcknowledged":true`) || p.decisions != 1 {
 		t.Fatalf("exact approval: %s %s calls=%d", code, raw, p.decisions)
 	}
 	reject := prepare(bridge.PendingRequestApproval, "approval-2")

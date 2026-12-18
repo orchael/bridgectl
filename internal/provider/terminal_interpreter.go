@@ -92,8 +92,20 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 	manualTitle := manualMode && !shortManualMode && snapshot.AltScreen &&
 		bottom+2 == int(snapshot.Rows) && first+1 == bottom && snapshot.CursorRow == first &&
 		snapshot.CursorCol == 2 && strings.HasPrefix(lines[first], "❯\u00a0 ") && strings.TrimSpace(content) != ""
-	interruptHint := manualTitle && first >= 3 &&
-		strings.TrimSpace(lines[first-3]) == "⎿ \u00a0Interrupted · What should Claude do instead?"
+	interruptHint := false
+	if manualTitle {
+		// The exact interruption banner may directly precede the divider or
+		// be followed by the captured auto-update warning (up to two rows).
+		// Arbitrary transcript text between the banner and composer is denied.
+		for row := first - 2; row >= 0 && row >= first-4; row-- {
+			if strings.TrimSpace(lines[row]) != "⎿ \u00a0Interrupted · What should Claude do instead?" {
+				continue
+			}
+			warning := strings.Join(strings.Fields(strings.Join(lines[row+1:first-1], " ")), " ")
+			interruptHint = warning == "" || warning == "✘ Auto-update failed: no write permission to npm prefix · Run claude doctor"
+			break
+		}
+	}
 	return bridge.TerminalObservation{
 		ManualInterruptHint:  interruptHint,
 		RequireEmptyComposer: manualMode,

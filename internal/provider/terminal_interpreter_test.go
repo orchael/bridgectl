@@ -239,6 +239,30 @@ func TestClaudeRecurringInterruptFrameGeometry(t *testing.T) {
 	if !view.ManualInterruptHint || !view.ComposerHasInput || view.ReadyForPrompt || view.WorkingIndicator {
 		t.Fatalf("reconstructed final frame: %+v", view)
 	}
+	// Reconstruct the same provider chrome with no warning and a two-row
+	// warning. The exact title remains occupied and the transcript still
+	// must prove cancellation before the supervisor can settle anything.
+	banner, warning := rows[18], rows[19]
+	for _, tc := range []struct {
+		name  string
+		above []string
+		want  bool
+	}{
+		{"no warning", []string{"", "", banner}, true},
+		{"wrapped warning", []string{banner, "   ✘ Auto-update failed: no write permission to npm prefix", "   · Run claude doctor"}, true},
+		{"unrelated content", []string{"", banner, "other transcript text"}, false},
+		{"wrong banner", []string{"", "", "Interrupted · What should Claude do instead?"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy(rows[17:20], tc.above)
+			snapshot.Text = strings.Join(rows, "\n")
+			got := claudeTerminalInterpreter(snapshot)
+			if got.ManualInterruptHint != tc.want || got.ReadyForPrompt || !got.ComposerHasInput {
+				t.Fatalf("interrupt geometry: %+v", got)
+			}
+		})
+	}
+	rows[17], rows[18], rows[19] = "", banner, warning
 	rows[21] = "❯\u00a0"
 	rows[23] = "  ⏸ manual mode on · esc to interrupt · ← for agents"
 	snapshot.Text = strings.Join(rows, "\n")

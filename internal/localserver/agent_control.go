@@ -100,6 +100,13 @@ func agentRPCErrorCode(err error) string {
 		return "invalid_request"
 	case codes.AlreadyExists:
 		return "idempotency_conflict"
+	case codes.FailedPrecondition:
+		// Only the explicit pre-dispatch stale error is definitive. Other
+		// failed preconditions may represent ambiguous terminal writes.
+		if status.Convert(err).Message() == "stale agent request" {
+			return "stale_request"
+		}
+		return "unavailable"
 	case codes.DeadlineExceeded, codes.Canceled:
 		return "deadline_exceeded"
 	default:

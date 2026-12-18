@@ -131,9 +131,12 @@ func TestAgentReadUsesTypedSessionRPC(t *testing.T) {
 }
 
 func TestAgentRPCErrorCode(t *testing.T) {
+	if got := agentRPCErrorCode(status.Error(codes.FailedPrecondition, "stale agent request")); got != "stale_request" {
+		t.Fatalf("explicit stale request mapped to %s", got)
+	}
 	for code, want := range map[codes.Code]string{
 		codes.InvalidArgument: "invalid_request", codes.Unimplemented: "unsupported", codes.AlreadyExists: "idempotency_conflict",
-		codes.NotFound: "not_found", codes.DeadlineExceeded: "deadline_exceeded", codes.Canceled: "deadline_exceeded", codes.Internal: "unavailable",
+		codes.NotFound: "not_found", codes.DeadlineExceeded: "deadline_exceeded", codes.Canceled: "deadline_exceeded", codes.Internal: "unavailable", codes.FailedPrecondition: "unavailable",
 	} {
 		if got := agentRPCErrorCode(status.Error(code, "private error detail")); got != want {
 			t.Errorf("%s = %s, want %s", code, got, want)
