@@ -67,3 +67,16 @@ func TestPersistenceFreshEnrollment(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "certs"), 0700))
 	require.False(t, freshInstallation(dir))
 }
+
+func TestPersistenceMigrationRejectsUnsafeSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BRIDGECTL_STATE_DIR", dir)
+	path := filepath.Join(dir, "bridge.yaml")
+	for _, input := range []string{"persistence: {max_bytes: 1}", "persistence: {retention_days: -1}", "broken: [", "a: 1\n---\nb: 2"} {
+		require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+		require.Error(t, inspectPersistence(new(bytes.Buffer), path, true))
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, input, string(raw))
+	}
+}

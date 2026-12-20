@@ -579,6 +579,10 @@ func Start(cfg Config) (*Server, error) {
 		if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0700); err != nil {
 			return nil, fmt.Errorf("create private session directory: %w", err)
 		}
+		info, err := os.Lstat(filepath.Dir(cfg.DBPath))
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+			return nil, errors.New("the supervision directory must be private (chmod 700)")
+		}
 	}
 	logger := cfg.Logger
 	if logger == nil {

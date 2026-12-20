@@ -67,6 +67,15 @@ func newPersistenceCmd() *cobra.Command {
 	return cmd
 }
 
+func checkNextStorage(dir string, p config.PersistenceConfig) error {
+	db := p.SessionPath(dir)
+	limits := bridge.StoreLimits{MaxBytes: p.MaxBytes, RetentionDays: p.RetentionDays, ChunkBytes: p.ChunkStorageBytes}
+	if err := bridge.CheckSessionStorage(db, limits); err != nil && (!errors.Is(err, os.ErrNotExist) || db != defaultSessionPath(dir)) {
+		return fmt.Errorf("session storage check failed for %s: %w", db, err)
+	}
+	return nil
+}
+
 func inspectPersistence(out io.Writer, path string, enable bool) error {
 	dir := localserver.StateDir()
 	raw, err := os.ReadFile(path)
@@ -124,6 +133,9 @@ func inspectPersistence(out io.Writer, path string, enable bool) error {
 		if yaml.Unmarshal(data, &cfg) != nil || cfg.Persistence.SessionPath(dir) == "" {
 			return errors.New("check persistence mapping before enabling")
 		}
+		if err := checkNextStorage(dir, cfg.Persistence); err != nil {
+			return err
+		}
 		if err := atomicWriteFile(path, data, 0600); err != nil {
 			return err
 		}
@@ -131,23 +143,23 @@ func inspectPersistence(out io.Writer, path string, enable bool) error {
 	}
 	db := p.SessionPath(dir)
 	if missing && !enable && freshInstallation(dir) {
-		db = defaultSessionPath(dir)
+		enabled := true
+		p.Enabled = &enabled
+		db = p.SessionPath(dir)
 	}
-	fmt.Fprintf(out, "Next-start config %s (server flags override YAML)\n", path)
+	var report bytes.Buffer
+	fmt.Fprintf(&report, "Next-start config %s (server flags override YAML)\n", path)
 	switch {
 	case db != "":
-		limits := bridge.StoreLimits{MaxBytes: p.MaxBytes, RetentionDays: p.RetentionDays, ChunkBytes: p.ChunkStorageBytes}
-		if err := bridge.CheckSessionStorage(db, limits); err != nil {
-			if !errors.Is(err, os.ErrNotExist) || db != defaultSessionPath(dir) {
-				return fmt.Errorf("session storage check failed for %s: %w", db, err)
-			}
-			fmt.Fprintln(out, "The private supervision directory will be created on startup.")
+		if err := checkNextStorage(dir, p); err != nil {
+			return err
 		}
-		fmt.Fprintf(out, "Sensitive session history enabled at %s. Verify private writable storage and free space. Drain sessions and restart explicitly to apply changes, then verify Bridge capabilities.\n", db)
+		fmt.Fprintf(&report, "Sensitive session history enabled at %s. Verify private writable storage and free space. Drain sessions and restart explicitly to apply changes, then verify Bridge capabilities.\n", db)
 	case p.Enabled != nil || p.DBPath != nil:
-		fmt.Fprintln(out, "Explicitly disabled. Edit persistence.enabled or the empty db_path manually to opt in.")
+		fmt.Fprintln(&report, "Explicitly disabled. Edit persistence.enabled or the empty db_path manually to opt in.")
 	default:
-		fmt.Fprintln(out, "No durable agent writes. Run bridgectl server persistence --enable with the same --config to opt in.")
+		fmt.Fprintln(&report, "No durable agent writes. Run bridgectl server persistence --enable with the same --config to opt in.")
 	}
-	return nil
+	_, err = report.WriteTo(out)
+	return err
 }
