@@ -112,6 +112,7 @@ func newServerCmd() *cobra.Command {
 
 	cmd.AddCommand(
 		newServerInitCmd(),
+		newPersistenceCmd(),
 		newServerStartCmd(),
 		newServerStatusCmd(),
 		newServerStopCmd(),
@@ -205,7 +206,11 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 				logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 			}
 
+			if configPath == "" && !cmd.Flags().Changed("db-path") && freshInstallation(localserver.StateDir()) {
+				dbPath = defaultSessionPath(localserver.StateDir())
+			}
 			cfg := localserver.Config{
+				DBPathSet:                     cmd.Flags().Changed("db-path"),
 				Version:                       version,
 				SecurityMode:                  localserver.ServerMode(securityMode),
 				ListenAddr:                    listenAddr,
@@ -269,7 +274,7 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 	cmd.Flags().StringVar(&listenAddr, "listen", "", "TCP address for secure mode (e.g. 10.0.0.1:9445 or 0.0.0.0:9445)")
 	cmd.Flags().StringSliceVar(&serverSANs, "san", nil, "additional server cert SANs (DNS names or IPs)")
 	cmd.Flags().StringVar(&configPath, "config", "", "path to YAML config file (merged with flag values; flags take precedence)")
-	cmd.Flags().StringVar(&dbPath, "db-path", "", "path to BoltDB session store for persistence across restarts")
+	cmd.Flags().StringVar(&dbPath, "db-path", "", "session database path (an explicit empty string disables persistence)")
 	cmd.Flags().Float64Var(&globalRPS, "rate-limit-global-rps", 0, "override global RPS rate limit (default 100)")
 	cmd.Flags().StringVar(&logLevel, "log-level", "", "log level: debug, info, warn, error (default warn; info when --listen is set)")
 	cmd.Flags().StringVar(&logFormat, "log-format", "text", "log format: text or json")

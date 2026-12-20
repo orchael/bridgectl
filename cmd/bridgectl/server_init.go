@@ -159,8 +159,11 @@ func runServerInit() error {
 		}
 	}
 
-	// Build a minimal YAML config with only the fields we collected.
-	out := make(map[string]interface{})
+	out, err := installationConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	delete(out, "step_ca")
 
 	server := map[string]interface{}{"listen": listen}
 	if len(sans) > 0 {
@@ -192,7 +195,7 @@ func runServerInit() error {
 	if err := os.MkdirAll(certsDir, 0o700); err != nil {
 		return fmt.Errorf("create certs dir: %w", err)
 	}
-	if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
+	if err := atomicWriteFile(cfgPath, data, 0o600); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 

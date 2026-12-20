@@ -54,7 +54,7 @@ func (s *BoltSessionStore) ClaimAgentDecision(decision AgentApprovalDecision) (A
 	decision.Status = "accepted"
 	decision.DecidedAt = time.Now().UTC()
 	claimed := false
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(agentDecisionsBucket)
 		key := promptKey(decision.SessionID, decision.RequestID)
 		if raw := bucket.Get(key); raw != nil {
@@ -88,7 +88,7 @@ func (s *BoltSessionStore) ClaimAgentDecision(decision AgentApprovalDecision) (A
 }
 
 func (s *BoltSessionStore) UpdateAgentDecision(decision AgentApprovalDecision) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(agentDecisionsBucket)
 		key := promptKey(decision.SessionID, decision.RequestID)
 		raw := bucket.Get(key)

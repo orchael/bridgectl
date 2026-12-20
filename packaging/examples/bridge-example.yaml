@@ -6,7 +6,7 @@
 #
 # This profile:
 #   - binds to 127.0.0.1:9445 in SECURE mode (mTLS + JWT via auto-generated PKI)
-#   - persistence is disabled by default; uncomment db_path to enable it
+#   - set persistence.enabled to false to disable sensitive local history
 #   - resolves provider CLIs from the user-owned provider runtime root
 #
 # SECURITY MODES:
@@ -59,6 +59,7 @@ rate_limits:
   send_input_per_session_burst: 20
 
 persistence:
+  enabled: true
   # db_path: "/home/youruser/.config/bridgectl/sessions.db"
   # Use an absolute path; ~ is not expanded. Omit to disable persistence.
 
