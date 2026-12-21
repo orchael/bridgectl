@@ -11,7 +11,16 @@ import (
 func main() {
 	port := flag.Int("port", 8080, "HTTP server port")
 	vitePort := flag.Int("vite-port", 5173, "Vite dev server port (0 = production mode)")
+	managed := flag.Bool("managed", false, "run under bridgectl web")
 	flag.Parse()
+
+	if *managed {
+		if err := runManaged(*port); err != nil {
+			slog.Error("managed web server failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	srv := newServer(*vitePort, os.Getenv("VITE_URL"))
 	host := os.Getenv("WEB_HOST")

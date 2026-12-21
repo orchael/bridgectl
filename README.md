@@ -890,7 +890,7 @@ scripts/                       Development helper scripts
 
 - [docs/docs/intro.md](docs/docs/intro.md) — Documentation entry point
 - [docs/docs/getting-started/local-server.md](docs/docs/getting-started/local-server.md) — Local server quick start
-- [docs/docs/guides/web-ui.md](docs/docs/guides/web-ui.md) — Web UI example
+- [Browser access](docs/docs/guides/web-ui.md) — Start and stop the local terminal web app and access it over Tailscale HTTPS
 - [docs/docs/guides/step-ca-tailscale.md](docs/docs/guides/step-ca-tailscale.md) — Step CA over Tailscale setup
 - [docs/docs/reference/go-sdk.md](docs/docs/reference/go-sdk.md) — Go SDK reference
 - [docs/docs/reference/grpc-api.md](docs/docs/reference/grpc-api.md) — Full gRPC API reference
