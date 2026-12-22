@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -88,32 +89,73 @@ func newSessionListCmd() *cobra.Command {
 				return fmt.Errorf("list sessions: %w", err)
 			}
 
-			if len(resp.Sessions) == 0 {
-				fmt.Println("No active sessions.")
-				return nil
-			}
-
-			sort.Slice(resp.Sessions, func(i, j int) bool {
-				return resp.Sessions[i].CreatedAt.AsTime().Before(resp.Sessions[j].CreatedAt.AsTime())
-			})
-
-			fmt.Printf("%-36s  %-10s  %-10s  %-22s  %s\n", "SESSION ID", "PROVIDER", "STATUS", "INTERACTION", "CREATED")
-			for _, s := range resp.Sessions {
-				status := sessionStatusString(s.Status)
-				created := s.CreatedAt.AsTime().Format("15:04:05")
-				interaction := s.GetInteraction().GetState()
-				if interaction == "" {
-					interaction = "unknown"
-				}
-				fmt.Printf("%-36s  %-10s  %-10s  %-22s  %s\n", s.SessionId, s.Provider, status, interaction, created)
-			}
+			// Without --project every visible project is listed, so group
+			// the sessions to show which project each belongs to.
+			writeSessionList(os.Stdout, resp.Sessions, project == "")
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVar(&project, "project", "local", "project ID to filter")
+	cmd.Flags().StringVar(&project, "project", "", "project ID to filter (default: all projects, grouped by project)")
 	addRemoteFlags(cmd, &remote, &cert, &key, &jwtKey, &serverName)
 	return cmd
+}
+
+const sessionListRowFormat = "%-36s  %-10s  %-10s  %-22s  %s\n"
+
+// writeSessionList prints sessions oldest first. Grouped output puts each
+// project under its own heading, projects sorted by ID; ungrouped output is
+// the single table used when --project selects one project.
+func writeSessionList(w io.Writer, sessions []*bridgev1.GetSessionResponse, grouped bool) {
+	if len(sessions) == 0 {
+		_, _ = fmt.Fprintln(w, "No active sessions.")
+		return
+	}
+	sorted := append([]*bridgev1.GetSessionResponse(nil), sessions...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sorted[i].CreatedAt.AsTime().Before(sorted[j].CreatedAt.AsTime())
+	})
+	if !grouped {
+		writeSessionTable(w, sorted)
+		return
+	}
+	byProject := map[string][]*bridgev1.GetSessionResponse{}
+	projects := []string{}
+	for _, s := range sorted {
+		if _, ok := byProject[s.ProjectId]; !ok {
+			projects = append(projects, s.ProjectId)
+		}
+		byProject[s.ProjectId] = append(byProject[s.ProjectId], s)
+	}
+	sort.Strings(projects)
+	for i, project := range projects {
+		if i > 0 {
+			_, _ = fmt.Fprintln(w)
+		}
+		label := project
+		if label == "" {
+			label = "(no project)"
+		}
+		count := len(byProject[project])
+		noun := "sessions"
+		if count == 1 {
+			noun = "session"
+		}
+		_, _ = fmt.Fprintf(w, "PROJECT: %s (%d %s)\n", label, count, noun)
+		writeSessionTable(w, byProject[project])
+	}
+}
+
+func writeSessionTable(w io.Writer, sessions []*bridgev1.GetSessionResponse) {
+	_, _ = fmt.Fprintf(w, sessionListRowFormat, "SESSION ID", "PROVIDER", "STATUS", "INTERACTION", "CREATED")
+	for _, s := range sessions {
+		interaction := s.GetInteraction().GetState()
+		if interaction == "" {
+			interaction = "unknown"
+		}
+		_, _ = fmt.Fprintf(w, sessionListRowFormat, s.SessionId, s.Provider, sessionStatusString(s.Status),
+			interaction, s.CreatedAt.AsTime().Format("15:04:05"))
+	}
 }
 
 func remoteAuthHint(err error, remote, jwtKey string) string {

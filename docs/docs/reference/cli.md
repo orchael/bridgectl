@@ -347,6 +347,22 @@ bridgectl client renew
 
 ## Session Commands
 
+`session list` shows sessions from every project, grouped under a
+`PROJECT: <id> (<n> sessions)` heading per project, so you do not need to know
+project IDs to find a session. Pass `--project <id>` to list one project as a
+single table (`--project local` matches the previous default). A JWT scoped to
+one project still lists only that project.
+
+```text
+PROJECT: local (1 session)
+SESSION ID                            PROVIDER    STATUS      INTERACTION             CREATED
+5b0c…                                 claude      running     idle                    16:02:11
+
+PROJECT: web (1 session)
+SESSION ID                            PROVIDER    STATUS      INTERACTION             CREATED
+9e41…                                 codex       attached    working                 16:05:40
+```
+
 `session list` displays runtime `STATUS` and provider `INTERACTION` separately.
 Claude and Codex enable structured reporting by default. See
 [Session Status](../guides/session-status.md) for the states and capabilities.
@@ -356,6 +372,7 @@ session observer; it does not grant permissions or answer questions.
 
 ```bash
 bridgectl session list
+bridgectl session list --project local
 bridgectl session watch <session-id>
 bridgectl session attach <session-id>
 bridgectl session attach --take-over <session-id>
