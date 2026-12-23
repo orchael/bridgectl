@@ -109,7 +109,7 @@ func (s *BoltSessionStore) ClaimAgentAnswer(answer AgentQuestionAnswer) (AgentQu
 	answer.Answers = nil
 	answer.Status, answer.AnsweredAt = "accepted", time.Now().UTC()
 	claimed := false
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(agentAnswersBucket)
 		key := promptKey(answer.SessionID, answer.RequestID)
 		if raw := bucket.Get(key); raw != nil {
@@ -139,7 +139,7 @@ func (s *BoltSessionStore) ClaimAgentAnswer(answer AgentQuestionAnswer) (AgentQu
 }
 
 func (s *BoltSessionStore) UpdateAgentAnswer(answer AgentQuestionAnswer) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(agentAnswersBucket)
 		key := promptKey(answer.SessionID, answer.RequestID)
 		raw := bucket.Get(key)

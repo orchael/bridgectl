@@ -35,6 +35,7 @@ rate_limits:
   send_input_per_session_burst: 20
 
 persistence:
+  enabled: true
   # db_path: "~/.config/bridgectl/sessions.db"
 
 repo_setup:

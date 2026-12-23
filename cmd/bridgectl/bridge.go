@@ -757,11 +757,9 @@ func configureBridgeControl(e bridgeEnrollment, _ string) error {
 		return nil
 	}
 	path := bridgeConfigPath()
-	m := map[string]any{}
-	if b, err := os.ReadFile(path); err == nil {
-		if err := yaml.Unmarshal(b, &m); err != nil {
-			return err
-		}
+	m, err := installationConfig(path)
+	if err != nil {
+		return err
 	}
 	c, ok := m["control"].(map[string]any)
 	if !ok {
@@ -780,11 +778,10 @@ func configureBridgeControl(e bridgeEnrollment, _ string) error {
 
 func configureBridgeTelemetry(e bridgeEnrollment, metadataPath string) error {
 	path := bridgeConfigPath()
-	m := map[string]any{}
-	if b, err := os.ReadFile(path); err == nil {
-		if err := yaml.Unmarshal(b, &m); err != nil {
-			return err
-		}
+	_, statErr := os.Lstat(path)
+	m, err := installationConfig(path)
+	if err != nil {
+		return err
 	}
 	t, ok := m["telemetry"].(map[string]any)
 	if !ok {
@@ -804,6 +801,9 @@ func configureBridgeTelemetry(e bridgeEnrollment, metadataPath string) error {
 			t["managed_enabled_default"] = true
 		}
 		t["managed_by_bridge"] = true
+		if errors.Is(statErr, os.ErrNotExist) && m["persistence"] != nil {
+			t["managed_persistence_default"] = true
+		}
 		m["telemetry"] = t
 	}
 	b, err := yaml.Marshal(m)
@@ -949,6 +949,12 @@ func removeManagedTelemetry() error {
 		delete(t, "enabled")
 	}
 	delete(t, "managed_enabled_default")
+	if added, _ := t["managed_persistence_default"].(bool); added {
+		if p, ok := m["persistence"].(map[string]any); ok && len(p) == 1 && p["enabled"] == true {
+			delete(m, "persistence")
+		}
+		delete(t, "managed_persistence_default")
+	}
 	if len(t) == 0 {
 		delete(m, "telemetry")
 	} else {

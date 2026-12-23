@@ -309,7 +309,8 @@ type Config struct {
 	// DBPath enables BoltDB session persistence. When set, the supervisor
 	// writes session metadata and PTY chunks to the file and rehydrates
 	// them on startup via LoadHistory.
-	DBPath string
+	DBPath    string
+	DBPathSet bool // Includes an explicit --db-path="" opt-out.
 
 	// ProviderFallbacks maps each provider ID to an ordered list of
 	// fallback provider IDs to try when the primary is unavailable.
@@ -411,6 +412,7 @@ func Start(cfg Config) (*Server, error) {
 	// its zero value.
 	var configProviderDefs map[string]config.ProviderConfig
 	var providerRoot string
+	var persistence config.PersistenceConfig
 	providerFallbacksEnabled := cfg.ProviderFallbacksEnabled
 	repoSetupEnabled := true
 	repoSetupConfigPath := ".bridgectl.yaml"
@@ -441,9 +443,7 @@ func Start(cfg Config) (*Server, error) {
 			repoSetupConfigPath = fileCfg.RepoSetup.ConfigPath
 			repoSetupDefaultTimeout = config.ParseDuration(fileCfg.RepoSetup.DefaultTimeout, repoSetupDefaultTimeout)
 			repoSetupMaxTimeout = config.ParseDuration(fileCfg.RepoSetup.MaxTimeout, repoSetupMaxTimeout)
-			if cfg.DBPath == "" && fileCfg.Persistence.DBPath != "" {
-				cfg.DBPath = fileCfg.Persistence.DBPath
-			}
+			persistence = fileCfg.Persistence
 			if cfg.RedactPatterns == nil && len(fileCfg.Logging.RedactPatterns) > 0 {
 				cfg.RedactPatterns = fileCfg.Logging.RedactPatterns
 			}
@@ -568,10 +568,22 @@ func Start(cfg Config) (*Server, error) {
 	if stateDir == "" {
 		stateDir = StateDir()
 	}
+	if !cfg.DBPathSet && cfg.DBPath == "" {
+		cfg.DBPath = persistence.SessionPath(stateDir)
+	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create state dir %q: %w", stateDir, err)
 	}
 
+	if cfg.DBPath == filepath.Join(stateDir, "supervision", "sessions.db") {
+		if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0700); err != nil {
+			return nil, fmt.Errorf("create private session directory: %w", err)
+		}
+		info, err := os.Lstat(filepath.Dir(cfg.DBPath))
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+			return nil, errors.New("the supervision directory must be private (chmod 700)")
+		}
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		level := slog.LevelWarn
@@ -797,9 +809,15 @@ func Start(cfg Config) (*Server, error) {
 	}
 
 	// Supervisor options: persistence store when DBPath is set.
+	var journal *bridge.BoltSessionStore
 	var supOpts []bridge.SupervisorOption
 	supOpts = append(supOpts, bridge.WithRepoSetupRunner(repoSetupRunner))
 	supOpts = append(supOpts, bridge.WithStartGate(func() error {
+		if journal != nil {
+			if err := journal.Ready(); err != nil {
+				return err
+			}
+		}
 		active, err := UpdateLeaseActive(stateDir)
 		if err != nil {
 			return fmt.Errorf("check update lease: %w", err)
@@ -812,11 +830,14 @@ func Start(cfg Config) (*Server, error) {
 	var store bridge.SessionStore
 	if cfg.DBPath != "" {
 		var err error
-		store, err = bridge.NewBoltSessionStore(cfg.DBPath)
+		journal, err = bridge.OpenSessionStore(cfg.DBPath, bridge.StoreLimits{MaxBytes: persistence.MaxBytes, RetentionDays: persistence.RetentionDays, ChunkBytes: persistence.ChunkStorageBytes})
 		if err != nil {
 			return nil, fmt.Errorf("open session store %q: %w", cfg.DBPath, err)
 		}
+		store = journal
 		supOpts = append(supOpts, bridge.WithStore(store))
+	} else if controlCfg.Endpoint != "" {
+		logger.Warn("durable agent writes disabled; inspect bridgectl server persistence and opt in with --enable before a planned restart")
 	}
 	reporting := &reportingObservers{}
 	observer, telemetryErr := newTelemetryObserver(telemetryCfg, stateDir, cfg.Version, logger)

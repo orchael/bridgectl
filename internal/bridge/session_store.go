@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -66,16 +70,39 @@ func (s *BoltSessionStore) LoadChunkPage(sessionID string, after uint64, maxByte
 // store). Each session is stored as a JSON-encoded SessionInfo keyed by its
 // session ID inside the "sessions" bucket.
 type BoltSessionStore struct {
-	db *bolt.DB
+	db        *bolt.DB
+	limits    StoreLimits
+	failed    atomic.Bool
+	writeMu   sync.Mutex // latch commit errors before admitting another writer
+	nextSweep time.Time  // serialized by bbolt's writer lock
+	file      os.FileInfo
+	path      string
 }
 
 // NewBoltSessionStore opens (or creates) a bbolt database at path and
 // ensures the sessions and chunks buckets exist.
 func NewBoltSessionStore(path string) (*BoltSessionStore, error) {
-	db, err := bolt.Open(path, 0600, nil)
+	return OpenSessionStore(path, StoreLimits{})
+}
+
+func OpenSessionStore(path string, limits StoreLimits) (*BoltSessionStore, error) {
+	if err := limits.defaults(); err != nil {
+		return nil, err
+	}
+	if err := CheckSessionStorage(path, limits); err != nil {
+		return nil, err
+	}
+	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second, OpenFile: privateFile})
 	if err != nil {
 		return nil, fmt.Errorf("open session store %q: %w", path, err)
 	}
+	db.AllocSize = 0 // no speculative file growth beyond the transaction
+	file, err := os.Lstat(path)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	store := &BoltSessionStore{db: db, limits: limits, file: file, path: path}
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if _, err := tx.CreateBucketIfNotExists(sessionsBucket); err != nil {
 			return err
@@ -111,7 +138,11 @@ func NewBoltSessionStore(path string) (*BoltSessionStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create store buckets: %w", err)
 	}
-	return &BoltSessionStore{db: db}, nil
+	if err := store.update(func(*bolt.Tx) error { return nil }); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
 }
 
 // Save writes (or overwrites) the session info for info.SessionID.
@@ -120,7 +151,11 @@ func (s *BoltSessionStore) Save(info SessionInfo) error {
 	if err != nil {
 		return fmt.Errorf("marshal session %q: %w", info.SessionID, err)
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	if len(data) > maxRecordBytes {
+		s.failed.Store(true)
+		return ErrStorageFull
+	}
+	return s.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(sessionsBucket).Put([]byte(info.SessionID), data)
 	})
 }
@@ -137,7 +172,16 @@ func (s *BoltSessionStore) SaveChunk(sessionID string, chunk OutputChunk) error 
 	if err != nil {
 		return fmt.Errorf("marshal chunk seq=%d: %w", chunk.Seq, err)
 	}
-	return s.db.Batch(func(tx *bolt.Tx) error {
+	if len(data) > maxRecordBytes {
+		s.failed.Store(true)
+		return ErrStorageFull
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		if s.limits.ChunkBytes > 0 {
+			if err := accountChunk(tx, sessionID, chunk.Seq, len(data), s.limits.ChunkBytes); err != nil {
+				return err
+			}
+		}
 		return tx.Bucket(chunksBucket).Put(chunkKey(sessionID, chunk.Seq), data)
 	})
 }
@@ -178,5 +222,6 @@ func (s *BoltSessionStore) LoadAll() ([]SessionInfo, error) {
 
 // Close closes the underlying database.
 func (s *BoltSessionStore) Close() error {
+	s.failed.Store(true)
 	return s.db.Close()
 }

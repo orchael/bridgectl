@@ -16,7 +16,8 @@ func TestInteractionReceiptSurvivesReconnectWithoutResending(t *testing.T) {
 	calls := 0
 	var late bool
 	org, install, session := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	cfg := Config{CommandPath: t.TempDir(), Credential: "test-credential",
+	healthy := true
+	cfg := Config{CommandPath: t.TempDir(), Credential: "test-credential", JournalReady: func() bool { return healthy },
 		AgentReadFunc:   func(context.Context, string, json.RawMessage) (json.RawMessage, string) { return nil, "unsupported" },
 		AgentPromptFunc: func(context.Context, json.RawMessage) (json.RawMessage, string) { return nil, "unsupported" },
 		AgentInteractionFunc: func(ctx context.Context, method string, raw json.RawMessage) (json.RawMessage, string) {
@@ -46,6 +47,11 @@ func TestInteractionReceiptSurvivesReconnectWithoutResending(t *testing.T) {
 	params, _ := json.Marshal(map[string]string{"sessionId": session, "taskId": "task-1", "promptId": uuid.NewString(),
 		"turnId": "turn-1", "requestId": "request-1", "revision": "2", "digest": strings.Repeat("a", 64), "idempotencyKey": key, "decision": "approve_once"})
 	req := agentReadRequest{ID: uuid.NewString(), Method: "DecideAgentApproval", Deadline: time.Now().Add(5 * time.Second), Params: params}
+	healthy = false
+	if c.canPrompt() || c.canInteract() || c.agentInteraction(context.Background(), req).Code == "" || calls != 0 {
+		t.Fatal("unhealthy journal permitted an interaction")
+	}
+	healthy = true
 	if reply := c.agentInteraction(context.Background(), req); reply.Code != "" || !strings.Contains(string(reply.Result), "delivery_unknown") || calls != 1 {
 		t.Fatalf("first dispatch: %+v calls=%d", reply, calls)
 	}

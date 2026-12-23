@@ -2381,3 +2381,15 @@ func (ms *managedSession) refreshActiveTurnLocked() {
 		ms.info.ActiveTurnID = ms.terminalTurn.turnID
 	}
 }
+
+// JournalReady rechecks storage at negotiation and admission, including after
+// a failed commit on a long-lived connection.
+func (s *Supervisor) JournalReady() bool {
+	if s == nil || s.store == nil {
+		return false
+	}
+	if store, ok := s.store.(interface{ Ready() error }); ok {
+		return store.Ready() == nil
+	}
+	return true
+}

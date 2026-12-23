@@ -307,15 +307,26 @@ func (p ProviderConfig) ShouldValidateStartup() bool {
 }
 
 type PersistenceConfig struct {
-	// DBPath is the path to the bbolt database file used to persist session
-	// metadata and PTY output chunks across daemon restarts. An empty string
-	// disables persistence.
-	DBPath string `yaml:"db_path"`
-	// ChunkStorageBytes is the soft upper bound on total chunk bytes stored per
-	// session in the database. 0 means unlimited (the default). Enforcement is
-	// planned for a future release; this field is reserved for configuration
-	// compatibility.
-	ChunkStorageBytes int `yaml:"chunk_storage_bytes"`
+	Enabled           *bool   `yaml:"enabled,omitempty"`
+	DBPath            *string `yaml:"db_path,omitempty"`
+	MaxBytes          int64   `yaml:"max_bytes,omitempty"`
+	RetentionDays     int     `yaml:"retention_days,omitempty"`
+	ChunkStorageBytes int     `yaml:"chunk_storage_bytes,omitempty"`
+}
+
+// SessionPath preserves the legacy empty-string opt-out and custom paths.
+// A missing section in a pre-existing config never opts the operator in.
+func (p PersistenceConfig) SessionPath(stateDir string) string {
+	if p.Enabled != nil && !*p.Enabled {
+		return ""
+	}
+	if p.DBPath != nil {
+		return *p.DBPath
+	}
+	if p.Enabled == nil {
+		return ""
+	}
+	return filepath.Join(stateDir, "supervision", "sessions.db")
 }
 
 type LoggingConfig struct {
