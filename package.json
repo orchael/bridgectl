@@ -20,7 +20,7 @@
     "@eslint/js": "^10.0.1",
     "eslint": "^10.16.0",
     "globals": "^17.14.0",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.76.0"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.337",
