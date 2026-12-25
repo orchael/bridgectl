@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">Installation | Bridgectl</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://orchael.github.io/bridgectl/getting-started/installation"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Installation | Bridgectl"><meta data-rh="true" name="description" content="apt (Ubuntu)"><meta data-rh="true" property="og:description" content="apt (Ubuntu)"><link data-rh="true" rel="canonical" href="https://orchael.github.io/bridgectl/getting-started/installation"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/getting-started/installation" hreflang="en"><link data-rh="true" rel="alternate" href="https://orchael.github.io/bridgectl/getting-started/installation" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Installation","item":"https://orchael.github.io/bridgectl/getting-started/installation"}]}</script><link rel="stylesheet" href="/bridgectl/assets/css/styles.4c9ca108.css">
-<script src="/bridgectl/assets/js/runtime~main.67ec97cb.js" defer="defer"></script>
+<script src="/bridgectl/assets/js/runtime~main.09f85769.js" defer="defer"></script>
 <script src="/bridgectl/assets/js/main.1471c1b7.js" defer="defer"></script>
 </head>
 <body>
@@ -19,7 +19,10 @@
 ships <code>bridgectl.service</code> as a user unit, with <code>bridge.service</code> retained as an
 alias for older installations. Enable one name only. The unit loads
 <code>~/.config/bridgectl/agents.env</code> when present; managed hosts can add user
-drop-ins for additional configuration and credentials.</p>
+drop-ins for additional configuration and credentials.
+The packaged unit limits total service memory, including agent processes, to
+4 GiB. Hosts with less memory or different session capacity needs can set a
+user-specific limit with <code>systemctl --user set-property bridgectl.service MemoryMax=&lt;size&gt;</code>; this takes effect immediately and persists across restarts.</p>
 <p>If you configure AWS secrets for agent sessions, install
 <a href="https://github.com/markcallen/env-secrets" target="_blank" rel="noopener noreferrer" class=""><code>env-secrets</code></a> for the same login
 user (<code>npm install -g env-secrets</code>) and make sure its executable is on the
