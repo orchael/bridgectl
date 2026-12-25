@@ -16,7 +16,7 @@ WatchdogSec=30s
 
 # Resource caps to prevent a runaway RPC flood from taking down the OS.
 LimitNOFILE=65536
-MemoryMax=512M
+MemoryMax=4G
 CPUQuota=50%
 
 [Install]

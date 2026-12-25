@@ -61,6 +61,7 @@ docker run -d \
     test -f /usr/lib/systemd/user/bridgectl.service
     test \"\$(readlink /usr/lib/systemd/user/bridge.service)\" = bridgectl.service
     grep -Fxq \"EnvironmentFile=-%h/.config/bridgectl/agents.env\" /usr/lib/systemd/user/bridgectl.service
+    grep -Fxq \"MemoryMax=4G\" /usr/lib/systemd/user/bridgectl.service
     /usr/bin/bridgectl server start --direct --config /etc/bridgectl/bridge.yaml >/tmp/bridge.log 2>&1 &
     bridge_pid=\$!
     for i in \$(seq 1 15); do
