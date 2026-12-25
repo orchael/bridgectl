@@ -65,6 +65,8 @@ type ResponseClient struct {
 	questionID         string
 	pendingDetail      *bridge.AgentPendingRequest
 	approval           bool
+	exactApproval      bool
+	approvalReason     string
 	submitted          bool
 	remoteSubmitted    bool
 	remoteDecision     string
@@ -259,10 +261,14 @@ func (c *ResponseClient) Decide(ctx context.Context, pendingID, decision string)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.decideLocked(ctx, pendingID, decision, false)
+}
+
+func (c *ResponseClient) decideLocked(ctx context.Context, pendingID, decision string, exact bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.closed || c.journalFailed || !c.approval || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
+	if c.closed || c.journalFailed || (exact && !c.exactApproval) || (!exact && !c.approval) || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
 		return bridge.ErrPendingRequestMismatch
 	}
 	if !c.markRemoteAnswered() {

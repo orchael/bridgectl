@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"time"
 
 	"github.com/orchael/bridgectl/internal/bridge"
@@ -47,12 +46,11 @@ func (c *ResponseClient) captureApprovalLocked(env envelope, p commandApprovalPa
 			c.rejectDecision = "decline"
 		}
 	}
-	scope, _ := json.Marshal(map[string]json.RawMessage{"networkApprovalContext": p.Network, "additionalPermissions": p.Permissions,
-		"commandActions": p.CommandActions, "proposedExecpolicyAmendment": p.ProposedAmendment})
+	scope := approvalScope(p)
 	if len(scope) <= 16384 {
-		detail.PermissionScope = string(scope)
+		detail.PermissionScope = scope
 	}
-	if c.approval && len(scope) <= 16384 {
+	if c.exactApproval && len(scope) <= 16384 {
 		detail.AvailableDecisions = []string{"approve_once", "reject"}
 	}
 	c.pendingDetail = detail
@@ -74,10 +72,10 @@ func (c *ResponseClient) GetPendingRequest() *bridge.AgentPendingRequest {
 
 func (c *ResponseClient) DecideExact(ctx context.Context, requestID string, revision uint64, digest, decision string) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	detail := c.pendingDetail
 	rejectDecision := c.rejectDecision
-	valid := detail != nil && detail.Type == bridge.PendingRequestApproval && detail.ID == requestID && detail.Revision == revision && detail.Digest == digest
-	c.mu.Unlock()
+	valid := c.exactApproval && detail != nil && detail.Type == bridge.PendingRequestApproval && detail.ID == requestID && detail.Revision == revision && detail.Digest == digest
 	if !valid {
 		return bridge.ErrStaleAgentRequest
 	}
@@ -92,7 +90,7 @@ func (c *ResponseClient) DecideExact(ctx context.Context, requestID string, revi
 	default:
 		return bridge.ErrInvalidResponse
 	}
-	return c.Decide(ctx, requestID, decision)
+	return c.decideLocked(ctx, requestID, decision, true)
 }
 
 func (c *ResponseClient) AnswerExact(ctx context.Context, requestID string, revision uint64, digest string, answers []string) error {

@@ -24,13 +24,14 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 		SessionId: "session", Command: "printf 'first\\n'\nprintf 'second\\n'", WorkingDirectory: "/repo", PermissionScope: "single_command",
 		AvailableDecisions: []string{"approve_once", "reject"}}
 	for _, tc := range []struct {
-		name, command string
-		complete      bool
+		name, command, reason string
+		complete              bool
 	}{
-		{"multiline", base.Command, true},
-		{"secret", "TOKEN=example-secret\ncat file", false},
-		{"terminal escape", "printf hi\x1b[31m", false},
-		{"oversized", strings.Repeat("x", pendingDetailLimit+1), false},
+		{"multiline", base.Command, "", true},
+		{"long structured", strings.Repeat("printf 'synthetic'\n", 180), "", true},
+		{"secret", "TOKEN=example-secret\ncat file", "redacted_detail", false},
+		{"terminal escape", "printf hi\x1b[31m", "redacted_detail", false},
+		{"oversized", strings.Repeat("x", pendingDetailLimit+1), "detail_oversized", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			copy := proto.CloneOf(base)
@@ -44,18 +45,28 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 					Command   string   `json:"command"`
 					Decisions []string `json:"availableDecisions"`
 				} `json:"request"`
-				Complete bool `json:"complete"`
+				Complete   bool   `json:"complete"`
+				ReasonCode string `json:"reasonCode"`
 			}
 			if err := json.Unmarshal(raw, &display); err != nil {
 				t.Fatal(err)
 			}
-			if tc.complete && display.Request.Command != base.Command {
+			if display.ReasonCode != tc.reason {
+				t.Fatalf("reason code = %q, want %q", display.ReasonCode, tc.reason)
+			}
+			if tc.complete && display.Request.Command != tc.command {
 				t.Fatalf("multiline command changed: %q", display.Request.Command)
 			}
 			if !tc.complete && (display.Complete || len(display.Request.Decisions) > 0 || strings.Contains(string(raw), "example-secret")) {
 				t.Fatalf("unsafe details were offered")
 			}
 		})
+	}
+	missing := proto.CloneOf(base)
+	missing.AvailableDecisions = nil
+	raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: missing})
+	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"provider_decision_unavailable"`) {
+		t.Fatalf("missing provider decision became actionable: %s %v %v", raw, complete, err)
 	}
 }
 
@@ -235,7 +246,13 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 	if _, code := mutate(ctx, "DecideAgentApproval", params(approval)); code != "incomplete_request" || p.decisions != 0 {
 		t.Fatalf("redacted approval: %s calls=%d", code, p.decisions)
 	}
-	p.pending.Command = "printf one\nprintf two"
+	p.pending.Command = strings.Repeat("printf 'synthetic'\n", 180)
+	p.pending.PermissionScope = `{"commandActions":null,"proposedExecpolicyAmendment":null,"networkApprovalContext":null,"additionalPermissions":null}`
+	display, readCode := newAgentReadFunc(rpc, sup)(ctx, "GetAgentPendingRequest", json.RawMessage(`{"sessionId":"`+id+`"}`))
+	if readCode != "" || !strings.Contains(string(display), `"complete":true`) || !strings.Contains(string(display), "printf 'synthetic'\\n") ||
+		!strings.Contains(string(display), "networkApprovalContext") || !strings.Contains(string(display), `"workingDirectory":"/repo"`) {
+		t.Fatalf("long approval disclosure incomplete: %s %s", readCode, display)
+	}
 	p.ackApproval = true
 	if raw, code := burstOne()(ctx, "DecideAgentApproval", params(approval)); code != "" || !strings.Contains(string(raw), `"providerAcknowledged":true`) || p.decisions != 1 {
 		t.Fatalf("exact approval: %s %s calls=%d", code, raw, p.decisions)

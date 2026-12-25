@@ -34,10 +34,81 @@ func TestApprovalIdentityBindsCompleteRequest(t *testing.T) {
 	}
 }
 
+func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
+	base := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/synthetic/repo",
+		Command: strings.Repeat("printf 'synthetic'\n", 180), AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"cancel"`)}}
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*commandApprovalParams)
+		raw          string
+	}{
+		{name: "complete long review"},
+		{name: "command at byte limit", change: func(p *commandApprovalParams) { p.Command = strings.Repeat("x", 8192) }},
+		{name: "decline offered", change: func(p *commandApprovalParams) {
+			p.AvailableDecisions = []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"decline"`)}
+		}},
+		{name: "known empty scope", change: func(p *commandApprovalParams) { p.CommandActions = json.RawMessage(`[]`) }},
+		{name: "unknown command action", reason: "unknown_scope", change: func(p *commandApprovalParams) {
+			p.CommandActions = json.RawMessage(`["synthetic action"]`)
+		}},
+		{name: "unknown policy amendment", reason: "unknown_scope", change: func(p *commandApprovalParams) {
+			p.ProposedAmendment = json.RawMessage(`["synthetic policy hint"]`)
+		}},
+		{name: "no offered decision", reason: "provider_decision_unavailable", change: func(p *commandApprovalParams) { p.AvailableDecisions = nil }},
+		{name: "persistent only", reason: "provider_decision_unavailable", change: func(p *commandApprovalParams) {
+			p.AvailableDecisions = []json.RawMessage{json.RawMessage(`"acceptForSession"`)}
+		}},
+		{name: "unknown offered decision", reason: "provider_decision_unavailable", change: func(p *commandApprovalParams) {
+			p.AvailableDecisions = []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"cancel"`), json.RawMessage(`"futureGrant"`)}
+		}},
+		{name: "redacted command", reason: "redacted_detail", change: func(p *commandApprovalParams) { p.Command += "TOKEN=example-secret" }},
+		{name: "redacted justification", reason: "redacted_detail", change: func(p *commandApprovalParams) {
+			p.Reason = "TOKEN=example-secret"
+		}},
+		{name: "redacted working directory", reason: "redacted_detail", change: func(p *commandApprovalParams) {
+			p.Cwd = "/tmp/TOKEN=example-secret"
+		}},
+		{name: "oversized command", reason: "detail_oversized", change: func(p *commandApprovalParams) { p.Command = strings.Repeat("x", 8193) }},
+		{name: "invalid command", reason: "invalid_command", change: func(p *commandApprovalParams) { p.Command += "\x00" }},
+		{name: "relative working directory", reason: "invalid_working_directory", change: func(p *commandApprovalParams) { p.Cwd = "relative/repo" }},
+		{name: "unknown network", reason: "unknown_scope", change: func(p *commandApprovalParams) {
+			p.Network = json.RawMessage(`{"host":"github.com","protocol":"https","extra":true}`)
+		}},
+		{name: "additional permissions", reason: "unknown_scope", change: func(p *commandApprovalParams) { p.Permissions = json.RawMessage(`{"network":"all"}`) }},
+		{name: "unknown field", reason: "unknown_request_field", raw: `{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","cwd":"/repo","futureScope":"all"}`},
+		{name: "duplicate field", reason: "malformed_request", raw: `{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","command":"printf y","cwd":"/repo"}`},
+		{name: "deeply nested", reason: "malformed_request", raw: `{"commandActions":` + strings.Repeat("[", 65) + `0` + strings.Repeat("]", 65) + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base
+			if tc.change != nil {
+				tc.change(&p)
+			}
+			raw := mustJSON(p)
+			if tc.raw != "" {
+				raw = json.RawMessage(tc.raw)
+			}
+			env := envelope{ID: json.RawMessage(`42`), Method: methodItemCommandExecApproval, Params: raw}
+			if got := exactApprovalReason(env, p); got != tc.reason {
+				t.Fatalf("reason = %q, want %q", got, tc.reason)
+			}
+			if tc.reason == "" && approvalSupported(env, p) {
+				t.Fatal("long request became legacy-summary actionable")
+			}
+		})
+	}
+	short := base
+	short.Command = "printf x"
+	env := envelope{ID: json.RawMessage(`42`), Method: methodItemCommandExecApproval, Params: mustJSON(short)}
+	if !approvalSupported(env, short) || exactApprovalReason(env, short) != "" {
+		t.Fatal("short legacy approval regressed")
+	}
+}
+
 // MAR-66: decisions are bound to a specific RPC, never PTY input or an item
 // that may have more than one approval request during its lifetime.
 func TestProxyStructuredApproval(t *testing.T) {
-	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
+	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-no-decisions", "long-redacted", "long-unknown-scope", "long-oversized", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -80,6 +151,21 @@ func TestProxyStructuredApproval(t *testing.T) {
 				p["additionalPermissions"] = map[string]any{"network": map[string]any{"enabled": true}}
 			case "long":
 				p["command"] = string(make([]byte, 600))
+			case "long-safe":
+				p["command"] = strings.Repeat("printf 'synthetic'\n", 180)
+				p["availableDecisions"] = []string{"accept", "cancel"}
+			case "long-no-decisions":
+				p["command"] = strings.Repeat("printf 'synthetic'\n", 180)
+			case "long-redacted":
+				p["command"] = strings.Repeat("printf 'synthetic'\n", 180) + "TOKEN=example-secret"
+				p["availableDecisions"] = []string{"accept", "cancel"}
+			case "long-unknown-scope":
+				p["command"] = strings.Repeat("printf 'synthetic'\n", 180)
+				p["additionalPermissions"] = map[string]any{"network": "all"}
+				p["availableDecisions"] = []string{"accept", "cancel"}
+			case "long-oversized":
+				p["command"] = strings.Repeat("x", 17000)
+				p["availableDecisions"] = []string{"accept", "cancel"}
 			case "restricted":
 				p["availableDecisions"] = []string{"cancel"}
 			}
@@ -94,9 +180,24 @@ func TestProxyStructuredApproval(t *testing.T) {
 				return
 			}
 			update := <-client.Updates
-			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network"
+			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network" || kind == "long-safe"
 			if update.Pending == nil || update.Evidence.Capability.StructuredApprovalSupported != capable {
 				t.Fatalf("bad capability: %+v", update)
+			}
+			if kind == "long-safe" {
+				detail := client.GetPendingRequest()
+				if len(update.Pending.Summary) > summaryCap || detail == nil || detail.Command != p["command"] || detail.WorkingDirectory != "/tmp" || detail.PermissionScope == "" || len(detail.AvailableDecisions) != 2 {
+					t.Fatalf("incomplete exact review: pending=%+v detail=%+v", update.Pending, detail)
+				}
+				if err := client.Decide(ctx, update.Pending.ID, "accept"); err == nil {
+					t.Fatal("long command accepted through summary-only response")
+				}
+				if err := client.DecideExact(ctx, detail.ID, detail.Revision, "stale", "approve_once"); err == nil {
+					t.Fatal("stale digest accepted")
+				}
+				if err := client.DecideExact(ctx, detail.ID, detail.Revision+1, detail.Digest, "approve_once"); err == nil {
+					t.Fatal("stale revision accepted")
+				}
 			}
 			if kind == "accept" {
 				found := false
@@ -131,7 +232,12 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if kind == "cancel" {
 				decision = "cancel"
 			}
-			err = client.Decide(ctx, id, decision)
+			if kind == "long-safe" {
+				detail := client.GetPendingRequest()
+				err = client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, "approve_once")
+			} else {
+				err = client.Decide(ctx, id, decision)
+			}
 			if !capable || kind == "resolved" || kind == "local" {
 				if err == nil {
 					t.Fatal("unsupported/resolved accepted")
@@ -147,6 +253,12 @@ func TestProxyStructuredApproval(t *testing.T) {
 			}
 			if err := client.Decide(ctx, id, decision); err == nil {
 				t.Fatal("duplicate accepted")
+			}
+			if kind == "long-safe" {
+				detail := client.GetPendingRequest()
+				if detail != nil {
+					t.Fatal("answered request still available for exact replay")
+				}
 			}
 			if kind == "racing-after-resolve" {
 				// Codex resolves the request (clearing the current pending one)

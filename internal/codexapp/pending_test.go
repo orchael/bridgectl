@@ -10,10 +10,10 @@ import (
 )
 
 func TestPendingApprovalExposesExactScopeAndRejectsChangedDigest(t *testing.T) {
-	params := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Command: "python3 -c 'print(1)'", Cwd: "/repo"}
+	params := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Command: "python3 -c 'print(1)'", Cwd: "/repo", AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"cancel"`)}}
 	env := envelope{Method: methodItemCommandExecApproval, ID: mustJSON(42), Params: mustJSON(params)}
 	pending := approvalPending(env, params)
-	client := &ResponseClient{sessionID: "session", state: observerState{threadID: "thread", pending: pending}, approval: true, activeTaskID: "task", activePromptID: "prompt", turnID: "turn"}
+	client := &ResponseClient{sessionID: "session", state: observerState{threadID: "thread", pending: pending}, approval: true, exactApproval: true, activeTaskID: "task", activePromptID: "prompt", turnID: "turn"}
 	client.captureApprovalLocked(env, params)
 	detail := client.GetPendingRequest()
 	if detail == nil || detail.ID != pending.ID || detail.Command != params.Command || detail.WorkingDirectory != "/repo" || detail.Digest == "" || len(detail.AvailableDecisions) != 2 {
@@ -62,7 +62,7 @@ func TestApprovalAllowsOneTimeAcceptWithSeparatePolicyHint(t *testing.T) {
 	if !approvalSupported(env, p) {
 		t.Fatal("one-time accept was suppressed by an optional persistent-policy hint")
 	}
-	client := &ResponseClient{sessionID: "s", state: observerState{threadID: "thread", pending: approvalPending(env, p)}, approval: true}
+	client := &ResponseClient{sessionID: "s", state: observerState{threadID: "thread", pending: approvalPending(env, p)}, approval: true, exactApproval: true}
 	client.captureApprovalLocked(env, p)
 	if client.rejectDecision != "decline" {
 		t.Fatalf("reject maps to %q", client.rejectDecision)

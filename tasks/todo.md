@@ -958,3 +958,23 @@ Evidence: `TestEnsurePKI_StepCASwitch` failed for URL and root changes before th
 PR #284 CI follow-up: Codecov patch coverage was 47.61% against a 50% gate despite all Go tests and lint passing. Added focused checks that an unreadable configured root, saved bundle, or CA URL record fails startup, covering the error branches introduced by this change. Re-run CI after pushing.
 
 PR #284 review follow-up: Two gaps remained in the switch check. A root dropped from the middle or end of the configured file left the bundle's leading bytes unchanged, so the removal read as no change and both the stale root and a certificate issued under it survived; the check now compares the full set of certificate fingerprints, recorded in `.pki-step-ca-roots` and reconstructed from the trust bundle (minus the local management CA) for older material. Installing a new generation also renamed certificate, key, and bundle independently, so a failure after the first rename left a mismatched pair with the previous generation already gone; the three now move as a unit through a backup directory inside `certsDir`, with rollback on failure and the backup preserved and named in the error if the rollback itself fails. Adjusted the unreadable-URL-record case, which only reaches the URL read once the root set matches. `make fmt`, `golangci-lint run ./internal/localserver/...`, and `go test -race ./internal/localserver/` passed; the two `internal/reposetup` failures and the `codex-app-server` failure in the full run are load-sensitive/environmental and reproduce independently of this change.
+# Issue #361: bounded exact remote approval review (2026-12-25)
+
+Mode: Owner-authorized isolated P0 candidate. Baseline: `origin/main`
+`349e16c5fc4457d8aae5d5d32bf8d00a4790a1d3`. Separate from the delegated
+policy runtime worktree and all Crew #56 work.
+
+- [x] Reproduce the 200-byte legacy summary limit with synthetic multiline commands.
+- [x] Keep summary-only decisions unavailable for long commands while exposing a
+  complete bounded request through authenticated, session-scoped exact review.
+- [x] Require explicit provider one-time decisions, complete known scope, exact
+  ID/revision/digest binding, and fail-closed stale/replay behavior.
+- [x] Add deterministic positive, negative, malformed, redacted, oversized,
+  unknown-scope and legacy compatibility tests with safe reason codes.
+- [x] Run focused and full affected-package race tests, vet and lint offline.
+- [x] Confirm feature-branch workflows have no deploy or inference trigger;
+  prepare the draft candidate for review.
+
+Remaining gate: real end-to-end human display and native provider acknowledgement
+with an authorized development session. No activation or live permission change
+is included in this task.
