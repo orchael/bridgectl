@@ -1,14 +1,19 @@
 package codexapp
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/telemetry"
 )
 
 type commandApprovalParams struct {
@@ -205,4 +210,136 @@ func approvalSupported(env envelope, p commandApprovalParams) bool {
 		}
 	}
 	return true
+}
+
+// exactApprovalReason is independent of the 200-byte legacy label. The exact
+// path is usable only when the provider's complete, unredacted request fits
+// Bridge's structured display and offers a one-time decision explicitly.
+func exactApprovalReason(env envelope, p commandApprovalParams) string {
+	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" {
+		return "unsupported_request"
+	}
+	if len(env.Params) > 24*1024 || len(p.Command) > 8192 || len(p.Cwd) > 2048 || len(p.Reason) > 2048 {
+		return "detail_oversized"
+	}
+	if !uniqueJSON(env.Params) {
+		return "malformed_request"
+	}
+	decoder := json.NewDecoder(bytes.NewReader(env.Params))
+	decoder.DisallowUnknownFields()
+	var parsed commandApprovalParams
+	if decoder.Decode(&parsed) != nil || decoder.Decode(new(any)) != io.EOF {
+		return "unknown_request_field"
+	}
+	if bridge.ValidateResponse(p.Command) != nil {
+		return "invalid_command"
+	}
+	if bridge.ValidateResponse(p.Cwd) != nil || !filepath.IsAbs(p.Cwd) || strings.ContainsAny(p.Cwd, "\n\t") {
+		return "invalid_working_directory"
+	}
+	if _, ok := parseNetworkContext(p.Network); !ok || (len(p.Permissions) > 0 && string(p.Permissions) != "null") {
+		return "unknown_scope"
+	}
+	for _, raw := range []json.RawMessage{p.CommandActions, p.ProposedAmendment} {
+		if len(raw) > 0 && string(raw) != "null" && string(raw) != "[]" {
+			return "unknown_scope"
+		}
+	}
+	scope := approvalScope(p)
+	if len(scope) > 8192 {
+		return "detail_oversized"
+	}
+	if !exactDisplayText(p.Command) || !exactDisplayText(p.Cwd) || !exactDisplayText(p.Reason) || !exactDisplayText(scope) {
+		return "redacted_detail"
+	}
+	accept, reject := false, false
+	for _, raw := range p.AvailableDecisions {
+		switch string(raw) {
+		case `"accept"`:
+			accept = true
+		case `"cancel"`, `"decline"`:
+			reject = true
+		case `"acceptForSession"`:
+			// Offered by Codex, but never exposed as a remote decision.
+		default:
+			return "provider_decision_unavailable"
+		}
+	}
+	if !accept || !reject {
+		return "provider_decision_unavailable"
+	}
+	return ""
+}
+
+func approvalScope(p commandApprovalParams) string {
+	scope, _ := json.Marshal(map[string]json.RawMessage{"networkApprovalContext": p.Network, "additionalPermissions": p.Permissions,
+		"commandActions": p.CommandActions, "proposedExecpolicyAmendment": p.ProposedAmendment})
+	return string(scope)
+}
+
+func exactDisplayText(value string) bool {
+	if !utf8.ValidString(value) || telemetry.DefaultRedactor(value) != value {
+		return false
+	}
+	for _, r := range value {
+		if r == utf8.RuneError || unicode.Is(unicode.Cf, r) || (unicode.IsControl(r) && r != '\n' && r != '\t') {
+			return false
+		}
+	}
+	return true
+}
+
+// JSON's last-key-wins decoding could make the displayed scope differ from
+// provider bytes. Reject duplicate keys at every nesting level.
+func uniqueJSON(raw []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if uniqueJSONValue(decoder, 0) != nil {
+		return false
+	}
+	return decoder.Decode(new(any)) == io.EOF
+}
+
+func uniqueJSONValue(decoder *json.Decoder, depth int) error {
+	if depth > 64 {
+		return errors.New("JSON nesting exceeds review bound")
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]struct{}{}
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return errors.New("invalid JSON key")
+			}
+			if _, exists := seen[key]; exists {
+				return errors.New("duplicate JSON key")
+			}
+			seen[key] = struct{}{}
+			if err := uniqueJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for decoder.More() {
+			if err := uniqueJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return errors.New("invalid JSON delimiter")
+	}
+	_, err = decoder.Token()
+	return err
 }

@@ -25,7 +25,7 @@ const pendingDetailLimit = 32 * 1024
 // unsupported request shape or omitted detail disables remote decisions.
 func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, bool, error) {
 	if response.Request == nil {
-		return []byte(`{"request":null,"complete":true,"redacted":false}`), true, nil
+		return []byte(`{"request":null,"complete":true,"redacted":false,"reasonCode":""}`), true, nil
 	}
 	p := proto.CloneOf(response.Request)
 	redacted := false
@@ -78,12 +78,23 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	if !complete {
 		p.AvailableDecisions = nil
 	}
+	reasonCode := ""
+	if !complete {
+		reasonCode = "incomplete_request"
+		if len(p.AvailableDecisions) == 0 && response.Request.Type == string(bridge.PendingRequestApproval) && len(response.Request.AvailableDecisions) == 0 {
+			reasonCode = "provider_decision_unavailable"
+		}
+		if redacted {
+			reasonCode = "redacted_detail"
+		}
+	}
 	raw, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(p)
 	if err != nil {
 		return nil, false, err
 	}
 	if len(raw) > pendingDetailLimit {
 		complete = false
+		reasonCode = "detail_oversized"
 		raw, err = (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(&bridgev1.AgentPendingRequest{
 			SessionId: p.SessionId, Type: p.Type,
 		})
@@ -92,10 +103,11 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 		}
 	}
 	data, err := json.Marshal(struct {
-		Request  json.RawMessage `json:"request"`
-		Complete bool            `json:"complete"`
-		Redacted bool            `json:"redacted"`
-	}{raw, complete, redacted})
+		Request    json.RawMessage `json:"request"`
+		Complete   bool            `json:"complete"`
+		Redacted   bool            `json:"redacted"`
+		ReasonCode string          `json:"reasonCode"`
+	}{raw, complete, redacted, reasonCode})
 	return data, complete, err
 }
 

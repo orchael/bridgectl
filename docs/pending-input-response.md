@@ -95,6 +95,39 @@ and the Supervisor required provider acknowledgement, idle and one dispatch.
 
 ## Second slice: structured command approvals
 
+### Issue #361: exact review beyond the legacy summary
+
+The 200-byte pending summary is a label for legacy clients, not a review
+surface. A command whose full summary exceeds that cap remains unavailable to
+the legacy `DecideApproval` path. A separate exact path may offer
+`approve_once` and `reject` only when Codex supplies those decisions, the
+original command and absolute working directory are complete, and the complete scope
+is bounded and unchanged by redaction. Its request ID hashes the provider
+frame; revision and digest are checked again against the live frame before
+the one-time response. Provider acknowledgement remains separate from
+delivery. No policy amendment or persistent decision is sent.
+
+The exact path accepts up to 8 KiB of command, 2 KiB of working directory
+and justification, 8 KiB of serialized scope, and 24 KiB of provider params.
+It rejects duplicate or unknown provider fields, malformed input, additional
+permission profiles, unknown managed-network shapes, and nonempty command
+action or policy amendment arrays whose semantics this adapter cannot verify.
+The authenticated `get_agent_pending_request` read
+returns the full multiline command, cwd, scope, request ID, revision and
+digest. Bridge marks the display `complete=false` if it must redact a field
+or the projected request exceeds 32 KiB. The interaction dispatcher repeats
+that check before sending a decision. The human must review the entire
+`complete=true`, `redacted=false` result and authorize the exact request.
+
+The host never infers permission from length or a short label. It emits
+non-sensitive reason codes such as `provider_decision_unavailable`,
+`unknown_scope`, `redacted_detail`, `detail_oversized`, and
+`malformed_request`. Incomplete reads expose `reasonCode` and no decisions.
+Older Bridge clients that only use a summary cannot approve long requests;
+they remain local-approval only. A live Codex/Bridge end-to-end test of the
+full human display, native one-time decision and provider acknowledgement is
+still required before enabling this as an operational acceptance path.
+
 `Supervisor.DecideApproval` takes the session lock like input responses, but
 since 2026-11 it no longer requires the writer slot to be free. A structured
 decision answers Codex's original approval request rather than writing to the
@@ -111,7 +144,7 @@ The durable ledger binds the decision along with all existing command identities
 Unknown delivery is never automatically retried, and accepted transport does not
 clear pending state.
 
-The Codex relay supports only complete, bounded command-execution approval
+The legacy Codex relay supports only complete, bounded command-execution approval
 previews with a working directory. It validates owning thread, turn, item and
 original JSON-RPC request identity; the public pending ID hashes all four.
 Managed-network approvals are actionable only when `networkApprovalContext`
@@ -137,18 +170,19 @@ directory (`Needs network access: git push origin x · in /path`). Whitespace is
 collapsed and control characters removed. Everything fits the 200-byte cap: the
 command is placed first so it survives truncation, and a long working directory
 is shortened from the left (`· in …/most/specific/dir`). It never uses the actionable
-"Run once in" wording, and `structured_approval_supported` stays false, so no
-remote decision is offered. File-change and permission-grant approvals, which
-carry no command, keep the generic label. This exposes no new data: actionable
-approval summaries and the legacy v1 path already include the full command.
+"Run once in" wording. `structured_approval_supported` is true for these
+requests only when the separate exact path above supplies a complete bounded
+review with explicit provider decisions. File-change and permission-grant approvals, which
+carry no command, keep the generic label. The exact path discloses full bounded
+detail only through the authenticated session-scoped read.
 Covered by `TestApprovalSummaryAlwaysNamesTheCommand`.
 
 Issue #361 hardens the public approval identity to include a SHA-256 digest
 of the complete provider request body and method, as well as the owning thread,
 turn, item and RPC ID. If Codex revises a command or scope while reusing those
 IDs, a decision for the previous version is rejected as stale. The digest is
-only an identity binding; the full command remains available only in the live
-provider request, subject to the existing bounded summary rules.
+only an identity binding; the full command and scope are read from the live
+provider request through the bounded exact path above.
 
 New instructions now use `turn/start` only when Codex reports the thread idle.
 An active turn returns `pending_request_mismatch` instead of implicitly using

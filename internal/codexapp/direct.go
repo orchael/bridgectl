@@ -180,6 +180,7 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 		if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == c.state.threadID && len(p.Questions) == 1 && p.Questions[0].ID != "" && !p.Questions[0].IsSecret && len(env.ID) > 0 {
 			c.requestID = append(json.RawMessage(nil), env.ID...)
 			c.questionID, c.approval, c.submitted = p.Questions[0].ID, false, false
+			c.exactApproval = false
 			c.captureQuestionLocked(env, p)
 		}
 	}
@@ -189,6 +190,8 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 			c.requestID = append(json.RawMessage(nil), env.ID...)
 			c.questionID, c.submitted = "", false
 			c.approval = approvalSupported(env, p)
+			c.approvalReason = exactApprovalReason(env, p)
+			c.exactApproval = c.approvalReason == ""
 			c.captureApprovalLocked(env, p)
 		}
 	}
@@ -211,7 +214,7 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.answered", TurnID: c.turnID, RequestID: requestID})
 				}
 			}
-			c.questionID, c.pendingDetail, c.approval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, "", "", nil, true
+			c.questionID, c.pendingDetail, c.approval, c.exactApproval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, false, "", "", nil, true
 		}
 	}
 }
