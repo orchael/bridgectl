@@ -25,6 +25,10 @@ ships `bridgectl.service` as a user unit, with `bridge.service` retained as an
 alias for older installations. Enable one name only. The unit loads
 `~/.config/bridgectl/agents.env` when present; managed hosts can add user
 drop-ins for additional configuration and credentials.
+The packaged unit limits total service memory, including agent processes, to
+4 GiB. Hosts with less memory or different session capacity needs can set a
+user-specific limit with `systemctl --user set-property bridgectl.service
+MemoryMax=<size>`; this takes effect immediately and persists across restarts.
 
 If you configure AWS secrets for agent sessions, install
 [`env-secrets`](https://github.com/markcallen/env-secrets) for the same login
