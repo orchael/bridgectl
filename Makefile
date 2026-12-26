@@ -8,7 +8,7 @@ BRIDGE_CLI := $(BIN_DIR)/bridgectl
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -ldflags "-X main.version=$(VERSION)"
 GO_BUILD_FLAGS ?= -buildvcs=false
-GO_BUILD_ENV = GOCACHE="$${GOCACHE:-/tmp/go-build}" GOMODCACHE="$${GOMODCACHE:-/tmp/go-mod}"
+GO_BUILD_ENV = GOCACHE="$${GOCACHE:-/tmp/go-build}"
 CONFIG ?= config/bridge.yaml
 CHAT_TARGET ?= bridge.local:9445
 CHAT_PROVIDER ?= claude
