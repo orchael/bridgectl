@@ -32,6 +32,12 @@ func TestApprovalIdentityBindsCompleteRequest(t *testing.T) {
 	if second := approvalPending(env, changed); second == nil || second.ID == first.ID {
 		t.Fatalf("modified cwd retained approval identity: %+v", second)
 	}
+	changed = base
+	changed.Network = json.RawMessage(`{"host":"example.com","protocol":"https"}`)
+	env.Params = mustJSON(changed)
+	if second := approvalPending(env, changed); second == nil || second.ID == first.ID {
+		t.Fatalf("modified scope retained approval identity: %+v", second)
+	}
 }
 
 // MAR-66: decisions are bound to a specific RPC, never PTY input or an item
@@ -263,6 +269,70 @@ func TestApprovalSummaryAlwaysNamesTheCommand(t *testing.T) {
 	other := approvalPending(envelope{ID: json.RawMessage(`8`), Method: methodItemFileChangeApproval}, commandApprovalParams{ThreadID: "t", TurnID: "u", ItemID: "i"})
 	if other == nil || other.Summary != "Approval required in Codex" {
 		t.Fatalf("file change summary: %+v", other)
+	}
+}
+
+func TestNativeApprovalBeyondSummaryLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{"199 bytes", strings.Repeat("x", 199)},
+		{"200 bytes", strings.Repeat("x", 200)},
+		{"201 bytes", strings.Repeat("x", 201)},
+		{"utf8 beyond 200 bytes", strings.Repeat("界", 68)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: tc.command}
+			env := envelope{ID: json.RawMessage(`7`), Method: methodItemCommandExecApproval, Params: mustJSON(p)}
+			if !approvalSupported(env, p) {
+				t.Fatal("complete native approval was disabled by summary length")
+			}
+			pending := approvalPending(env, p)
+			if pending == nil || len(pending.Summary) > summaryCap || !utf8.ValidString(pending.Summary) {
+				t.Fatalf("invalid bounded summary: %+v", pending)
+			}
+			client := &ResponseClient{sessionID: "session", activeTaskID: "task", activePromptID: "prompt", turnID: "turn", approval: true, state: observerState{pending: pending}}
+			client.captureApprovalLocked(env, p)
+			detail := client.GetPendingRequest()
+			if detail == nil || detail.Command != tc.command || detail.WorkingDirectory != p.Cwd || detail.PermissionScope == "" ||
+				len(detail.AvailableDecisions) != 2 || detail.AvailableDecisions[0] != "approve_once" || detail.AvailableDecisions[1] != "reject" ||
+				detail.ID != pending.ID || detail.Revision != 1 || detail.Digest != requestDigest(env) {
+				t.Fatalf("incomplete native request: %+v", detail)
+			}
+		})
+	}
+}
+
+func TestNativeApprovalIncompleteOrHiddenScopeIsNotActionable(t *testing.T) {
+	base := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: strings.Repeat("x", 201)}
+	for _, tc := range []struct {
+		name   string
+		change func(*commandApprovalParams, *envelope)
+	}{
+		{"missing command", func(p *commandApprovalParams, _ *envelope) { p.Command = "" }},
+		{"missing cwd", func(p *commandApprovalParams, _ *envelope) { p.Cwd = "" }},
+		{"invalid cwd", func(p *commandApprovalParams, _ *envelope) { p.Cwd = "/repo\x1b[31m" }},
+		{"hidden permission", func(p *commandApprovalParams, _ *envelope) { p.Permissions = json.RawMessage(`{"filesystem":"all"}`) }},
+		{"unknown network scope", func(p *commandApprovalParams, _ *envelope) {
+			p.Network = json.RawMessage(`{"host":"example.com","protocol":"https","other":"hidden"}`)
+		}},
+		{"malformed policy hint", func(p *commandApprovalParams, _ *envelope) { p.ProposedAmendment = json.RawMessage(`{`) }},
+		{"unknown provider field", func(_ *commandApprovalParams, env *envelope) {
+			env.Params = json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","cwd":"/repo","command":"echo ok","hiddenScope":"all"}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base
+			env := envelope{ID: json.RawMessage(`7`), Method: methodItemCommandExecApproval}
+			tc.change(&p, &env)
+			if env.Params == nil {
+				env.Params, _ = json.Marshal(p)
+			}
+			if approvalSupported(env, p) {
+				t.Fatal("incomplete or hidden-scope approval became actionable")
+			}
+		})
 	}
 }
 

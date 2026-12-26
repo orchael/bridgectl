@@ -74,9 +74,8 @@ func validNetworkHost(host string) bool {
 	return true
 }
 
-// informationalSummary names a command approval Bridge cannot answer
-// remotely, so the person knows what they are attaching to approve. It never
-// uses the actionable "Run once in" wording, flattens control characters, and
+// informationalSummary names a request whose exact details must be opened.
+// It never uses the actionable "Run once in" wording, flattens control characters, and
 // fits summaryCap (Bridge's column limit). The command comes first so it
 // survives truncation; the working directory gets whatever space is left and
 // is shortened from the left, keeping the most specific path segments.
@@ -156,7 +155,13 @@ func approvalPending(env envelope, p commandApprovalParams) *bridge.PendingReque
 	sum := sha256.Sum256(mustJSON([]string{p.ThreadID, p.TurnID, p.ItemID, string(env.ID), env.Method, string(env.Params)}))
 	summary := "Approval required in Codex"
 	if approvalSupported(env, p) {
-		summary = approvalSummary(p)
+		// The registry summary is only a short label. Exact command, cwd and
+		// scope are carried by GetAgentPendingRequest for a human decision.
+		if full := approvalSummary(p); len(full) <= summaryCap && bridge.ValidateResponse(full) == nil {
+			summary = full
+		} else {
+			summary = informationalSummary(p)
+		}
 	} else if env.Method == methodItemCommandExecApproval && strings.TrimSpace(p.Command) != "" {
 		summary = informationalSummary(p)
 	}
@@ -177,14 +182,12 @@ func approvalKind(method string) bridge.PendingRequestKind {
 	}
 }
 func approvalSupported(env envelope, p commandApprovalParams) bool {
-	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" || strings.TrimSpace(p.Cwd) == "" || bridge.ValidateResponse(p.Command) != nil {
+	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" ||
+		bridge.ValidateResponse(p.Cwd) != nil || bridge.ValidateResponse(p.Command) != nil || !knownApprovalFields(env.Params) {
 		return false
 	}
-	summary := approvalSummary(p)
-	// Never offer approval of truncated commands or hidden permission scopes.
-	if len(summary) > summaryCap || bridge.ValidateResponse(summary) != nil {
-		return false
-	}
+	// Summary truncation must not discard a complete native request. The
+	// full request is inspected through the separate pending-detail channel.
 	// A managed-network request is actionable only in its exact, displayed
 	// shape (the host and protocol are in the summary). Additional permission
 	// profiles are never actionable remotely.
@@ -194,6 +197,11 @@ func approvalSupported(env envelope, p commandApprovalParams) bool {
 	if len(p.Permissions) > 0 && string(p.Permissions) != "null" {
 		return false
 	}
+	for _, raw := range []json.RawMessage{p.CommandActions, p.ProposedAmendment, p.Network, p.Permissions} {
+		if len(raw) != 0 && !json.Valid(raw) {
+			return false
+		}
+	}
 	if p.AvailableDecisions != nil {
 		accept, rejected := false, false
 		for _, raw := range p.AvailableDecisions {
@@ -201,6 +209,26 @@ func approvalSupported(env envelope, p commandApprovalParams) bool {
 			rejected = rejected || string(raw) == `"cancel"` || string(raw) == `"decline"`
 		}
 		if !accept || !rejected {
+			return false
+		}
+	}
+	return true
+}
+
+// Unknown provider fields may carry scope that our exact-detail projection
+// cannot display. Keep those requests local until the new shape is reviewed.
+func knownApprovalFields(raw json.RawMessage) bool {
+	if len(raw) == 0 { // The unit-level classifier also accepts parsed params.
+		return true
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	for key := range fields {
+		switch key {
+		case "threadId", "turnId", "itemId", "command", "cwd", "reason", "commandActions", "proposedExecpolicyAmendment", "availableDecisions", "networkApprovalContext", "additionalPermissions":
+		default:
 			return false
 		}
 	}
