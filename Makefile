@@ -8,7 +8,7 @@ BRIDGE_CLI := $(BIN_DIR)/bridgectl
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -ldflags "-X main.version=$(VERSION)"
 GO_BUILD_FLAGS ?= -buildvcs=false
-GO_BUILD_ENV = GOCACHE="$${GOCACHE:-/tmp/go-build}" GOMODCACHE="$${GOMODCACHE:-/tmp/go-mod}"
+GO_BUILD_ENV = GOCACHE="$${GOCACHE:-/tmp/go-build}"
 CONFIG ?= config/bridge.yaml
 CHAT_TARGET ?= bridge.local:9445
 CHAT_PROVIDER ?= claude
@@ -317,11 +317,11 @@ test:
 	./scripts/test-go.sh
 
 test-telemetry-e2e:
-	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOMODCACHE="$${GOMODCACHE:-/tmp/go-mod}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 ./e2e/telemetry
+	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 ./e2e/telemetry
 
 test-telemetry-s3-e2e:
 	@test -n "$${BRIDGECTL_TELEMETRY_S3_BUCKET}" || { echo "BRIDGECTL_TELEMETRY_S3_BUCKET must name an existing test bucket" >&2; exit 2; }
-	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOMODCACHE="$${GOMODCACHE:-/tmp/go-mod}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 -run TestTelemetryGRPCToS3 ./e2e/telemetry
+	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 -run TestTelemetryGRPCToS3 ./e2e/telemetry
 
 E2E_ONLY ?=
 

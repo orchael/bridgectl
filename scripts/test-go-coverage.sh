@@ -2,7 +2,6 @@
 set -euo pipefail
 
 export GOCACHE="${GOCACHE:-/tmp/go-build}"
-export GOMODCACHE="${GOMODCACHE:-/tmp/go-mod}"
 
 # Include the real CLI exercised by the e2e suite in the coverage report.
 cli_coverage_dir="$(mktemp -d)"
