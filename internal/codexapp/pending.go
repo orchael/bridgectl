@@ -74,10 +74,9 @@ func (c *ResponseClient) GetPendingRequest() *bridge.AgentPendingRequest {
 
 func (c *ResponseClient) DecideExact(ctx context.Context, requestID string, revision uint64, digest, decision string) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	detail := c.pendingDetail
-	rejectDecision := c.rejectDecision
 	valid := detail != nil && detail.Type == bridge.PendingRequestApproval && detail.ID == requestID && detail.Revision == revision && detail.Digest == digest
-	c.mu.Unlock()
 	if !valid {
 		return bridge.ErrStaleAgentRequest
 	}
@@ -85,14 +84,14 @@ func (c *ResponseClient) DecideExact(ctx context.Context, requestID string, revi
 	case "approve_once":
 		decision = "accept"
 	case "reject":
-		decision = rejectDecision
+		decision = c.rejectDecision
 		if decision == "" {
 			decision = "cancel"
 		}
 	default:
 		return bridge.ErrInvalidResponse
 	}
-	return c.Decide(ctx, requestID, decision)
+	return c.decideLocked(ctx, requestID, decision, true)
 }
 
 func (c *ResponseClient) AnswerExact(ctx context.Context, requestID string, revision uint64, digest string, answers []string) error {

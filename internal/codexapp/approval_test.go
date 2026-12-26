@@ -43,7 +43,7 @@ func TestApprovalIdentityBindsCompleteRequest(t *testing.T) {
 // MAR-66: decisions are bound to a specific RPC, never PTY input or an item
 // that may have more than one approval request during its lifetime.
 func TestProxyStructuredApproval(t *testing.T) {
-	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
+	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-safe-reject", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -86,6 +86,11 @@ func TestProxyStructuredApproval(t *testing.T) {
 				p["additionalPermissions"] = map[string]any{"network": map[string]any{"enabled": true}}
 			case "long":
 				p["command"] = string(make([]byte, 600))
+			case "long-safe":
+				p["command"] = strings.Repeat("x", 201)
+				p["networkApprovalContext"] = map[string]any{"host": "example.com", "protocol": "https"}
+			case "long-safe-reject":
+				p["command"] = strings.Repeat("x", 201)
 			case "restricted":
 				p["availableDecisions"] = []string{"cancel"}
 			}
@@ -100,7 +105,7 @@ func TestProxyStructuredApproval(t *testing.T) {
 				return
 			}
 			update := <-client.Updates
-			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network"
+			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network" || kind == "long-safe" || kind == "long-safe-reject"
 			if update.Pending == nil || update.Evidence.Capability.StructuredApprovalSupported != capable {
 				t.Fatalf("bad capability: %+v", update)
 			}
@@ -137,7 +142,25 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if kind == "cancel" {
 				decision = "cancel"
 			}
-			err = client.Decide(ctx, id, decision)
+			if kind == "long-safe" || kind == "long-safe-reject" {
+				if err := client.Decide(ctx, id, decision); err == nil {
+					t.Fatal("legacy decision accepted truncated command")
+				}
+				detail := client.GetPendingRequest()
+				if detail == nil || detail.Command != p["command"] || detail.WorkingDirectory != p["cwd"] || detail.PermissionScope == "" {
+					t.Fatalf("long exact request incomplete: %+v", detail)
+				}
+				exactDecision := "approve_once"
+				if kind == "long-safe" && !strings.Contains(detail.PermissionScope, "example.com") {
+					t.Fatalf("network scope missing from exact detail: %+v", detail)
+				}
+				if kind == "long-safe-reject" {
+					exactDecision, decision = "reject", "cancel"
+				}
+				err = client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, exactDecision)
+			} else {
+				err = client.Decide(ctx, id, decision)
+			}
 			if !capable || kind == "resolved" || kind == "local" {
 				if err == nil {
 					t.Fatal("unsupported/resolved accepted")

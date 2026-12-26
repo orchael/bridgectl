@@ -259,10 +259,21 @@ func (c *ResponseClient) Decide(ctx context.Context, pendingID, decision string)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.decideLocked(ctx, pendingID, decision, false)
+}
+
+// Exact decisions have already checked the live request revision and digest
+// under c.mu. Legacy decisions have only a short summary, so they require a
+// complete actionable summary before this provider write is allowed.
+func (c *ResponseClient) decideLocked(ctx context.Context, pendingID, decision string, exact bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if c.closed || c.journalFailed || !c.approval || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
+		return bridge.ErrPendingRequestMismatch
+	}
+	if !exact && !strings.HasPrefix(c.state.pending.Summary, "Run once in ") &&
+		!strings.HasPrefix(c.state.pending.Summary, "Run once with ") {
 		return bridge.ErrPendingRequestMismatch
 	}
 	if !c.markRemoteAnswered() {
