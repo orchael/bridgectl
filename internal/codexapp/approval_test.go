@@ -142,11 +142,13 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if kind == "cancel" {
 				decision = "cancel"
 			}
+			var exactDetail *bridge.AgentPendingRequest
 			if kind == "long-safe" || kind == "long-safe-reject" {
 				if err := client.Decide(ctx, id, decision); err == nil {
 					t.Fatal("legacy decision accepted truncated command")
 				}
 				detail := client.GetPendingRequest()
+				exactDetail = detail
 				if detail == nil || detail.Command != p["command"] || detail.WorkingDirectory != p["cwd"] || detail.PermissionScope == "" {
 					t.Fatalf("long exact request incomplete: %+v", detail)
 				}
@@ -173,6 +175,11 @@ func TestProxyStructuredApproval(t *testing.T) {
 			got := serverReadEnvelope(t, upstream)
 			if string(got.ID) != "42" || string(got.Result) != `{"decision":"`+decision+`"}` {
 				t.Fatalf("wrong decision: %+v", got)
+			}
+			if exactDetail != nil {
+				if err := client.DecideExact(ctx, exactDetail.ID, exactDetail.Revision, exactDetail.Digest, "approve_once"); err == nil {
+					t.Fatal("exact approval replay accepted")
+				}
 			}
 			if err := client.Decide(ctx, id, decision); err == nil {
 				t.Fatal("duplicate accepted")
