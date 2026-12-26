@@ -7,7 +7,6 @@ log_file="$(mktemp)"
 trap 'rm -f "$profile" "$log_file"' EXIT
 
 export GOCACHE="${GOCACHE:-/tmp/go-build}"
-export GOMODCACHE="${GOMODCACHE:-/tmp/go-mod}"
 export GOFLAGS="${GOFLAGS:-} -buildvcs=false"
 
 packages=(

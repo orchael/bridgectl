@@ -317,11 +317,11 @@ test:
 	./scripts/test-go.sh
 
 test-telemetry-e2e:
-	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOMODCACHE="$${GOMODCACHE:-/tmp/go-mod}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 ./e2e/telemetry
+	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 ./e2e/telemetry
 
 test-telemetry-s3-e2e:
 	@test -n "$${BRIDGECTL_TELEMETRY_S3_BUCKET}" || { echo "BRIDGECTL_TELEMETRY_S3_BUCKET must name an existing test bucket" >&2; exit 2; }
-	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOMODCACHE="$${GOMODCACHE:-/tmp/go-mod}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 -run TestTelemetryGRPCToS3 ./e2e/telemetry
+	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 -run TestTelemetryGRPCToS3 ./e2e/telemetry
 
 E2E_ONLY ?=
 
