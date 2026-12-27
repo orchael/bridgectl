@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +13,7 @@ import (
 
 const defaultRemotePort = "9445"
 
-var errNoServerRunning = errors.New("no bridgectl server running")
+var errNoServerRunning = localserver.ErrNoServerRunning
 
 // remoteCredentials holds resolved paths for a remote connection.
 type remoteCredentials struct {
@@ -25,21 +24,8 @@ type remoteCredentials struct {
 	issuer   string
 }
 
-// connectClient discovers the local server and returns a connected
-// bridgeclient.Client. It auto-detects whether the server is running in
-// local (insecure) or secure (mTLS+JWT) mode and configures credentials
-// accordingly.
 func connectClient(stateDir string, timeout time.Duration) (*bridgeclient.Client, error) {
-	if stateDir == "" {
-		stateDir = localserver.StateDir()
-	}
-
-	target, mode := localserver.DiscoverTarget(stateDir)
-	if target == "" {
-		return nil, errNoServerRunning
-	}
-
-	return dialClient(target, mode, stateDir, timeout)
+	return localserver.Connect(stateDir, timeout)
 }
 
 // resolveRemoteCredentials discovers mTLS+JWT credentials for a remote
@@ -262,51 +248,4 @@ func connectClientForHost(remote string, timeout time.Duration, certOverride, ke
 		return connectRemoteClient(remote, timeout, certOverride, keyOverride, jwtKeyOverride, serverNameOverride)
 	}
 	return connectClient("", timeout)
-}
-
-// dialClient creates a bridgeclient for the given target and mode.
-func dialClient(target string, mode localserver.ServerMode, stateDir string, timeout time.Duration) (*bridgeclient.Client, error) {
-	var opts []bridgeclient.Option
-	opts = append(opts, bridgeclient.WithTarget(target))
-	if timeout > 0 {
-		opts = append(opts, bridgeclient.WithTimeout(timeout))
-	}
-
-	if localserver.IsMutualTLS(mode) {
-		mat := localserver.LoadPKIMaterial(stateDir)
-		opts = append(opts,
-			bridgeclient.WithMTLS(bridgeclient.MTLSConfig{
-				CABundlePath: mat.CABundlePath,
-				CertPath:     mat.LocalClientCert,
-				KeyPath:      mat.LocalClientKey,
-				ServerName:   localserver.DiscoverServerName(stateDir),
-			}),
-			bridgeclient.WithJWT(bridgeclient.JWTConfig{
-				PrivateKeyPath: mat.JWTSigningKey,
-				Issuer:         "local",
-				Audience:       "bridge",
-				TTL:            5 * time.Minute,
-			}),
-		)
-	} else if mode == localserver.ModeTLS {
-		mat := localserver.LoadPKIMaterial(stateDir)
-		opts = append(opts,
-			bridgeclient.WithTLSOnly(bridgeclient.TLSOnlyConfig{
-				CABundlePath: mat.CABundlePath,
-				ServerName:   localserver.DiscoverServerName(stateDir),
-			}),
-			bridgeclient.WithJWT(bridgeclient.JWTConfig{
-				PrivateKeyPath: mat.JWTSigningKey,
-				Issuer:         "local",
-				Audience:       "bridge",
-				TTL:            5 * time.Minute,
-			}),
-		)
-	}
-
-	client, err := bridgeclient.New(opts...)
-	if err != nil {
-		return nil, fmt.Errorf("connect to server (%s mode): %w", mode, err)
-	}
-	return client, nil
 }

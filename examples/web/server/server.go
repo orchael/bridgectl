@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,12 +15,14 @@ import (
 	"github.com/google/uuid"
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/internal/localserver"
+	"github.com/orchael/bridgectl/pkg/bridgeclient"
 )
 
 type server struct {
-	mux      *http.ServeMux
-	vitePort int
-	viteURL  string
+	mux       *http.ServeMux
+	vitePort  int
+	viteURL   string
+	localOnly bool
 }
 
 func newServer(vitePort int, viteURL string) *server {
@@ -84,8 +87,22 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+func (s *server) sessionClient(r *http.Request, timeout time.Duration) (*bridgeclient.Client, error) {
+	if s.localOnly {
+		if r.URL.Query().Get("remote") != "" {
+			return nil, errors.New("managed browser access supports local sessions only")
+		}
+		return localserver.Connect("", timeout)
+	}
+	return clientForRequest(r, timeout)
+}
+
 // listRemotes handles GET /api/remotes — returns enrolled remote servers.
 func (s *server) listRemotes(w http.ResponseWriter, r *http.Request) {
+	if s.localOnly {
+		writeJSON(w, http.StatusOK, map[string]any{"remotes": []any{}, "localOnly": true})
+		return
+	}
 	remotes, err := localserver.LoadRemotes(localserver.StateDir())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -104,7 +121,7 @@ func (s *server) listRemotes(w http.ResponseWriter, r *http.Request) {
 
 // listSessions handles GET /api/sessions?remote=host
 func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
-	client, err := clientForRequest(r, 30*time.Second)
+	client, err := s.sessionClient(r, 30*time.Second)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -166,7 +183,7 @@ func (s *server) startSession(w http.ResponseWriter, r *http.Request) {
 		r.URL.RawQuery = q.Encode()
 	}
 
-	client, err := clientForRequest(r, 30*time.Second)
+	client, err := s.sessionClient(r, 30*time.Second)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -203,7 +220,7 @@ func (s *server) startSession(w http.ResponseWriter, r *http.Request) {
 func (s *server) stopSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	client, err := clientForRequest(r, 30*time.Second)
+	client, err := s.sessionClient(r, 30*time.Second)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -239,7 +256,7 @@ func (s *server) streamSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, err := clientForRequest(r, 30*time.Minute)
+	client, err := s.sessionClient(r, 30*time.Minute)
 	if err != nil {
 		_, _ = fmt.Fprintf(w, "data: {\"type\":\"error\",\"message\":%s}\n\n", jsonStr(err.Error()))
 		flusher.Flush()
@@ -348,7 +365,7 @@ func (s *server) writeInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, err := clientForRequest(r, 30*time.Second)
+	client, err := s.sessionClient(r, 30*time.Second)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -389,7 +406,7 @@ func (s *server) resizeSession(w http.ResponseWriter, r *http.Request) {
 		r.URL.RawQuery = q.Encode()
 	}
 
-	client, err := clientForRequest(r, 30*time.Second)
+	client, err := s.sessionClient(r, 30*time.Second)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
