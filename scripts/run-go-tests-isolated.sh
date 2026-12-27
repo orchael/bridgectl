@@ -128,18 +128,30 @@ if [[ "$target" == test-go-coverage.sh && "$result" == 0 ]]; then
   mv -- "$coverage_temp" "$root/coverage.out"
   coverage_temp=''
 fi
-if [[ "$target" == test-cli-e2e-inner.sh ]]; then
-  if docker exec "$container" test -s /tmp/work/test-results/cli-e2e.xml; then
-    mkdir -p "$root/test-results"
-    report_temp="$(mktemp "$root/test-results/.cli-e2e.XXXXXXXX")"
-    docker exec "$container" cat /tmp/work/test-results/cli-e2e.xml > "$report_temp"
-    mv -- "$report_temp" "$root/test-results/cli-e2e.xml"
+report_name=''
+report_dir="$root/test-results"
+case "$target" in
+  test-go.sh)
+    report_name='unit-tests.xml'
+    report_dir="${JUNIT_DIR:-test-results}"
+    [[ "$report_dir" == /* ]] || report_dir="$root/$report_dir"
+    ;;
+  test-cli-e2e-inner.sh) report_name='cli-e2e.xml' ;;
+esac
+if [[ -n "$report_name" ]]; then
+  if docker exec "$container" test -s "/tmp/work/test-results/$report_name"; then
+    mkdir -p "$report_dir"
+    report_temp="$(mktemp "$report_dir/.junit.XXXXXXXX")"
+    docker exec "$container" cat "/tmp/work/test-results/$report_name" > "$report_temp"
+    mv -- "$report_temp" "$report_dir/$report_name"
     report_temp=''
   elif [[ "$result" == 0 ]]; then
-    echo 'isolated CLI tests passed without a JUnit report' >&2
+    rm -f -- "$report_dir/$report_name"
+    echo "isolated tests passed without a JUnit report: $report_name" >&2
     exit 1
   else
-    echo 'isolated CLI tests produced no JUnit report' >&2
+    rm -f -- "$report_dir/$report_name"
+    echo "isolated tests produced no JUnit report: $report_name" >&2
   fi
 fi
 exit "$result"

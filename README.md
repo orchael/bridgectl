@@ -835,7 +835,8 @@ or less than 5 GiB host memory is available. Use the disposable CI job on a
 live supervision host; do not run `go test -race ./...` there. Record
 `bridgectl server status` and `bridgectl session list` before and after a local
 isolated run.
-`make test-cover` copies `coverage.out` back from the test container. Legacy
+`make test-cover` copies `coverage.out` back from the test container; `make test`
+exports `test-results/unit-tests.xml` (or `$JUNIT_DIR/unit-tests.xml`). Legacy
 Compose E2E targets run only on a disposable hosted CI runner. The manual
 `Manual isolated acceptance tests` workflow provides the Step CA, packaged
 provider runtime, live telemetry, S3, and protected/unprotected provider paths on that runner.

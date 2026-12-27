@@ -82,6 +82,10 @@ jobs:
         run: make test-cover
       - name: Verify isolated coverage report
         run: test -s coverage.out
+      - name: Run isolated race suite with JUnit export
+        run: make test
+      - name: Verify isolated JUnit report
+        run: test -s test-results/unit-tests.xml
 
   provider-runtime-smoke:
     runs-on: ubuntu-latest
