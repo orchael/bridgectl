@@ -377,7 +377,7 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 			}
 			if sig == nil {
 				go startDebugPprof(logger)
-				sig = waitForServerSignal(sigCh, func() {
+				waitForServerSignal(sigCh, func() {
 					fmt.Fprintf(os.Stderr, "bridgectl server listening — %s (pid %d)\n", modeDesc, os.Getpid())
 				})
 			}
