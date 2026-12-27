@@ -1,0 +1,96 @@
+name: Manual isolated acceptance tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Hosted-only acceptance suite
+        type: choice
+        required: true
+        options:
+          - step-ca
+          - remote-mtls-source
+          - remote-stepca-source
+          - provider-runtime-user
+          - live-telemetry
+          - telemetry-s3
+          - unprotected-provider
+      s3_bucket:
+        description: Existing disposable test bucket for telemetry-s3
+        type: string
+        required: false
+      aws_region:
+        description: Region of the disposable S3 test bucket
+        type: string
+        required: false
+      confirm_metered_provider_test:
+        description: Explicitly authorize a metered DEV provider test
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.suite }}
+  cancel-in-progress: true
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Require a disposable hosted runner
+        run: ./scripts/require-disposable-ci.sh
+      - name: Step CA acceptance
+        if: inputs.suite == 'step-ca'
+        run: make test-step-ca-e2e
+      - name: Source remote mTLS acceptance
+        if: inputs.suite == 'remote-mtls-source'
+        run: make test-remote-mtls
+      - name: Source remote Step CA acceptance
+        if: inputs.suite == 'remote-stepca-source'
+        run: make test-remote-stepca
+      - name: Packaged provider runtime as non-root user
+        if: inputs.suite == 'provider-runtime-user'
+        run: make smoke-provider-runtime-user
+      - name: Live telemetry acceptance
+        if: inputs.suite == 'live-telemetry'
+        run: make test-e2e-live-telemetry
+      - name: S3 acceptance
+        if: inputs.suite == 'telemetry-s3'
+        env:
+          BRIDGECTL_TELEMETRY_S3_BUCKET: ${{ inputs.s3_bucket }}
+          AWS_REGION: ${{ inputs.aws_region }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BRIDGECTL_TEST_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BRIDGECTL_TEST_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          test -n "$BRIDGECTL_TELEMETRY_S3_BUCKET"
+          test -n "$AWS_REGION"
+          test -n "$AWS_ACCESS_KEY_ID"
+          test -n "$AWS_SECRET_ACCESS_KEY"
+          make test-telemetry-s3-e2e
+      - name: Require explicit provider test consent and DEV credentials
+        if: inputs.suite == 'unprotected-provider'
+        env:
+          OPENAI_API_KEY: ${{ secrets.BRIDGECTL_TEST_OPENAI_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.BRIDGECTL_TEST_CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          test '${{ inputs.confirm_metered_provider_test }}' = 'true'
+          test -n "$OPENAI_API_KEY"
+          test -n "$CLAUDE_CODE_OAUTH_TOKEN"
+      - name: Protected and unprotected provider acceptance
+        if: inputs.suite == 'unprotected-provider'
+        env:
+          OPENAI_API_KEY: ${{ secrets.BRIDGECTL_TEST_OPENAI_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.BRIDGECTL_TEST_CLAUDE_CODE_OAUTH_TOKEN }}
+        run: make test-e2e-unprotected

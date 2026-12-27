@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/orchael/bridgectl/internal/testisolation"
 
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/internal/localserver"
@@ -40,6 +41,10 @@ func TestCLISuite(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	if err := testisolation.Require(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	// Build the bridgectl binary into a temp dir.
 	dir, err := os.MkdirTemp("", "cli-e2e-*")
 	if err != nil {

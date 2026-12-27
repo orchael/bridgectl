@@ -38,8 +38,12 @@ jobs:
 
   go-test:
     runs-on: ubuntu-latest
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v7
         with:
@@ -63,6 +67,45 @@ jobs:
           flags: go
           name: go-coverage
 
+  isolated-go-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check isolation guard
+        run: ./scripts/test-test-isolation.sh
+      - name: Run full race and coverage suite in private container
+        run: make test-cover
+      - name: Verify isolated coverage report
+        run: test -s coverage.out
+      - name: Run isolated race suite with JUnit export
+        run: make test
+      - name: Verify isolated JUnit report
+        run: test -s test-results/unit-tests.xml
+
+  provider-runtime-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Check disposable runner
+        run: ./scripts/require-disposable-ci.sh
+      - name: Test packaged provider runtime as non-root user
+        run: make smoke-provider-runtime-user
+
   go-build-windows:
     runs-on: ubuntu-latest
     steps:
@@ -85,6 +128,8 @@ jobs:
     # commands documented as working today (see README.md's Windows Install
     # section) are actually exercised, not just assumed.
     runs-on: windows-latest
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
     steps:
       - uses: actions/checkout@v7
 
@@ -193,11 +238,14 @@ jobs:
     needs:
       - go-lint
       - go-test
+      - isolated-go-test
       - typescript-lint
       - typescript-test
       - docs-build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
     steps:
       - uses: actions/checkout@v7
 
@@ -226,8 +274,11 @@ jobs:
     needs:
       - go-lint
       - go-test
+      - isolated-go-test
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
     steps:
       - uses: actions/checkout@v7
 

@@ -1,0 +1,18 @@
+FROM node:24-bookworm AS node
+
+FROM golang:1.26.2-bookworm
+
+# Existing Go tests exercise provider command discovery and require the
+# repository's Node 24 and Corepack tools, even with container networking off.
+COPY --from=node /usr/local/bin/ /usr/local/bin/
+COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+RUN go install gotest.tools/gotestsum@v1.13.0
+COPY --chown=65534:65534 . .
+
+# The wrapper supplies private tmpfs storage and runs as a non-root user.
+RUN printf '%s\n' 'bridgectl-isolated-go-tests-v1' > /etc/bridgectl-test-runner
+USER 65534:65534

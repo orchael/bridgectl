@@ -67,7 +67,9 @@ esac
 			cmd := exec.Command("make", "--no-print-directory", "test-remote-stepca")
 			cmd.Dir = root
 			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"SCENARIO="+tc.name, "DOCKER_CALLS="+callsPath)
+				"SCENARIO="+tc.name, "DOCKER_CALLS="+callsPath,
+				"BRIDGECTL_TEST_ENV=github-hosted", "GITHUB_ACTIONS=true",
+				"RUNNER_ENVIRONMENT=github-hosted", "RUNNER_OS=Linux")
 			output, runErr := cmd.CombinedOutput()
 			if (runErr == nil) != tc.pass {
 				t.Errorf("make error = %v, want success %v\n%s", runErr, tc.pass, output)
@@ -164,6 +166,8 @@ esac
 			cmd.Dir = root
 			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"SCENARIO="+tc.name, "DOCKER_CALLS="+callsPath,
+				"BRIDGECTL_TEST_ENV=github-hosted", "GITHUB_ACTIONS=true",
+				"RUNNER_ENVIRONMENT=github-hosted", "RUNNER_OS=Linux",
 				"BRIDGECTL_SERVER_IMAGE=ghcr.io/orchael/bridgectl@sha256:deadbeef",
 				"RESULTS_OUT_DIR="+resultsOut)
 			output, runErr := cmd.CombinedOutput()
