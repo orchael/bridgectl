@@ -48,10 +48,12 @@ export DOCKER_CONFIG="$config_dir"
 container=''
 image=''
 coverage_temp=''
+report_temp=''
 cleanup() {
   if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
   if [[ -n "$image" ]]; then docker image rm "$image" >/dev/null 2>&1 || true; fi
   if [[ -n "$coverage_temp" ]]; then rm -f -- "$coverage_temp"; fi
+  if [[ -n "$report_temp" ]]; then rm -f -- "$report_temp"; fi
   rm -rf -- "$context"
   rm -rf -- "$config_dir"
 }
@@ -125,5 +127,19 @@ if [[ "$target" == test-go-coverage.sh && "$result" == 0 ]]; then
   docker exec "$container" cat /tmp/work/coverage.out > "$coverage_temp"
   mv -- "$coverage_temp" "$root/coverage.out"
   coverage_temp=''
+fi
+if [[ "$target" == test-cli-e2e-inner.sh ]]; then
+  if docker exec "$container" test -s /tmp/work/test-results/cli-e2e.xml; then
+    mkdir -p "$root/test-results"
+    report_temp="$(mktemp "$root/test-results/.cli-e2e.XXXXXXXX")"
+    docker exec "$container" cat /tmp/work/test-results/cli-e2e.xml > "$report_temp"
+    mv -- "$report_temp" "$root/test-results/cli-e2e.xml"
+    report_temp=''
+  elif [[ "$result" == 0 ]]; then
+    echo 'isolated CLI tests passed without a JUnit report' >&2
+    exit 1
+  else
+    echo 'isolated CLI tests produced no JUnit report' >&2
+  fi
 fi
 exit "$result"

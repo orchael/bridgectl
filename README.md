@@ -453,7 +453,8 @@ Set the collector's `--max-segment-bytes` to at least the bridge's
 bridge retains them for retry until its bounded spool evicts them.
 
 To exercise the full bridge → collector → volume path without provider
-credentials, run:
+credentials, dispatch the `Manual isolated acceptance tests` workflow on a
+disposable GitHub-hosted runner with `suite=live-telemetry`. The workflow runs:
 
 ```bash
 make test-e2e-live-telemetry
@@ -837,7 +838,7 @@ isolated run.
 `make test-cover` copies `coverage.out` back from the test container. Legacy
 Compose E2E targets run only on a disposable hosted CI runner. The manual
 `Manual isolated acceptance tests` workflow provides the Step CA, packaged
-provider runtime, S3, and protected/unprotected provider paths on that runner.
+provider runtime, live telemetry, S3, and protected/unprotected provider paths on that runner.
 S3 requires a disposable
 bucket and dedicated test credentials; the metered provider path requires an
 explicit dispatch confirmation and dedicated DEV credentials. Neither path

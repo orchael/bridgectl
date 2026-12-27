@@ -10,7 +10,8 @@ COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY . .
+RUN go install gotest.tools/gotestsum@v1.13.0
+COPY --chown=65534:65534 . .
 
 # The wrapper supplies private tmpfs storage and runs as a non-root user.
 RUN printf '%s\n' 'bridgectl-isolated-go-tests-v1' > /etc/bridgectl-test-runner

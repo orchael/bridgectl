@@ -10,6 +10,7 @@ on:
         options:
           - step-ca
           - provider-runtime-user
+          - live-telemetry
           - telemetry-s3
           - unprotected-provider
       s3_bucket:
@@ -50,6 +51,9 @@ jobs:
       - name: Packaged provider runtime as non-root user
         if: inputs.suite == 'provider-runtime-user'
         run: make smoke-provider-runtime-user
+      - name: Live telemetry acceptance
+        if: inputs.suite == 'live-telemetry'
+        run: make test-e2e-live-telemetry
       - name: S3 acceptance
         if: inputs.suite == 'telemetry-s3'
         env:
