@@ -41,8 +41,19 @@ func TestSendSnapshotReportsKnownRecoveryFailure(t *testing.T) {
 	})
 	c.revisions.Next("orphan") // The earlier running state was reported before restart.
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-	go func() { _ = c.connectAndServe(ctx) }()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_ = c.connectAndServe(ctx)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(testTimeout):
+			t.Error("control client did not stop before temporary files were removed")
+		}
+	}()
 	select {
 	case env := <-snapshotSeen:
 		var snap sessionSnapshotPayload
