@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -50,6 +51,54 @@ func startDebugPprof(logger *slog.Logger) {
 	}()
 }
 
+// watchdogResourceFields samples only small, public procfs counters. It runs
+// on the diagnostic goroutine, never on the heartbeat path. Missing procfs
+// data is normal on non-Linux platforms and in restricted containers.
+func watchdogResourceFields() []any {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	fields := make([]any, 0, 6)
+	for _, source := range []struct {
+		path string
+		keys map[string]string
+	}{
+		{"/proc/meminfo", map[string]string{"MemAvailable": "host_mem_available_kib", "SwapFree": "host_swap_free_kib"}},
+		{"/proc/self/status", map[string]string{"VmRSS": "process_rss_kib"}},
+	} {
+		file, err := os.Open(source.path)
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(file, 16<<10))
+		_ = file.Close()
+		if err == nil {
+			fields = append(fields, parseWatchdogResourceFields(string(data), source.keys)...)
+		}
+	}
+	return fields
+}
+
+func parseWatchdogResourceFields(data string, keys map[string]string) []any {
+	fields := make([]any, 0, len(keys)*2)
+	for _, line := range strings.Split(data, "\n") {
+		name, value, ok := strings.Cut(line, ":")
+		field, wanted := keys[name]
+		if !ok || !wanted {
+			continue
+		}
+		parts := strings.Fields(value)
+		if len(parts) != 2 || parts[1] != "kB" {
+			continue
+		}
+		n, err := strconv.ParseUint(parts[0], 10, 64)
+		if err == nil {
+			fields = append(fields, field, n)
+		}
+	}
+	return fields
+}
+
 // isLoopbackAddr reports whether addr's host explicitly resolves to the
 // loopback interface. An empty host (e.g. ":6060") binds all interfaces, so
 // it is rejected rather than treated as "unspecified = local".
@@ -71,10 +120,10 @@ func isLoopbackAddr(addr string) bool {
 //
 // systemd uses abstract Unix domain sockets whose path begins with '@'; the
 // kernel API requires the leading '@' to be replaced with a NUL byte.
-func sdNotify(state string) {
+func sdNotify(state string) error {
 	socket := os.Getenv("NOTIFY_SOCKET")
 	if socket == "" {
-		return
+		return nil
 	}
 	// Translate abstract socket notation: '@' prefix → '\0' prefix.
 	if len(socket) > 0 && socket[0] == '@' {
@@ -83,21 +132,99 @@ func sdNotify(state string) {
 	addr := &net.UnixAddr{Name: socket, Net: "unixgram"}
 	conn, err := net.DialUnix("unixgram", nil, addr)
 	if err != nil {
-		return
+		return err
 	}
 	defer func() { _ = conn.Close() }()
-	_, _ = conn.Write([]byte(state))
+	if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	_, err = conn.Write([]byte(state))
+	return err
+}
+
+// sdNotifyReady retries a transiently full notification socket before
+// reporting startup failure. A Type=notify service must never continue
+// serving after READY=1 was lost: systemd would leave it activating.
+func sdNotifyReady(notify func(string) error, interrupted <-chan os.Signal) (os.Signal, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		select {
+		case sig := <-interrupted:
+			return sig, nil
+		default:
+		}
+		if err := notify("READY=1\nSTATUS=listening"); err == nil {
+			return nil, nil
+		} else {
+			lastErr = err
+		}
+		if attempt < 2 {
+			select {
+			case sig := <-interrupted:
+				return sig, nil
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+	return nil, lastErr
+}
+
+type readinessNotificationError struct{ cause error }
+
+func (e *readinessNotificationError) Error() string {
+	return fmt.Sprintf("systemd readiness notification failed: %v", e.cause)
+}
+
+func (e *readinessNotificationError) Unwrap() error { return e.cause }
+
+// waitForServerSignal keeps optional startup output out of the signal path.
+// A stalled journal must not keep the server from beginning shutdown.
+func waitForServerSignal(interrupted <-chan os.Signal, announce func()) os.Signal {
+	go announce()
+	return <-interrupted
 }
 
 // sdWatchdog sends periodic WATCHDOG=1 pings until done is closed.
 // WatchdogSec must be set in the systemd unit for these to be effective.
-func sdWatchdog(interval time.Duration, done <-chan struct{}) {
+func sdWatchdog(interval time.Duration, done <-chan struct{}, logger *slog.Logger, notify func(string) error) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	// Logging may itself block on a stalled journal. Never let it delay the
+	// goroutine responsible for the next watchdog notification.
+	type diagnostic struct {
+		elapsed time.Duration
+		err     error
+	}
+	diagnostics := make(chan diagnostic, 4)
+	go func() {
+		for d := range diagnostics {
+			resources := watchdogResourceFields()
+			if d.err != nil {
+				logger.Error("systemd watchdog notification failed", append([]any{"error", d.err}, resources...)...)
+			} else {
+				logger.Warn("systemd watchdog heartbeat delayed", append([]any{"elapsed", d.elapsed, "interval", interval}, resources...)...)
+			}
+		}
+	}()
+	defer close(diagnostics)
+	report := func(d diagnostic) {
+		select {
+		case diagnostics <- d:
+		default:
+		}
+	}
+	last := time.Now()
 	for {
 		select {
 		case <-ticker.C:
-			sdNotify("WATCHDOG=1")
+			now := time.Now()
+			if elapsed := now.Sub(last); elapsed > interval+interval/2 {
+				report(diagnostic{elapsed: elapsed})
+			}
+			last = now
+			if err := notify("WATCHDOG=1"); err != nil {
+				report(diagnostic{err: err})
+			}
 		case <-done:
 			return
 		}
@@ -198,12 +325,14 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 			if listenAddr != "" && logLevel == "" {
 				level = slog.LevelInfo
 			}
-			var logger *slog.Logger
+			var handler *asyncLogHandler
 			if logFormat == "json" {
-				logger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+				handler = newAsyncLogHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 			} else {
-				logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+				handler = newAsyncLogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 			}
+			logger := slog.New(handler)
+			defer handler.Flush(time.Second)
 
 			cfg := localserver.Config{
 				Version:                       version,
@@ -243,21 +372,25 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 					modeDesc = "local (unix socket, no auth)"
 				}
 			}
-			fmt.Fprintf(os.Stderr, "bridgectl server listening — %s (pid %d)\n", modeDesc, os.Getpid())
-
-			startDebugPprof(logger)
-
 			// Notify systemd that the server is ready and start the watchdog
 			// heartbeat. Both are no-ops when not running under systemd.
-			sdNotify("READY=1\nSTATUS=listening")
-			watchdogDone := make(chan struct{})
-			go sdWatchdog(15*time.Second, watchdogDone)
-
-			// Block until signal.
 			sigCh := make(chan os.Signal, 1)
 			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-			sig := <-sigCh
-			fmt.Fprintf(os.Stderr, "\nReceived %s, shutting down...\n", sig)
+			defer signal.Stop(sigCh)
+			watchdogDone := make(chan struct{})
+			go sdWatchdog(15*time.Second, watchdogDone, logger, sdNotify)
+			sig, err := sdNotifyReady(sdNotify, sigCh)
+			if err != nil {
+				close(watchdogDone)
+				srv.Stop()
+				return &readinessNotificationError{cause: err}
+			}
+			if sig == nil {
+				go startDebugPprof(logger)
+				waitForServerSignal(sigCh, func() {
+					fmt.Fprintf(os.Stderr, "bridgectl server listening — %s (pid %d)\n", modeDesc, os.Getpid())
+				})
+			}
 			close(watchdogDone)
 			srv.Stop()
 			return nil

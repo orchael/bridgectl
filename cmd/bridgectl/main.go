@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -85,7 +87,12 @@ directory and asks whether to use it or start a new one.`,
 	}
 
 	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		var readinessErr *readinessNotificationError
+		if errors.As(err, &readinessErr) {
+			writeErrorWithTimeout(os.Stderr, err, time.Second)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		if strings.HasPrefix(err.Error(), "unknown command") {
 			fmt.Fprintln(os.Stderr)
 			if usageErr := root.Usage(); usageErr != nil {
@@ -93,6 +100,20 @@ directory and asks whether to use it or start a new one.`,
 			}
 		}
 		os.Exit(1)
+	}
+}
+
+func writeErrorWithTimeout(w io.Writer, err error, timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		_, _ = fmt.Fprintln(w, err)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 
