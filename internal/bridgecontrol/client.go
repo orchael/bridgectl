@@ -169,6 +169,10 @@ type Client struct {
 	// would reissue a low interaction revision that Bridge would reject as
 	// stale against what it already has on file.
 	interactions *RevisionStore
+	// A failed row is retired only after Bridge acknowledges the snapshot
+	// that carried its terminal status.
+	snapshotMu      sync.Mutex
+	snapshotPending map[string]snapshotRetirement
 	// lastSentLocalRev records, per session, the Supervisor-local
 	// bridge.Interaction.Revision most recently included on the wire, so an
 	// unchanged interaction state is never resent (and never consumes a new
@@ -204,6 +208,11 @@ type Client struct {
 	closeCh   chan struct{}
 	closeOnce sync.Once
 	doneCh    chan struct{}
+}
+
+type snapshotRetirement struct {
+	failedIDs  []string
+	moreFailed bool
 }
 
 // New constructs a Client. It does not connect until Start is called.
@@ -444,6 +453,9 @@ func (c *Client) connectAndServe(parent context.Context) error {
 	c.identityMu.Unlock()
 	c.setStatus(StateConnected, "")
 	c.cfg.Logger.Info("bridgecontrol: connected", "installation_id", ack.InstallationID, "heartbeat_interval_s", ack.HeartbeatIntervalSeconds)
+	c.snapshotMu.Lock()
+	c.snapshotPending = nil // Old-connection acknowledgements cannot retire new snapshots.
+	c.snapshotMu.Unlock()
 
 	if err := c.sendAuthoritativeSnapshot(parent, conn); err != nil {
 		return err
@@ -695,7 +707,10 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 				c.scheduleReconcile()
 			}
 		case msgAck:
-			// "applied" and "duplicate" both indicate success; nothing to do.
+			var p ackPayload
+			if json.Unmarshal(env.Payload, &p) == nil {
+				c.retireSnapshot(p)
+			}
 		default:
 			// Bridge's milestone-1 protocol never pushes any other message
 			// type; ignore unknown types rather than treating them as fatal,
@@ -749,13 +764,10 @@ func (c *Client) drainAllPending() []queuedNotification {
 // keeps the rest. Anything predating cutoff is necessarily already
 // reflected (or superseded) by the snapshot's live Supervisor read;
 // resending it afterward with a freshly assigned revision would let stale
-// state overwrite what the snapshot just established. A discarded terminal
-// (stopped/failed) notification's revision bookkeeping is forgotten here —
-// ActiveSnapshots includes failed history and omits stopped history, so the
-// snapshot already reports the terminal state. Without this,
-// sendEvent (and its Forget call) would simply never run for that session,
-// leaking one entry in the revisions file for the rest of the daemon's
-// lifetime.
+// state overwrite what the snapshot just established. A discarded stopped
+// notification's revision bookkeeping is forgotten here because stopped
+// history is omitted from the snapshot. Failed notifications keep their
+// revisions until Bridge acknowledges the snapshot carrying that status.
 func (c *Client) drainStalePending(cutoff time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -763,7 +775,7 @@ func (c *Client) drainStalePending(cutoff time.Time) {
 		if !item.enqueuedAt.Before(cutoff) {
 			continue
 		}
-		if item.info.Status == StatusStopped || item.info.Status == StatusFailed {
+		if item.info.Status == StatusStopped {
 			c.revisions.Forget(id)
 			c.forgetInteraction(id)
 		}
@@ -799,6 +811,10 @@ func (c *Client) flushPendingEvents(conn *websocket.Conn) {
 }
 
 func (c *Client) writeEnvelope(ctx context.Context, conn *websocket.Conn, msgType string, payload any) error {
+	return c.writeEnvelopeID(ctx, conn, msgType, payload, uuid.NewString())
+}
+
+func (c *Client) writeEnvelopeID(ctx context.Context, conn *websocket.Conn, msgType string, payload any, messageID string) error {
 	var raw json.RawMessage
 	if payload != nil {
 		b, err := json.Marshal(payload)
@@ -807,7 +823,7 @@ func (c *Client) writeEnvelope(ctx context.Context, conn *websocket.Conn, msgTyp
 		}
 		raw = b
 	}
-	env := envelope{ProtocolVersion: ProtocolVersion, Type: msgType, MessageID: uuid.NewString(), Payload: raw}
+	env := envelope{ProtocolVersion: ProtocolVersion, Type: msgType, MessageID: messageID, Payload: raw}
 	b, err := json.Marshal(env)
 	if err != nil {
 		return err
@@ -880,11 +896,16 @@ func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
 		known = append(known, s)
 	}
 	snaps = known
+	moreFailed := false
 	if len(snaps) > maxSnapshotSessions {
+		for _, s := range snaps[maxSnapshotSessions:] {
+			moreFailed = moreFailed || s.Status == StatusFailed
+		}
 		snaps = snaps[:maxSnapshotSessions]
-		c.cfg.Logger.Warn("bridgecontrol: active session count exceeds snapshot limit, truncating", "limit", maxSnapshotSessions)
+		c.cfg.Logger.Warn("bridgecontrol: session count exceeds snapshot limit, truncating", "limit", maxSnapshotSessions)
 	}
 	sessions := make([]sessionPayload, 0, len(snaps))
+	failedIDs := make([]string, 0)
 	now := time.Now().UTC()
 	for _, s := range snaps {
 		rev := c.revisions.Current(s.SessionID)
@@ -905,8 +926,46 @@ func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
 			OccurredAt:   occurred,
 			Interaction:  c.toInteractionPayload(s.SessionID, s.Interaction, true),
 		})
+		if s.Status == StatusFailed {
+			failedIDs = append(failedIDs, s.SessionID)
+		}
 	}
-	return c.writeEnvelope(ctx, conn, msgSessionSnapshot, sessionSnapshotPayload{Sessions: sessions})
+	messageID := uuid.NewString()
+	if len(failedIDs) > 0 || moreFailed {
+		c.snapshotMu.Lock()
+		if c.snapshotPending == nil {
+			c.snapshotPending = make(map[string]snapshotRetirement)
+		}
+		c.snapshotPending[messageID] = snapshotRetirement{failedIDs: failedIDs, moreFailed: moreFailed}
+		c.snapshotMu.Unlock()
+	}
+	if err := c.writeEnvelopeID(ctx, conn, msgSessionSnapshot, sessionSnapshotPayload{Sessions: sessions}, messageID); err != nil {
+		c.snapshotMu.Lock()
+		delete(c.snapshotPending, messageID)
+		c.snapshotMu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (c *Client) retireSnapshot(ack ackPayload) {
+	if ack.Result != "applied" && ack.Result != "duplicate" {
+		return
+	}
+	c.snapshotMu.Lock()
+	retire, ok := c.snapshotPending[ack.MessageID]
+	delete(c.snapshotPending, ack.MessageID)
+	c.snapshotMu.Unlock()
+	if !ok {
+		return
+	}
+	for _, id := range retire.failedIDs {
+		c.revisions.Forget(id)
+		c.forgetInteraction(id)
+	}
+	if retire.moreFailed {
+		c.scheduleReconcile()
+	}
 }
 
 // toInteractionPayload converts current into the wire payload, or returns

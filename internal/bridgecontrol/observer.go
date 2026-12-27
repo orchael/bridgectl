@@ -2,6 +2,7 @@ package bridgecontrol
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/orchael/bridgectl/internal/bridge"
@@ -69,10 +70,19 @@ func ActiveSnapshots(infos []bridge.SessionInfo) []SessionSnapshot {
 			Interaction:  info.Interaction,
 		})
 	}
+	failed := make([]bridge.SessionInfo, 0)
 	for _, info := range infos {
 		if info.State != bridge.SessionStateFailed {
 			continue
 		}
+		failed = append(failed, info)
+	}
+	// The wire snapshot is capped. Report the newest failures first; older
+	// known failures can be sent in a later reconciliation after an ack.
+	sort.Slice(failed, func(i, j int) bool {
+		return failed[i].StoppedAt.After(failed[j].StoppedAt)
+	})
+	for _, info := range failed {
 		out = append(out, SessionSnapshot{
 			SessionID: info.SessionID,
 			Provider:  info.Provider,

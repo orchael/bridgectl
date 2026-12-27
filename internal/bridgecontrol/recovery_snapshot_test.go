@@ -1,0 +1,86 @@
+package bridgecontrol
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func TestFailedSnapshotRetiresOnlyAfterAcknowledgement(t *testing.T) {
+	c := newTestClient(t, "ws://unused.invalid/v1/control", "bri_valid", nil)
+	c.revisions.Next("orphan")
+	c.snapshotPending = map[string]snapshotRetirement{
+		"snapshot-1": {failedIDs: []string{"orphan"}},
+	}
+	c.retireSnapshot(ackPayload{MessageID: "snapshot-1", Result: "rejected"})
+	if got := c.revisions.Current("orphan"); got != 1 {
+		t.Fatalf("rejected snapshot retired revision: %d", got)
+	}
+	c.retireSnapshot(ackPayload{MessageID: "wrong-id", Result: "applied"})
+	if got := c.revisions.Current("orphan"); got != 1 {
+		t.Fatalf("unrelated ack retired revision: %d", got)
+	}
+	c.retireSnapshot(ackPayload{MessageID: "snapshot-1", Result: "applied"})
+	if got := c.revisions.Current("orphan"); got != 0 {
+		t.Fatalf("acknowledged failure retained revision: %d", got)
+	}
+}
+
+func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
+	first := make(chan envelope, 1)
+	second := make(chan envelope, 1)
+	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
+		_, snap, err := serverHandshake(conn, 30)
+		if err != nil {
+			t.Errorf("handshake: %v", err)
+			return
+		}
+		first <- snap
+		snap, err = serverReadEnvelope(conn)
+		if err != nil {
+			t.Errorf("second snapshot: %v", err)
+			return
+		}
+		second <- snap
+		_ = serverWriteEnvelope(conn, msgAck, "srv-ack-second", ackPayload{MessageID: snap.MessageID, Result: "applied"})
+	})
+	defer fs.Close()
+	snapshots := make([]SessionSnapshot, maxSnapshotSessions+2)
+	for i := range snapshots {
+		snapshots[i] = SessionSnapshot{SessionID: fmt.Sprintf("failed-%03d", i), Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()}
+	}
+	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return snapshots })
+	c.revisions = NewRevisionStore("")
+	c.interactions = NewRevisionStore("")
+	for _, s := range snapshots {
+		c.revisions.Next(s.SessionID)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	go func() { _ = c.connectAndServe(ctx) }()
+	for index, ch := range []<-chan envelope{first, second} {
+		select {
+		case env := <-ch:
+			if env.Type != msgSessionSnapshot {
+				t.Fatalf("snapshot %d type = %q", index, env.Type)
+			}
+			var payload sessionSnapshotPayload
+			if err := json.Unmarshal(env.Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			want := maxSnapshotSessions
+			if index == 1 {
+				want = 2
+			}
+			if len(payload.Sessions) != want {
+				t.Fatalf("snapshot %d has %d sessions, want %d", index, len(payload.Sessions), want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("snapshot %d was not sent", index)
+		}
+	}
+}

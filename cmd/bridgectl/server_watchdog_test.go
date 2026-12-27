@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,9 @@ func (j *blockedJournal) Write(p []byte) (int, error) {
 }
 
 func TestSDNotifySendsToUnixgramSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("systemd Unix datagram sockets are unavailable on Windows")
+	}
 	socket := filepath.Join(t.TempDir(), "notify.sock")
 	addr, err := net.ResolveUnixAddr("unixgram", socket)
 	if err != nil {
@@ -53,6 +57,9 @@ func TestSDNotifySendsToUnixgramSocket(t *testing.T) {
 }
 
 func TestSDNotifyReportsSocketFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("systemd Unix datagram sockets are unavailable on Windows")
+	}
 	t.Setenv("NOTIFY_SOCKET", filepath.Join(t.TempDir(), "missing.sock"))
 	if err := sdNotify("WATCHDOG=1"); err == nil || !strings.Contains(err.Error(), "missing.sock") {
 		t.Fatalf("sdNotify error = %v, want socket failure", err)
