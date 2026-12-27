@@ -21,8 +21,8 @@ cause of these timeouts.
 
 The watchdog change bounds notification writes to one second, retries a
 transiently lost readiness notification up to three times and stops the server
-if readiness cannot reach systemd. It keeps journal
-diagnostics off the heartbeat path, and logs heartbeat delay or notification
+if readiness cannot reach systemd. It keeps journal diagnostics and startup
+output off the heartbeat and signal-handling paths, and logs heartbeat delay or notification
 failure with sampled host available memory, free swap, and daemon RSS where
 Linux procfs is available. Samples are taken after a delay or failure, so they
 cannot reconstruct resource levels at the instant of a previous timeout.

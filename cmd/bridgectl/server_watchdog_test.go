@@ -156,6 +156,34 @@ func TestSDNotifyReadyStopsOnSignal(t *testing.T) {
 	}
 }
 
+func TestWaitForServerSignalWhileAnnouncementBlocks(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	finished := make(chan os.Signal, 1)
+	interrupt := make(chan os.Signal, 1)
+	go func() {
+		finished <- waitForServerSignal(interrupt, func() {
+			close(entered)
+			<-release
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("startup announcement never began")
+	}
+	interrupt <- os.Interrupt
+	select {
+	case sig := <-finished:
+		if sig != os.Interrupt {
+			t.Fatalf("shutdown signal = %v", sig)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked startup output delayed shutdown signal")
+	}
+}
+
 func TestSDWatchdogKeepsSchedulingWhenJournalStalls(t *testing.T) {
 	journal := &blockedJournal{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	logger := slog.New(slog.NewTextHandler(journal, nil))

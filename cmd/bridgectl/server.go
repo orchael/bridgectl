@@ -169,6 +169,13 @@ func sdNotifyReady(notify func(string) error, interrupted <-chan os.Signal) (os.
 	return nil, lastErr
 }
 
+// waitForServerSignal keeps optional startup output out of the signal path.
+// A stalled journal must not keep the server from beginning shutdown.
+func waitForServerSignal(interrupted <-chan os.Signal, announce func()) os.Signal {
+	go announce()
+	return <-interrupted
+}
+
 // sdWatchdog sends periodic WATCHDOG=1 pings until done is closed.
 // WatchdogSec must be set in the systemd unit for these to be effective.
 func sdWatchdog(interval time.Duration, done <-chan struct{}, logger *slog.Logger, notify func(string) error) {
@@ -369,15 +376,13 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 				return fmt.Errorf("systemd readiness notification failed: %w", err)
 			}
 			if sig == nil {
-				fmt.Fprintf(os.Stderr, "bridgectl server listening — %s (pid %d)\n", modeDesc, os.Getpid())
-				startDebugPprof(logger)
-
-				// Block until signal.
-				sig = <-sigCh
+				go startDebugPprof(logger)
+				sig = waitForServerSignal(sigCh, func() {
+					fmt.Fprintf(os.Stderr, "bridgectl server listening — %s (pid %d)\n", modeDesc, os.Getpid())
+				})
 			}
 			close(watchdogDone)
 			srv.Stop()
-			fmt.Fprintf(os.Stderr, "\nReceived %s, shut down.\n", sig)
 			return nil
 		},
 	}
