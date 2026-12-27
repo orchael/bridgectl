@@ -58,7 +58,11 @@ fi
 
 # Only tracked working-tree files enter the build context. This excludes
 # local .env, state, agent homes, credentials, and unrelated untracked files.
-git -C "$root" ls-files -z | tar -C "$root" --null -T - -cf - | tar -C "$context" -xf -
+git -C "$root" ls-files -z | while IFS= read -r -d '' path; do
+  if [[ -e "$root/$path" || -L "$root/$path" ]]; then
+    printf '%s\0' "$path"
+  fi
+done | tar -C "$root" --null -T - -cf - | tar -C "$context" -xf -
 if [[ ! -f "$context/scripts/Dockerfile.test-go" ]]; then
   echo 'refusing tests: the isolated Dockerfile is not tracked' >&2
   exit 2
@@ -76,7 +80,7 @@ container="$(docker create \
   --env "GO_COVERAGE_THRESHOLD=${GO_COVERAGE_THRESHOLD:-75}" \
   --env GOPROXY=off --env GOSUMDB=off --env GOTOOLCHAIN=local \
   "$image" /bin/bash -c \
-  'mkdir -p /tmp/home /tmp/work && cp -R /src/. /tmp/work/ && cd /tmp/work && exec "./scripts/$1"' \
+  'mkdir -p /tmp/home /tmp/work && cp -R /src/. /tmp/work/ && cd /tmp/work || exit 1; if "./scripts/$1"; then result=0; else result=$?; fi; printf "%s\n" "$result" > /tmp/test.exit; while :; do sleep 3600; done' \
   bash "$target")"
 
 shape="$(docker inspect -f '{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.Privileged}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}' "$container")"
@@ -94,11 +98,16 @@ if [[ "$shape" != 'none||private|false|true|65534:65534' ]] ||
 fi
 
 docker start "$container" >/dev/null
-if ! result="$(timeout 25m docker wait "$container")"; then
+if ! timeout 25m bash -c '
+  while ! docker exec "$1" test -f /tmp/test.exit >/dev/null 2>&1; do
+    if [[ "$(docker inspect -f "{{.State.Running}}" "$1")" != true ]]; then exit 1; fi
+    sleep 1
+  done' bash "$container"; then
   docker logs "$container" >&2 || true
-  echo 'isolated test container timed out or failed to report an exit code' >&2
+  echo 'isolated test container timed out or exited before reporting a result' >&2
   exit 1
 fi
+result="$(docker exec "$container" cat /tmp/test.exit)"
 docker logs "$container"
 if [[ ! "$result" =~ ^[0-9]+$ ]]; then
   echo 'isolated test container returned an invalid exit code' >&2

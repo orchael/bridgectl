@@ -78,8 +78,10 @@ jobs:
           persist-credentials: false
       - name: Check isolation guard
         run: ./scripts/test-test-isolation.sh
-      - name: Run full race suite in private container
-        run: make test
+      - name: Run full race and coverage suite in private container
+        run: make test-cover
+      - name: Verify isolated coverage report
+        run: test -s coverage.out
 
   go-build-windows:
     runs-on: ubuntu-latest
