@@ -72,7 +72,7 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"provider_decision_unavailable"`) {
 		t.Fatalf("missing provider decision became actionable: %s %v %v", raw, complete, err)
 	}
-	for _, reason := range []string{"detail_oversized", "unknown_scope", "malformed_request"} {
+	for _, reason := range []string{"experimental_disabled", "detail_oversized", "unknown_scope", "malformed_request"} {
 		copy := proto.CloneOf(missing)
 		copy.ReasonCode = reason
 		raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: copy})

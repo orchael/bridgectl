@@ -107,6 +107,16 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 	if !approvalSupported(env, short) || exactApprovalReason(env, short) != "" {
 		t.Fatal("short legacy approval regressed")
 	}
+	for _, raw := range []string{
+		`{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","cwd":"/repo","Command":"printf y"}`,
+		`{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","cwd":"/repo","futureScope":"all"}`,
+		`{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","cwd":"/repo","command":"printf y"}`,
+	} {
+		env.Params = json.RawMessage(raw)
+		if approvalSupported(env, short) {
+			t.Fatalf("ambiguous short legacy approval became actionable: %s", raw)
+		}
+	}
 }
 
 func TestExactApprovalByteBoundaryAndDefaultGate(t *testing.T) {
