@@ -24,7 +24,12 @@ for home in "$prefix"/home/* "$prefix"/root; do
     if [[ "$hosted" == true ]]; then continue; fi
     exit 0
   fi
-  if [[ -f "$config/bridgectl/server.pid" ]]; then
+  state="$config/bridgectl"
+  if [[ -d "$state" && ( ! -r "$state" || ! -x "$state" ) ]]; then
+    if [[ "$hosted" == true ]]; then continue; fi
+    exit 0
+  fi
+  if [[ -f "$state/server.pid" ]]; then
     exit 0
   fi
 done

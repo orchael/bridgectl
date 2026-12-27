@@ -83,6 +83,25 @@ jobs:
       - name: Verify isolated coverage report
         run: test -s coverage.out
 
+  provider-runtime-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Check disposable runner
+        run: ./scripts/require-disposable-ci.sh
+      - name: Test packaged provider runtime as non-root user
+        run: make smoke-provider-runtime-user
+
   go-build-windows:
     runs-on: ubuntu-latest
     steps:

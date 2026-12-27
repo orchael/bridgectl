@@ -32,6 +32,13 @@ if ! "$root/scripts/host-server-marker.sh" "$fixture/host"; then
   echo "another user's server marker was missed" >&2
   exit 1
 fi
+mkdir -p "$fixture/private/home/other/.config/bridgectl"
+chmod 000 "$fixture/private/home/other/.config/bridgectl"
+if ! "$root/scripts/host-server-marker.sh" "$fixture/private"; then
+  echo "another user's private state directory was treated as safe" >&2
+  exit 1
+fi
+chmod 700 "$fixture/private/home/other/.config/bridgectl"
 
 # The runtime also inspects the created container before starting tests.
 for flag in '--network none' '--ipc private' '--user 65534:65534' '--cap-drop ALL' '--read-only'; do
