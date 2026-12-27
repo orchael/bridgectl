@@ -833,7 +833,13 @@ live supervision host; do not run `go test -race ./...` there. Record
 `bridgectl server status` and `bridgectl session list` before and after a local
 isolated run.
 `make test-cover` copies `coverage.out` back from the test container. Legacy
-Compose E2E targets run only on a disposable hosted CI runner.
+Compose E2E targets run only on a disposable hosted CI runner. The manual
+`Manual isolated acceptance tests` workflow provides the Step CA, S3, and
+protected/unprotected provider paths on that runner. S3 requires a disposable
+bucket and dedicated test credentials; the metered provider path requires an
+explicit dispatch confirmation and dedicated DEV credentials. Neither path
+runs in ordinary CI. Use `make test-cli-e2e-docker` for the CLI suite; its old
+direct Compose definition was removed because it lacked the isolation guard.
 
 | Target | Description |
 |--------|-------------|
@@ -844,6 +850,7 @@ Compose E2E targets run only on a disposable hosted CI runner.
 | `make test-e2e` | Run the Dockerized end-to-end test suite |
 | `make test-e2e-unprotected` | Manually run live Docker SDK e2e tests for Codex/Claude protected and unprotected modes |
 | `make test-cover` | Run isolated tests and copy out the coverage report |
+| `make test-cli-e2e-docker` | Run CLI end-to-end tests through the isolated runner |
 | `make smoke` | Run Docker-based smoke validation |
 | `make smoke-apt-local` | Build a `.deb`, create a local apt repo, and verify install in Ubuntu containers |
 | `make smoke-ec2` | Provision an EC2 host, install from the hosted apt repo, and run a health check |
