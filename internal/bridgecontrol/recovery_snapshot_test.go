@@ -28,12 +28,20 @@ func TestFailedSnapshotRetiresOnlyAfterAcknowledgement(t *testing.T) {
 	if got := c.revisions.Current("orphan"); got != 0 {
 		t.Fatalf("acknowledged failure retained revision: %d", got)
 	}
+	c.snapshotPending["full-live"] = snapshotRetirement{moreFailed: true}
+	c.retireSnapshot(ackPayload{MessageID: "full-live", Result: "applied"})
+	select {
+	case <-c.reconcileCh:
+		t.Fatal("full live-session snapshot scheduled an endless reconciliation")
+	default:
+	}
 }
 
 func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
 	first := make(chan envelope, 1)
 	second := make(chan envelope, 1)
 	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
+		conn.SetReadLimit(maxMessageBytes)
 		_, snap, err := serverHandshake(conn, 30)
 		if err != nil {
 			t.Errorf("handshake: %v", err)
@@ -49,14 +57,15 @@ func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
 		_ = serverWriteEnvelope(conn, msgAck, "srv-ack-second", ackPayload{MessageID: snap.MessageID, Result: "applied"})
 	})
 	defer fs.Close()
-	snapshots := make([]SessionSnapshot, maxSnapshotSessions+2)
-	for i := range snapshots {
-		snapshots[i] = SessionSnapshot{SessionID: fmt.Sprintf("failed-%03d", i), Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()}
+	snapshots := make([]SessionSnapshot, maxSnapshotSessions+3)
+	snapshots[0] = SessionSnapshot{SessionID: "unknown-failure", Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()}
+	for i := 1; i < len(snapshots); i++ {
+		snapshots[i] = SessionSnapshot{SessionID: fmt.Sprintf("failed-%03d", i-1), Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()}
 	}
 	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot { return snapshots })
 	c.revisions = NewRevisionStore("")
 	c.interactions = NewRevisionStore("")
-	for _, s := range snapshots {
+	for _, s := range snapshots[1:] {
 		c.revisions.Next(s.SessionID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
@@ -82,5 +91,8 @@ func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("snapshot %d was not sent", index)
 		}
+	}
+	if snapshots[0].SessionID != "unknown-failure" {
+		t.Fatalf("snapshot callback's reusable slice was mutated: %+v", snapshots[0])
 	}
 }

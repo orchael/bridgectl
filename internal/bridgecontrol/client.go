@@ -888,7 +888,7 @@ func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
 	// A failed session with no persisted wire revision has never been
 	// reported to Bridge. Keep failed history out of the bounded snapshot
 	// once its terminal event was acknowledged and its revision forgotten.
-	known := snaps[:0]
+	known := make([]SessionSnapshot, 0, len(snaps))
 	for _, s := range snaps {
 		if s.Status == StatusFailed && c.revisions.Current(s.SessionID) == 0 {
 			continue
@@ -933,10 +933,14 @@ func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
 	messageID := uuid.NewString()
 	if len(failedIDs) > 0 || moreFailed {
 		c.snapshotMu.Lock()
-		if c.snapshotPending == nil {
-			c.snapshotPending = make(map[string]snapshotRetirement)
+		// A newer authoritative snapshot supersedes any earlier unacked one.
+		c.snapshotPending = map[string]snapshotRetirement{
+			messageID: {failedIDs: failedIDs, moreFailed: moreFailed},
 		}
-		c.snapshotPending[messageID] = snapshotRetirement{failedIDs: failedIDs, moreFailed: moreFailed}
+		c.snapshotMu.Unlock()
+	} else {
+		c.snapshotMu.Lock()
+		c.snapshotPending = nil
 		c.snapshotMu.Unlock()
 	}
 	if err := c.writeEnvelopeID(ctx, conn, msgSessionSnapshot, sessionSnapshotPayload{Sessions: sessions}, messageID); err != nil {
@@ -963,7 +967,7 @@ func (c *Client) retireSnapshot(ack ackPayload) {
 		c.revisions.Forget(id)
 		c.forgetInteraction(id)
 	}
-	if retire.moreFailed {
+	if retire.moreFailed && len(retire.failedIDs) > 0 {
 		c.scheduleReconcile()
 	}
 }
