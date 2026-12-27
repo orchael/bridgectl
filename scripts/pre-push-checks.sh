@@ -2,7 +2,7 @@
 set -euo pipefail
 
 echo "==> Running Go tests"
-go test -race -count=1 ./...
+./scripts/test-go.sh
 
 echo "==> Enforcing maintained package coverage"
 ./scripts/check-go-coverage.sh

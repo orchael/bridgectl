@@ -1,6 +1,10 @@
 package testisolation
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestAllowedFailsClosedOnSharedHostResources(t *testing.T) {
 	container := Evidence{Environment: "container", Home: "/tmp/home", Marker: containerMarker, DockerContainer: true}
@@ -12,6 +16,7 @@ func TestAllowedFailsClosedOnSharedHostResources(t *testing.T) {
 	}{
 		{"private container", container, true},
 		{"disposable hosted runner", hosted, true},
+		{"hosted marker with live state", func() Evidence { e := hosted; e.HostStateVisible = true; return e }(), false},
 		{"disposable Windows runner", Evidence{Environment: "github-hosted", GitHubActions: true, RunnerOS: "Windows", RunnerEnvironment: "github-hosted"}, true},
 		{"unknown hosted runner OS", Evidence{Environment: "github-hosted", GitHubActions: true, RunnerOS: "macOS", RunnerEnvironment: "github-hosted"}, false},
 		{"unmarked host", Evidence{}, false},
@@ -29,5 +34,27 @@ func TestAllowedFailsClosedOnSharedHostResources(t *testing.T) {
 				t.Fatalf("allowed = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRequireRejectsUnmarkedEnvironment(t *testing.T) {
+	t.Setenv("BRIDGECTL_TEST_ENV", "")
+	if err := Require(); err == nil {
+		t.Fatal("unmarked environment was allowed")
+	}
+}
+
+func TestRequireRejectsLiveStateEvenWithHostedMarker(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stateDir, "server.pid"), []byte("123"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	t.Setenv("BRIDGECTL_TEST_ENV", "github-hosted")
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
+	t.Setenv("RUNNER_OS", "Linux")
+	if err := Require(); err == nil {
+		t.Fatal("live server state was allowed")
 	}
 }

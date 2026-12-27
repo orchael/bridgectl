@@ -58,11 +58,7 @@ fi
 
 # Only tracked working-tree files enter the build context. This excludes
 # local .env, state, agent homes, credentials, and unrelated untracked files.
-git -C "$root" ls-files -z | while IFS= read -r -d '' path; do
-  if [[ -e "$root/$path" || -L "$root/$path" ]]; then
-    printf '%s\0' "$path"
-  fi
-done | tar -C "$root" --null -T - -cf - | tar -C "$context" -xf -
+"$root/scripts/copy-test-context.sh" "$root" "$context"
 if [[ ! -f "$context/scripts/Dockerfile.test-go" ]]; then
   echo 'refusing tests: the isolated Dockerfile is not tracked' >&2
   exit 2

@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+for marker in /home/*/.config/bridgectl/server.pid /root/.config/bridgectl/server.pid "${BRIDGECTL_STATE_DIR:-}/server.pid"; do
+  if [[ -f "$marker" ]]; then
+    echo 'refusing Go tests: live server state is visible' >&2
+    exit 2
+  fi
+done
+
 if [[ "${BRIDGECTL_TEST_ENV:-}" == container ]] &&
    [[ -f /etc/bridgectl-test-runner ]] &&
    [[ "$(cat /etc/bridgectl-test-runner)" == bridgectl-isolated-go-tests-v1 ]] &&

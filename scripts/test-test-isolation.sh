@@ -51,4 +51,21 @@ if ! grep -Fq 'Docker must use the local default Unix endpoint' "$runner"; then
   echo 'runner must reject Docker context changes' >&2
   exit 1
 fi
+if BRIDGECTL_TEST_ENV=github-hosted GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux BRIDGECTL_STATE_DIR="$fixture/.config/bridgectl" "$guard" >/dev/null 2>&1; then
+  echo 'hosted marker bypassed visible live state' >&2
+  exit 1
+fi
+mkdir -p "$fixture/repo" "$fixture/context"
+git -C "$fixture/repo" init -q
+printf 'old\n' > "$fixture/repo/deleted.txt"
+printf 'old\n' > "$fixture/repo/modified.txt"
+git -C "$fixture/repo" add deleted.txt modified.txt
+mv "$fixture/repo/deleted.txt" "$fixture/repo/untracked.txt"
+printf 'new\n' > "$fixture/repo/modified.txt"
+"$root/scripts/copy-test-context.sh" "$fixture/repo" "$fixture/context"
+if [[ -e "$fixture/context/deleted.txt" || -e "$fixture/context/untracked.txt" ]] ||
+   [[ "$(cat "$fixture/context/modified.txt")" != new ]]; then
+  echo 'context copy mishandled unstaged deletion or tracked modification' >&2
+  exit 1
+fi
 echo 'test isolation guard and container plan passed'

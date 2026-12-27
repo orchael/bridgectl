@@ -19,7 +19,7 @@ type Evidence struct {
 
 func allowed(e Evidence) bool {
 	if e.Environment == "github-hosted" {
-		return e.GitHubActions && (e.RunnerOS == "Linux" || e.RunnerOS == "Windows") && e.RunnerEnvironment == "github-hosted"
+		return e.GitHubActions && (e.RunnerOS == "Linux" || e.RunnerOS == "Windows") && e.RunnerEnvironment == "github-hosted" && !e.HostStateVisible
 	}
 	return e.Environment == "container" && e.DockerContainer &&
 		e.Marker == containerMarker && e.Home == "/tmp/home" &&
@@ -53,6 +53,12 @@ func exists(path string) bool {
 }
 
 func hostStateVisible() bool {
+	if stateDir := os.Getenv("BRIDGECTL_STATE_DIR"); stateDir != "" && exists(filepath.Join(stateDir, "server.pid")) {
+		return true
+	}
+	if home := os.Getenv("HOME"); home != "" && exists(filepath.Join(home, ".config/bridgectl/server.pid")) {
+		return true
+	}
 	if exists("/root/.config/bridgectl/server.pid") {
 		return true
 	}
