@@ -14,7 +14,7 @@ func TestFailedSnapshotRetiresOnlyAfterAcknowledgement(t *testing.T) {
 	c := newTestClient(t, "ws://unused.invalid/v1/control", "bri_valid", nil)
 	c.revisions.Next("orphan")
 	c.snapshotPending = map[string]snapshotRetirement{
-		"snapshot-1": {failedIDs: []string{"orphan"}},
+		"snapshot-1": {failedRevisions: map[string]int64{"orphan": 1}},
 	}
 	c.retireSnapshot(ackPayload{MessageID: "snapshot-1", Result: "rejected"})
 	if got := c.revisions.Current("orphan"); got != 1 {
@@ -34,6 +34,46 @@ func TestFailedSnapshotRetiresOnlyAfterAcknowledgement(t *testing.T) {
 	case <-c.reconcileCh:
 		t.Fatal("full live-session snapshot scheduled an endless reconciliation")
 	default:
+	}
+}
+
+func TestLateFailedAcknowledgementsPreserveNewerRevision(t *testing.T) {
+	c := newTestClient(t, "ws://unused.invalid/v1/control", "bri_valid", nil)
+	c.revisions.Next("reused")
+	c.snapshotPending = map[string]snapshotRetirement{
+		"old-snapshot": {failedRevisions: map[string]int64{"reused": 1}},
+	}
+	c.failedEventPending = map[string]failedEventRetirement{
+		"old-event": {sessionID: "reused", revision: 1},
+	}
+	c.revisions.Next("reused")
+	c.retireSnapshot(ackPayload{MessageID: "old-snapshot", Result: "applied"})
+	c.retireFailedEvent(ackPayload{MessageID: "old-event", Result: "applied"})
+	if got := c.revisions.Current("reused"); got != 2 {
+		t.Fatalf("late acknowledgement erased newer revision: %d", got)
+	}
+}
+
+func TestFailedEventRequiresAppliedAcknowledgement(t *testing.T) {
+	c := newTestClient(t, "ws://unused.invalid/v1/control", "bri_valid", nil)
+	c.revisions.Next("failed")
+	c.failedEventPending = map[string]failedEventRetirement{
+		"lost-before-apply": {sessionID: "failed", revision: 1},
+	}
+	c.retireFailedEvent(ackPayload{MessageID: "lost-before-apply", Result: "rejected"})
+	if got := c.revisions.Current("failed"); got != 1 {
+		t.Fatalf("failed event retired without apply: %d", got)
+	}
+	c.failedEventPending = nil // Reconnect cannot receive the old connection's ack.
+	if got := c.revisions.Current("failed"); got != 1 {
+		t.Fatalf("unacknowledged failure missing from reconnect snapshot: %d", got)
+	}
+	c.failedEventPending = map[string]failedEventRetirement{
+		"acknowledged": {sessionID: "failed", revision: 1},
+	}
+	c.retireFailedEvent(ackPayload{MessageID: "acknowledged", Result: "duplicate"})
+	if got := c.revisions.Current("failed"); got != 0 {
+		t.Fatalf("acknowledged failure retained revision: %d", got)
 	}
 }
 
