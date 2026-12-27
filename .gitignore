@@ -20,6 +20,9 @@ jwt-signing.pub
 # Local environment (load secrets with env-secrets)
 .env
 .env.*
+/.bridgectl.yaml
+/.env-secrets.yaml
+/.local/
 !.env.example
 
 # Certificates (generated)
