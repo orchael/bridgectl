@@ -178,6 +178,22 @@ bridge clients. Any non-loopback deployment must use an operator-managed
 network ACL or authenticated proxy. Native tenant/actor authentication is
 tracked in [orchael/bridge#5](https://github.com/orchael/bridge/issues/5).
 
+## Historical analysis
+
+The read-only historical pipeline is documented in
+[`scripts/telemetry-history.md`](https://github.com/orchael/bridgectl/blob/main/scripts/telemetry-history.md).
+It lists one authorized organization prefix, verifies immutable objects, and
+keeps the raw cache, SQLite index, derived datasets, reports, and human-review
+examples in a restricted local directory outside Git. Weekly runs reuse cached
+objects and add newly uploaded segments. Event timestamps define the analysis
+window; S3 modification times are retained separately to detect delayed uploads.
+
+Logical questions and terminal redraws are derived records with source event IDs
+and an analyzer version. They are classifier candidates until a human reviews
+the private evaluation batch. A session's starting commit does not establish its
+PR or CI outcome. Keep organization-specific reports and conversation excerpts
+outside public repositories.
+
 ## Session identity and context
 
 Schema-v2 sessions are keyed by `(source_id, session_id)`. A
