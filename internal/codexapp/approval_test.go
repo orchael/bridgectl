@@ -48,6 +48,8 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 			p.AvailableDecisions = []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"decline"`)}
 		}},
 		{name: "known empty scope", change: func(p *commandApprovalParams) { p.CommandActions = json.RawMessage(`[]`) }},
+		{name: "whitespace empty actions", change: func(p *commandApprovalParams) { p.CommandActions = json.RawMessage(`[ ]`) }},
+		{name: "newline empty amendment", change: func(p *commandApprovalParams) { p.ProposedAmendment = json.RawMessage("[\n]") }},
 		{name: "unknown command action", reason: "unknown_scope", change: func(p *commandApprovalParams) {
 			p.CommandActions = json.RawMessage(`["synthetic action"]`)
 		}},
@@ -77,6 +79,7 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 		{name: "additional permissions", reason: "unknown_scope", change: func(p *commandApprovalParams) { p.Permissions = json.RawMessage(`{"network":"all"}`) }},
 		{name: "unknown field", reason: "unknown_request_field", raw: `{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","cwd":"/repo","futureScope":"all"}`},
 		{name: "duplicate field", reason: "malformed_request", raw: `{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","command":"printf y","cwd":"/repo"}`},
+		{name: "mixed-case command collision", reason: "unknown_request_field", raw: `{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","Command":"printf y","cwd":"/repo"}`},
 		{name: "deeply nested", reason: "malformed_request", raw: `{"commandActions":` + strings.Repeat("[", 65) + `0` + strings.Repeat("]", 65) + `}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

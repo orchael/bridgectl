@@ -68,7 +68,7 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	case "", "unsupported_request", "detail_oversized", "malformed_request", "unknown_request_field", "invalid_command",
 		"invalid_working_directory", "unknown_scope", "redacted_detail", "provider_decision_unavailable":
 	default:
-		p.ReasonCode = ""
+		p.ReasonCode = "unsupported_request"
 	}
 	_, digestErr := hex.DecodeString(p.Digest)
 	complete := !redacted && p.RequestId != "" && len(p.RequestId) <= 256 &&

@@ -225,6 +225,18 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if !uniqueJSON(env.Params) {
 		return "malformed_request"
 	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(env.Params, &fields) != nil {
+		return "malformed_request"
+	}
+	for key := range fields {
+		switch key {
+		case "threadId", "turnId", "itemId", "command", "cwd", "reason", "commandActions", "proposedExecpolicyAmendment",
+			"availableDecisions", "networkApprovalContext", "additionalPermissions":
+		default:
+			return "unknown_request_field"
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(env.Params))
 	decoder.DisallowUnknownFields()
 	var parsed commandApprovalParams
@@ -241,7 +253,12 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 		return "unknown_scope"
 	}
 	for _, raw := range []json.RawMessage{p.CommandActions, p.ProposedAmendment} {
-		if len(raw) > 0 && string(raw) != "null" && string(raw) != "[]" {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		var actions []json.RawMessage
+		if trimmed[0] != '[' || json.Unmarshal(trimmed, &actions) != nil || len(actions) != 0 {
 			return "unknown_scope"
 		}
 	}

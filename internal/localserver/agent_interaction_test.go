@@ -79,8 +79,13 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 	unknown := proto.CloneOf(missing)
 	unknown.ReasonCode = "future_provider_instruction"
 	raw, complete, err = pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: unknown})
-	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"provider_decision_unavailable"`) || strings.Contains(string(raw), "future_provider_instruction") {
+	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"unsupported_request"`) || strings.Contains(string(raw), "future_provider_instruction") {
 		t.Fatalf("untrusted adapter reason leaked: %s %v %v", raw, complete, err)
+	}
+	unknown.AvailableDecisions = []string{"approve_once", "reject"}
+	raw, complete, err = pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: unknown})
+	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"unsupported_request"`) || strings.Contains(string(raw), "future_provider_instruction") {
+		t.Fatalf("unknown adapter reason became actionable: %s %v %v", raw, complete, err)
 	}
 }
 
