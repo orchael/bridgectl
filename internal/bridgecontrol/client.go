@@ -999,14 +999,20 @@ func (c *Client) retireFailedEvent(ack ackPayload) {
 		return
 	}
 	c.snapshotMu.Lock()
-	defer c.snapshotMu.Unlock()
 	retire, ok := c.failedEventPending[ack.MessageID]
 	if !ok {
+		c.snapshotMu.Unlock()
 		return
 	}
 	delete(c.failedEventPending, ack.MessageID)
-	if c.revisions.ForgetIfCurrent(retire.sessionID, retire.revision) {
+	retired := c.revisions.ForgetIfCurrent(retire.sessionID, retire.revision)
+	if retired {
 		c.forgetInteraction(retire.sessionID)
+	}
+	deferred := c.deferredFailed
+	c.snapshotMu.Unlock()
+	if retired && deferred {
+		c.scheduleReconcile()
 	}
 }
 

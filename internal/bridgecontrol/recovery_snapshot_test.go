@@ -286,3 +286,25 @@ func TestSnapshotAcknowledgementClearsSupersededFailedEvents(t *testing.T) {
 		t.Fatal("newer failed event was removed")
 	}
 }
+
+func TestFailedEventAckFreesCapacityBeforeSnapshotAck(t *testing.T) {
+	c := newTestClient(t, "ws://unused.invalid/v1/control", "bri_valid", nil)
+	c.revisions.Next("new-failure")
+	c.deferredFailed = true
+	c.failedEventPending = map[string]failedEventRetirement{
+		"event": {sessionID: "new-failure", revision: 1},
+	}
+	c.snapshotPending = map[string]snapshotRetirement{
+		"snapshot": {failedRevisions: map[string]int64{"new-failure": 1}, moreFailed: true},
+	}
+	c.retireFailedEvent(ackPayload{MessageID: "event", Result: "applied"})
+	select {
+	case <-c.reconcileCh:
+	case <-time.After(time.Second):
+		t.Fatal("event acknowledgement did not schedule deferred failure")
+	}
+	c.retireSnapshot(ackPayload{MessageID: "snapshot", Result: "applied"})
+	if got := c.revisions.Current("new-failure"); got != 0 {
+		t.Fatalf("acknowledged failed event retained revision: %d", got)
+	}
+}
