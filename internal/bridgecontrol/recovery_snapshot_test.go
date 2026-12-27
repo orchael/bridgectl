@@ -198,3 +198,91 @@ func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
 		t.Fatalf("snapshot callback's reusable slice was mutated: %+v", snapshots[0])
 	}
 }
+
+func TestDeferredFailureReconcilesAfterLiveSessionStops(t *testing.T) {
+	firstReady := make(chan struct{}, 1)
+	secondSnapshot := make(chan envelope, 1)
+	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
+		conn.SetReadLimit(maxMessageBytes)
+		_, _, err := serverHandshake(conn, 30)
+		if err != nil {
+			t.Errorf("handshake: %v", err)
+			return
+		}
+		firstReady <- struct{}{}
+		event, err := serverReadEnvelope(conn)
+		if err != nil || event.Type != msgSessionStopped {
+			t.Errorf("stopped event: type=%q err=%v", event.Type, err)
+			return
+		}
+		snapshot, err := serverReadEnvelope(conn)
+		if err != nil {
+			t.Errorf("follow-up snapshot: %v", err)
+			return
+		}
+		secondSnapshot <- snapshot
+	})
+	defer fs.Close()
+	var stopped atomic.Bool
+	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot {
+		limit := maxSnapshotSessions
+		if stopped.Load() {
+			limit--
+		}
+		out := make([]SessionSnapshot, 0, limit+1)
+		for i := 0; i < limit; i++ {
+			out = append(out, SessionSnapshot{SessionID: fmt.Sprintf("live-%03d", i), Provider: "codex", ProjectID: "p1", Status: StatusRunning, CreatedAt: time.Now()})
+		}
+		return append(out, SessionSnapshot{SessionID: "deferred-failure", Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()})
+	})
+	c.revisions.Next("deferred-failure")
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	c.Start(ctx)
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), testTimeout)
+		defer closeCancel()
+		_ = c.Close(closeCtx)
+	}()
+	select {
+	case <-firstReady:
+	case <-ctx.Done():
+		t.Fatal("first snapshot not acknowledged")
+	}
+	stopped.Store(true)
+	c.Notify(SessionSnapshot{SessionID: fmt.Sprintf("live-%03d", maxSnapshotSessions-1), Provider: "codex", ProjectID: "p1", Status: StatusStopped, CreatedAt: time.Now()})
+	select {
+	case env := <-secondSnapshot:
+		if env.Type != msgSessionSnapshot {
+			t.Fatalf("follow-up type = %q", env.Type)
+		}
+		var payload sessionSnapshotPayload
+		if err := json.Unmarshal(env.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Sessions) != maxSnapshotSessions || payload.Sessions[len(payload.Sessions)-1].SessionID != "deferred-failure" {
+			t.Fatalf("deferred failure absent after capacity opened: count=%d", len(payload.Sessions))
+		}
+	case <-ctx.Done():
+		t.Fatal("deferred failure was not reconciled")
+	}
+}
+
+func TestSnapshotAcknowledgementClearsSupersededFailedEvents(t *testing.T) {
+	c := newTestClient(t, "ws://unused.invalid/v1/control", "bri_valid", nil)
+	c.revisions.Next("failed")
+	c.failedEventPending = map[string]failedEventRetirement{
+		"older": {sessionID: "failed", revision: 1},
+		"newer": {sessionID: "failed", revision: 2},
+	}
+	c.snapshotPending = map[string]snapshotRetirement{
+		"snapshot": {failedRevisions: map[string]int64{"failed": 1}},
+	}
+	c.retireSnapshot(ackPayload{MessageID: "snapshot", Result: "applied"})
+	if _, ok := c.failedEventPending["older"]; ok {
+		t.Fatal("superseded failed event still pending")
+	}
+	if _, ok := c.failedEventPending["newer"]; !ok {
+		t.Fatal("newer failed event was removed")
+	}
+}

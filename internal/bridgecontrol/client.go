@@ -174,6 +174,7 @@ type Client struct {
 	snapshotMu         sync.Mutex // serializes terminal retirement with revision allocation
 	snapshotPending    map[string]snapshotRetirement
 	failedEventPending map[string]failedEventRetirement
+	deferredFailed     bool // an authoritative snapshot could not fit all known failures
 	// lastSentLocalRev records, per session, the Supervisor-local
 	// bridge.Interaction.Revision most recently included on the wire, so an
 	// unchanged interaction state is never resent (and never consumes a new
@@ -462,6 +463,7 @@ func (c *Client) connectAndServe(parent context.Context) error {
 	c.snapshotMu.Lock()
 	c.snapshotPending = nil // Old-connection acknowledgements cannot retire new snapshots.
 	c.failedEventPending = nil
+	c.deferredFailed = false
 	c.snapshotMu.Unlock()
 
 	if err := c.sendAuthoritativeSnapshot(parent, conn); err != nil {
@@ -941,6 +943,7 @@ func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
 		}
 	}
 	messageID := uuid.NewString()
+	c.deferredFailed = moreFailed
 	if len(failedRevisions) > 0 || moreFailed {
 		// A newer authoritative snapshot supersedes any earlier unacked one.
 		c.snapshotPending = map[string]snapshotRetirement{
@@ -975,6 +978,11 @@ func (c *Client) retireSnapshot(ack ackPayload) {
 	}
 	retired := 0
 	for id, rev := range retire.failedRevisions {
+		for messageID, pending := range c.failedEventPending {
+			if pending.sessionID == id && pending.revision <= rev {
+				delete(c.failedEventPending, messageID)
+			}
+		}
 		if c.revisions.ForgetIfCurrent(id, rev) {
 			c.forgetInteraction(id)
 			retired++
@@ -1135,6 +1143,14 @@ func (c *Client) sendEvent(ctx context.Context, conn *websocket.Conn, info Sessi
 			c.forgetInteraction(info.SessionID)
 		}
 		c.snapshotMu.Unlock()
+	}
+	if info.Status == StatusStopped || info.Status == StatusFailed {
+		c.snapshotMu.Lock()
+		deferred := c.deferredFailed
+		c.snapshotMu.Unlock()
+		if deferred {
+			c.scheduleReconcile()
+		}
 	}
 	return nil
 }
