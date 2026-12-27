@@ -139,3 +139,12 @@ func TestSDWatchdogKeepsSchedulingWhenJournalStalls(t *testing.T) {
 		}
 	}
 }
+
+func TestParseWatchdogResourceFields(t *testing.T) {
+	fields := parseWatchdogResourceFields("MemAvailable:  2048 kB\nSwapFree: 0 kB\nMemTotal: 8192 kB\nVmRSS: bad kB\n", map[string]string{
+		"MemAvailable": "available", "SwapFree": "swap_free", "VmRSS": "rss",
+	})
+	if len(fields) != 4 || fields[0] != "available" || fields[1] != uint64(2048) || fields[2] != "swap_free" || fields[3] != uint64(0) {
+		t.Fatalf("resource fields = %v", fields)
+	}
+}

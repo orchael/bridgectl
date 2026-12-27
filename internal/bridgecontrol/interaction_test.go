@@ -21,53 +21,6 @@ func decodeSessionPayload(t *testing.T, env envelope) sessionPayload {
 	return sp
 }
 
-func TestSendSnapshotReportsKnownRecoveryFailure(t *testing.T) {
-	snapshotSeen := make(chan envelope, 1)
-	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
-		_, snapEnv, err := serverHandshake(conn, 30)
-		if err != nil {
-			t.Errorf("handshake: %v", err)
-			return
-		}
-		snapshotSeen <- snapEnv
-		_, _ = serverReadEnvelope(conn)
-	})
-	defer fs.Close()
-	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot {
-		return []SessionSnapshot{
-			{SessionID: "orphan", Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()},
-			{SessionID: "unknown-failure", Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()},
-		}
-	})
-	c.revisions.Next("orphan") // The earlier running state was reported before restart.
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		_ = c.connectAndServe(ctx)
-	}()
-	defer func() {
-		cancel()
-		select {
-		case <-finished:
-		case <-time.After(testTimeout):
-			t.Error("control client did not stop before temporary files were removed")
-		}
-	}()
-	select {
-	case env := <-snapshotSeen:
-		var snap sessionSnapshotPayload
-		if err := json.Unmarshal(env.Payload, &snap); err != nil {
-			t.Fatal(err)
-		}
-		if len(snap.Sessions) != 1 || snap.Sessions[0].SessionID != "orphan" || snap.Sessions[0].Status != StatusFailed || snap.Sessions[0].Revision != 1 {
-			t.Fatalf("snapshot = %+v, want known failed session", snap.Sessions)
-		}
-	case <-ctx.Done():
-		t.Fatal("recovery snapshot was not sent")
-	}
-}
-
 // TestSendSnapshot_AlwaysIncludesCurrentInteraction covers the ticket's
 // requirement that a reconnect/authoritative snapshot always carries current
 // interaction state, including full capability metadata and a pending

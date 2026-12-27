@@ -90,19 +90,6 @@ func (rs *RevisionStore) Forget(sessionID string) {
 	rs.persistLocked()
 }
 
-// ForgetIfCurrent retires only the revision acknowledged by Bridge. A later
-// event for a reused session ID must keep its newer counter.
-func (rs *RevisionStore) ForgetIfCurrent(sessionID string, expected int64) bool {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if expected <= 0 || rs.rev[sessionID] != expected {
-		return false
-	}
-	delete(rs.rev, sessionID)
-	rs.persistLocked()
-	return true
-}
-
 // persistLocked writes the current revision map to disk atomically. Errors
 // are silently ignored (matching NewRevisionStore's best-effort read): a
 // failure to persist only risks re-deriving a slightly stale revision after

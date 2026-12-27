@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -48,6 +49,54 @@ func startDebugPprof(logger *slog.Logger) {
 			logger.Warn("debug pprof server exited", "error", err)
 		}
 	}()
+}
+
+// watchdogResourceFields samples only small, public procfs counters. It runs
+// on the diagnostic goroutine, never on the heartbeat path. Missing procfs
+// data is normal on non-Linux platforms and in restricted containers.
+func watchdogResourceFields() []any {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	fields := make([]any, 0, 6)
+	for _, source := range []struct {
+		path string
+		keys map[string]string
+	}{
+		{"/proc/meminfo", map[string]string{"MemAvailable": "host_mem_available_kib", "SwapFree": "host_swap_free_kib"}},
+		{"/proc/self/status", map[string]string{"VmRSS": "process_rss_kib"}},
+	} {
+		file, err := os.Open(source.path)
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(file, 16<<10))
+		_ = file.Close()
+		if err == nil {
+			fields = append(fields, parseWatchdogResourceFields(string(data), source.keys)...)
+		}
+	}
+	return fields
+}
+
+func parseWatchdogResourceFields(data string, keys map[string]string) []any {
+	fields := make([]any, 0, len(keys)*2)
+	for _, line := range strings.Split(data, "\n") {
+		name, value, ok := strings.Cut(line, ":")
+		field, wanted := keys[name]
+		if !ok || !wanted {
+			continue
+		}
+		parts := strings.Fields(value)
+		if len(parts) != 2 || parts[1] != "kB" {
+			continue
+		}
+		n, err := strconv.ParseUint(parts[0], 10, 64)
+		if err == nil {
+			fields = append(fields, field, n)
+		}
+	}
+	return fields
 }
 
 // isLoopbackAddr reports whether addr's host explicitly resolves to the
@@ -107,10 +156,11 @@ func sdWatchdog(interval time.Duration, done <-chan struct{}, logger *slog.Logge
 	diagnostics := make(chan diagnostic, 4)
 	go func() {
 		for d := range diagnostics {
+			resources := watchdogResourceFields()
 			if d.err != nil {
-				logger.Error("systemd watchdog notification failed", "error", d.err)
+				logger.Error("systemd watchdog notification failed", append([]any{"error", d.err}, resources...)...)
 			} else {
-				logger.Warn("systemd watchdog heartbeat delayed", "elapsed", d.elapsed, "interval", interval)
+				logger.Warn("systemd watchdog heartbeat delayed", append([]any{"elapsed", d.elapsed, "interval", interval}, resources...)...)
 			}
 		}
 	}()
@@ -284,11 +334,11 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 
 			// Notify systemd that the server is ready and start the watchdog
 			// heartbeat. Both are no-ops when not running under systemd.
+			watchdogDone := make(chan struct{})
+			go sdWatchdog(15*time.Second, watchdogDone, logger, sdNotify)
 			if err := sdNotify("READY=1\nSTATUS=listening"); err != nil {
 				logger.Error("systemd readiness notification failed", "error", err)
 			}
-			watchdogDone := make(chan struct{})
-			go sdWatchdog(15*time.Second, watchdogDone, logger, sdNotify)
 
 			// Block until signal.
 			sigCh := make(chan os.Signal, 1)

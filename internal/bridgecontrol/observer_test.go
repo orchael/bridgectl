@@ -25,7 +25,7 @@ func TestSessionStatus_MapsEveryState(t *testing.T) {
 	}
 }
 
-func TestActiveSnapshots_PreservesFailedSessions(t *testing.T) {
+func TestActiveSnapshots_ExcludesTerminalSessions(t *testing.T) {
 	infos := []bridge.SessionInfo{
 		{SessionID: "running", State: bridge.SessionStateRunning},
 		{SessionID: "stopped", State: bridge.SessionStateStopped},
@@ -33,18 +33,15 @@ func TestActiveSnapshots_PreservesFailedSessions(t *testing.T) {
 		{SessionID: "starting", State: bridge.SessionStateStarting},
 	}
 	got := ActiveSnapshots(infos)
-	if len(got) != 3 {
-		t.Fatalf("ActiveSnapshots returned %d sessions, want 3: %+v", len(got), got)
+	if len(got) != 2 {
+		t.Fatalf("ActiveSnapshots returned %d sessions, want 2: %+v", len(got), got)
 	}
 	ids := map[string]bool{}
 	for _, s := range got {
 		ids[s.SessionID] = true
 	}
-	if !ids["running"] || !ids["starting"] || !ids["failed"] || ids["stopped"] {
+	if !ids["running"] || !ids["starting"] {
 		t.Fatalf("ActiveSnapshots missing expected sessions: %+v", got)
-	}
-	if got[2].Status != StatusFailed || got[2].Interaction.Pending != nil {
-		t.Fatalf("failed session lost its status or retained a pending request: %+v", got[2])
 	}
 }
 

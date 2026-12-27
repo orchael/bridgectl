@@ -2,7 +2,6 @@ package bridgecontrol
 
 import (
 	"context"
-	"sort"
 	"time"
 
 	"github.com/orchael/bridgectl/internal/bridge"
@@ -49,11 +48,12 @@ func sessionStatus(state bridge.SessionState) string {
 	}
 }
 
-// ActiveSnapshots converts live sessions and failed history to the safe
-// metadata sent in an authoritative session_snapshot. Failed sessions must be
-// explicit: Bridge infers an omitted previously-running session as stopped,
-// which would hide a daemon-restart recovery failure. Stopped history is
-// omitted because its inferred status is already correct.
+// ActiveSnapshots filters Supervisor.List's result to non-terminal sessions
+// and converts them to the safe metadata sent in an authoritative
+// session_snapshot. Terminal sessions (stopped/failed) are excluded: Bridge
+// treats any previously-known session absent from a fresh snapshot as
+// implicitly stopped, so there is no need to (and no safe way to) keep
+// asserting a revision for a session bridgectl no longer tracks.
 func ActiveSnapshots(infos []bridge.SessionInfo) []SessionSnapshot {
 	out := make([]SessionSnapshot, 0, len(infos))
 	for _, info := range infos {
@@ -68,29 +68,6 @@ func ActiveSnapshots(infos []bridge.SessionInfo) []SessionSnapshot {
 			ActiveTurnID: info.ActiveTurnID,
 			CreatedAt:    info.CreatedAt,
 			Interaction:  info.Interaction,
-		})
-	}
-	failed := make([]bridge.SessionInfo, 0)
-	for _, info := range infos {
-		if info.State != bridge.SessionStateFailed {
-			continue
-		}
-		failed = append(failed, info)
-	}
-	// The wire snapshot is capped. Report the newest failures first; older
-	// known failures can be sent in a later reconciliation after an ack.
-	sort.Slice(failed, func(i, j int) bool {
-		return failed[i].StoppedAt.After(failed[j].StoppedAt)
-	})
-	for _, info := range failed {
-		out = append(out, SessionSnapshot{
-			SessionID: info.SessionID,
-			Provider:  info.Provider,
-			ProjectID: info.ProjectID,
-			Status:    StatusFailed,
-			CreatedAt: info.CreatedAt,
-			// A failed session cannot still accept a pending provider request.
-			Interaction: bridge.Interaction{},
 		})
 	}
 	return out
