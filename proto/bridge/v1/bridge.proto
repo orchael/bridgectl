@@ -533,6 +533,7 @@ message AgentPendingRequest {
   repeated string available_decisions = 17;
   google.protobuf.Timestamp created_at = 18;
   google.protobuf.Timestamp expires_at = 19;
+  string reason_code = 20;
 }
 
 message GetAgentPendingRequestResponse { AgentPendingRequest request = 1; }

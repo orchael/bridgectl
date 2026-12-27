@@ -26,6 +26,7 @@ type AgentPendingRequest struct {
 	WorkingDirectory   string
 	PermissionScope    string
 	Justification      string
+	ReasonCode         string
 	AvailableDecisions []string
 	CreatedAt          time.Time
 	ExpiresAt          time.Time

@@ -64,12 +64,18 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	for i := range p.Choices {
 		p.Choices[i] = clean(p.Choices[i])
 	}
+	switch p.ReasonCode {
+	case "", "unsupported_request", "detail_oversized", "malformed_request", "unknown_request_field", "invalid_command",
+		"invalid_working_directory", "unknown_scope", "redacted_detail", "provider_decision_unavailable":
+	default:
+		p.ReasonCode = ""
+	}
 	_, digestErr := hex.DecodeString(p.Digest)
 	complete := !redacted && p.RequestId != "" && len(p.RequestId) <= 256 &&
 		p.Revision > 0 && len(p.Digest) == 64 && digestErr == nil
 	switch p.Type {
 	case string(bridge.PendingRequestApproval):
-		complete = complete && p.Command != "" && p.WorkingDirectory != "" && p.PermissionScope != "" && len(p.AvailableDecisions) != 0
+		complete = complete && p.ReasonCode == "" && p.Command != "" && p.WorkingDirectory != "" && p.PermissionScope != "" && len(p.AvailableDecisions) != 0
 	case string(bridge.PendingRequestInput):
 		complete = complete && p.Question != "" && (p.FreeTextSupported || len(p.Choices) != 0)
 	default:
@@ -83,6 +89,11 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 		reasonCode = "incomplete_request"
 		if len(p.AvailableDecisions) == 0 && response.Request.Type == string(bridge.PendingRequestApproval) && len(response.Request.AvailableDecisions) == 0 {
 			reasonCode = "provider_decision_unavailable"
+		}
+		if p.Type == string(bridge.PendingRequestApproval) {
+			if p.ReasonCode != "" {
+				reasonCode = p.ReasonCode
+			}
 		}
 		if redacted {
 			reasonCode = "redacted_detail"

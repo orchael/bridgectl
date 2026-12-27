@@ -514,7 +514,8 @@ func (s *BridgeServer) AgentPendingRequestForInteraction(ctx context.Context, re
 		Type: string(pending.Type), SessionId: pending.SessionID, TaskId: pending.TaskID, PromptId: pending.PromptID,
 		TurnId: pending.TurnID, Question: pending.Question, Choices: pending.Choices, MultipleChoice: pending.MultipleChoice,
 		FreeTextSupported: pending.FreeTextSupported, Command: pending.Command, WorkingDirectory: pending.WorkingDirectory,
-		PermissionScope: pending.PermissionScope, Justification: pending.Justification, AvailableDecisions: pending.AvailableDecisions}
+		PermissionScope: pending.PermissionScope, Justification: pending.Justification, ReasonCode: pending.ReasonCode,
+		AvailableDecisions: pending.AvailableDecisions}
 	if !pending.CreatedAt.IsZero() {
 		result.CreatedAt = timestamppb.New(pending.CreatedAt)
 	}

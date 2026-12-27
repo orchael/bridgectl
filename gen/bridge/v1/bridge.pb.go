@@ -3633,6 +3633,7 @@ type AgentPendingRequest struct {
 	AvailableDecisions []string               `protobuf:"bytes,17,rep,name=available_decisions,json=availableDecisions,proto3" json:"available_decisions,omitempty"`
 	CreatedAt          *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	ExpiresAt          *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	ReasonCode         string                 `protobuf:"bytes,20,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -3798,6 +3799,13 @@ func (x *AgentPendingRequest) GetExpiresAt() *timestamppb.Timestamp {
 		return x.ExpiresAt
 	}
 	return nil
+}
+
+func (x *AgentPendingRequest) GetReasonCode() string {
+	if x != nil {
+		return x.ReasonCode
+	}
+	return ""
 }
 
 type GetAgentPendingRequestResponse struct {
@@ -4431,7 +4439,7 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\fsubmitted_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vsubmittedAt\">\n" +
 	"\x1dGetAgentPendingRequestRequest\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\"\xb8\x05\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"\xd9\x05\n" +
 	"\x13AgentPendingRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1a\n" +
@@ -4456,7 +4464,9 @@ const file_bridge_v1_bridge_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
 	"\n" +
-	"expires_at\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"Z\n" +
+	"expires_at\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1f\n" +
+	"\vreason_code\x18\x14 \x01(\tR\n" +
+	"reasonCode\"Z\n" +
 	"\x1eGetAgentPendingRequestResponse\x128\n" +
 	"\arequest\x18\x01 \x01(\v2\x1e.bridge.v1.AgentPendingRequestR\arequest\"\xd3\x01\n" +
 	"\x1aDecideAgentApprovalRequest\x12\x1d\n" +

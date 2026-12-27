@@ -68,6 +68,20 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"provider_decision_unavailable"`) {
 		t.Fatalf("missing provider decision became actionable: %s %v %v", raw, complete, err)
 	}
+	for _, reason := range []string{"detail_oversized", "unknown_scope", "malformed_request"} {
+		copy := proto.CloneOf(missing)
+		copy.ReasonCode = reason
+		raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: copy})
+		if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"`+reason+`"`) {
+			t.Fatalf("adapter reason %q lost: %s %v %v", reason, raw, complete, err)
+		}
+	}
+	unknown := proto.CloneOf(missing)
+	unknown.ReasonCode = "future_provider_instruction"
+	raw, complete, err = pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: unknown})
+	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"provider_decision_unavailable"`) || strings.Contains(string(raw), "future_provider_instruction") {
+		t.Fatalf("untrusted adapter reason leaked: %s %v %v", raw, complete, err)
+	}
 }
 
 func TestPendingQuestionContextRedaction(t *testing.T) {

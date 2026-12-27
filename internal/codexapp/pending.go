@@ -40,6 +40,7 @@ func (c *ResponseClient) captureApprovalLocked(env envelope, p commandApprovalPa
 		SessionID: c.sessionID, TaskID: c.activeTaskID, PromptID: c.activePromptID, TurnID: p.TurnID,
 		Command: p.Command, WorkingDirectory: p.Cwd, CreatedAt: time.Now().UTC()}
 	detail.Justification = p.Reason
+	detail.ReasonCode = c.approvalReason
 	c.rejectDecision = "cancel"
 	for _, raw := range p.AvailableDecisions {
 		if string(raw) == `"decline"` {
