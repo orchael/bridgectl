@@ -202,6 +202,22 @@ func TestProxyStructuredApproval(t *testing.T) {
 					t.Fatal("stale revision accepted")
 				}
 			}
+			if kind == "long-no-decisions" || kind == "long-redacted" || kind == "long-unknown-scope" || kind == "long-oversized" {
+				detail := client.GetPendingRequest()
+				if detail == nil || len(detail.AvailableDecisions) != 0 {
+					t.Fatalf("rejected exact request offered decisions: %+v", detail)
+				}
+				if err := client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, "approve_once"); err == nil {
+					t.Fatal("rejected exact request accepted")
+				}
+				client.mu.Lock()
+				submitted := client.submitted || client.remoteSubmitted || len(client.answered) != 0
+				client.mu.Unlock()
+				if submitted {
+					t.Fatal("rejected exact request wrote a provider response")
+				}
+				return
+			}
 			if kind == "accept" {
 				found := false
 				for len(events) > 0 {

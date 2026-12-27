@@ -170,9 +170,11 @@ directory (`Needs network access: git push origin x · in /path`). Whitespace is
 collapsed and control characters removed. Everything fits the 200-byte cap: the
 command is placed first so it survives truncation, and a long working directory
 is shortened from the left (`· in …/most/specific/dir`). It never uses the actionable
-"Run once in" wording. `structured_approval_supported` is true for these
-requests only when the separate exact path above supplies a complete bounded
-review with explicit provider decisions. File-change and permission-grant approvals, which
+"Run once in" wording. The legacy `structured_approval_supported` interaction
+capability remains false for exact-only long requests. Exact approval availability
+comes from the authenticated `GetAgentPendingRequest` detail: a complete,
+unredacted display with `approve_once` and `reject` in `availableDecisions`.
+File-change and permission-grant approvals, which
 carry no command, keep the generic label. The exact path discloses full bounded
 detail only through the authenticated session-scoped read.
 Covered by `TestApprovalSummaryAlwaysNamesTheCommand`.
