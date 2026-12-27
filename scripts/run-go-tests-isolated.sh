@@ -46,18 +46,33 @@ context="$(mktemp -d "${TMPDIR:-/tmp}/bridgectl-test-context.XXXXXXXX")"
 config_dir="$(mktemp -d "${TMPDIR:-/tmp}/bridgectl-docker-config.XXXXXXXX")"
 export DOCKER_CONFIG="$config_dir"
 container=''
-image=''
+image_tag="bridgectl-isolated-test:$(basename "$context")"
 coverage_temp=''
 report_temp=''
+report_name=''
+report_dir="$root/test-results"
 cleanup() {
   if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
-  if [[ -n "$image" ]]; then docker image rm "$image" >/dev/null 2>&1 || true; fi
+  docker image rm "$image_tag" >/dev/null 2>&1 || true
   if [[ -n "$coverage_temp" ]]; then rm -f -- "$coverage_temp"; fi
   if [[ -n "$report_temp" ]]; then rm -f -- "$report_temp"; fi
   rm -rf -- "$context"
   rm -rf -- "$config_dir"
 }
 trap cleanup EXIT
+case "$target" in
+  test-go-coverage.sh) rm -f -- "$root/coverage.out" "$root/coverage.html" ;;
+  test-go.sh)
+    report_name='unit-tests.xml'
+    report_dir="${JUNIT_DIR:-test-results}"
+    [[ "$report_dir" == /* ]] || report_dir="$root/$report_dir"
+    rm -f -- "$report_dir/$report_name"
+    ;;
+  test-cli-e2e-inner.sh)
+    report_name='cli-e2e.xml'
+    rm -f -- "$report_dir/$report_name"
+    ;;
+esac
 if [[ "$(docker context show)" != default ]] ||
    [[ "$(docker context inspect default --format '{{.Endpoints.docker.Host}}')" != unix:///var/run/docker.sock ]]; then
   echo 'refusing tests: private Docker configuration changed the endpoint' >&2
@@ -72,8 +87,7 @@ if [[ ! -f "$context/scripts/Dockerfile.test-go" ]]; then
   exit 2
 fi
 
-docker build --iidfile "$context/image.id" -f "$context/scripts/Dockerfile.test-go" "$context"
-image="$(cat "$context/image.id")"
+docker build --tag "$image_tag" -f "$context/scripts/Dockerfile.test-go" "$context"
 container="$(docker create \
   --network none --ipc private --user 65534:65534 \
   --cap-drop ALL --security-opt no-new-privileges --read-only \
@@ -84,7 +98,7 @@ container="$(docker create \
   --env GOMAXPROCS=2 --env GOFLAGS=-p=2 \
   --env "GO_COVERAGE_THRESHOLD=${GO_COVERAGE_THRESHOLD:-75}" \
   --env GOPROXY=off --env GOSUMDB=off --env GOTOOLCHAIN=local \
-  "$image" /bin/bash -c \
+  "$image_tag" /bin/bash -c \
   'mkdir -p /tmp/home /tmp/work && cp -R /src/. /tmp/work/ && cd /tmp/work || exit 1; if "./scripts/$1"; then result=0; else result=$?; fi; printf "%s\n" "$result" > /tmp/test.exit.tmp && mv /tmp/test.exit.tmp /tmp/test.exit; while :; do sleep 3600; done' \
   bash "$target")"
 
@@ -128,16 +142,6 @@ if [[ "$target" == test-go-coverage.sh && "$result" == 0 ]]; then
   mv -- "$coverage_temp" "$root/coverage.out"
   coverage_temp=''
 fi
-report_name=''
-report_dir="$root/test-results"
-case "$target" in
-  test-go.sh)
-    report_name='unit-tests.xml'
-    report_dir="${JUNIT_DIR:-test-results}"
-    [[ "$report_dir" == /* ]] || report_dir="$root/$report_dir"
-    ;;
-  test-cli-e2e-inner.sh) report_name='cli-e2e.xml' ;;
-esac
 if [[ -n "$report_name" ]]; then
   if docker exec "$container" test -s "/tmp/work/test-results/$report_name"; then
     mkdir -p "$report_dir"

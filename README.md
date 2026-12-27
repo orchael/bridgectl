@@ -838,8 +838,11 @@ isolated run.
 `make test-cover` copies `coverage.out` back from the test container; `make test`
 exports `test-results/unit-tests.xml` (or `$JUNIT_DIR/unit-tests.xml`). Legacy
 Compose E2E targets run only on a disposable hosted CI runner. The manual
-`Manual isolated acceptance tests` workflow provides the Step CA, packaged
-provider runtime, live telemetry, S3, and protected/unprotected provider paths on that runner.
+`Manual isolated acceptance tests` workflow provides Step CA, source remote
+mTLS and Step CA, packaged provider runtime, live telemetry, S3, and
+protected/unprotected provider paths on that runner. The source remote suites
+run without provider credentials; the metered provider option has a separate
+consent gate.
 S3 requires a disposable
 bucket and dedicated test credentials; the metered provider path requires an
 explicit dispatch confirmation and dedicated DEV credentials. Neither path
