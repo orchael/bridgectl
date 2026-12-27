@@ -21,6 +21,14 @@ if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
   echo 'refusing tests: Docker is unavailable' >&2
   exit 2
 fi
+# The private Docker config used below has no saved contexts. Refuse a
+# nondefault or overridden endpoint instead of silently switching daemons.
+if [[ -n "${DOCKER_HOST:-}" || -n "${DOCKER_CONTEXT:-}" ]] ||
+   [[ "$(docker context show)" != default ]] ||
+   [[ "$(docker context inspect default --format '{{.Endpoints.docker.Host}}')" != unix:///var/run/docker.sock ]]; then
+  echo 'refusing tests: Docker must use the local default Unix endpoint' >&2
+  exit 2
+fi
 
 # A Docker build can consume host memory before the capped test container
 # starts. Refuse to build on a busy workstation rather than endanger a daemon.
@@ -42,6 +50,11 @@ cleanup() {
   rm -rf -- "$config_dir"
 }
 trap cleanup EXIT
+if [[ "$(docker context show)" != default ]] ||
+   [[ "$(docker context inspect default --format '{{.Endpoints.docker.Host}}')" != unix:///var/run/docker.sock ]]; then
+  echo 'refusing tests: private Docker configuration changed the endpoint' >&2
+  exit 2
+fi
 
 # Only tracked working-tree files enter the build context. This excludes
 # local .env, state, agent homes, credentials, and unrelated untracked files.
@@ -60,6 +73,7 @@ container="$(docker create \
   --tmpfs /tmp:rw,nosuid,nodev,exec,size=1536m,mode=1777 \
   --env BRIDGECTL_TEST_ENV=container --env HOME=/tmp/home \
   --env TMPDIR=/tmp --env GOCACHE=/tmp/go-build \
+  --env "GO_COVERAGE_THRESHOLD=${GO_COVERAGE_THRESHOLD:-75}" \
   --env GOPROXY=off --env GOSUMDB=off --env GOTOOLCHAIN=local \
   "$image" /bin/bash -c \
   'mkdir -p /tmp/home /tmp/work && cp -R /src/. /tmp/work/ && cd /tmp/work && exec "./scripts/$1"' \

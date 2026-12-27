@@ -43,4 +43,12 @@ if ! grep -Fq 'export DOCKER_CONFIG="$config_dir"' "$runner" ||
   echo 'Docker client config must stay outside the source context' >&2
   exit 1
 fi
+if ! grep -Fq 'GO_COVERAGE_THRESHOLD=${GO_COVERAGE_THRESHOLD:-75}' "$runner"; then
+  echo 'runner must preserve a nondefault coverage threshold' >&2
+  exit 1
+fi
+if ! grep -Fq 'Docker must use the local default Unix endpoint' "$runner"; then
+  echo 'runner must reject Docker context changes' >&2
+  exit 1
+fi
 echo 'test isolation guard and container plan passed'
