@@ -142,6 +142,33 @@ func sdNotify(state string) error {
 	return err
 }
 
+// sdNotifyReady retries a transiently full notification socket before
+// reporting startup failure. A Type=notify service must never continue
+// serving after READY=1 was lost: systemd would leave it activating.
+func sdNotifyReady(notify func(string) error, interrupted <-chan os.Signal) (os.Signal, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		select {
+		case sig := <-interrupted:
+			return sig, nil
+		default:
+		}
+		if err := notify("READY=1\nSTATUS=listening"); err == nil {
+			return nil, nil
+		} else {
+			lastErr = err
+		}
+		if attempt < 2 {
+			select {
+			case sig := <-interrupted:
+				return sig, nil
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+	return nil, lastErr
+}
+
 // sdWatchdog sends periodic WATCHDOG=1 pings until done is closed.
 // WatchdogSec must be set in the systemd unit for these to be effective.
 func sdWatchdog(interval time.Duration, done <-chan struct{}, logger *slog.Logger, notify func(string) error) {
@@ -328,25 +355,29 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 					modeDesc = "local (unix socket, no auth)"
 				}
 			}
-			fmt.Fprintf(os.Stderr, "bridgectl server listening — %s (pid %d)\n", modeDesc, os.Getpid())
-
-			startDebugPprof(logger)
-
 			// Notify systemd that the server is ready and start the watchdog
 			// heartbeat. Both are no-ops when not running under systemd.
-			watchdogDone := make(chan struct{})
-			go sdWatchdog(15*time.Second, watchdogDone, logger, sdNotify)
-			if err := sdNotify("READY=1\nSTATUS=listening"); err != nil {
-				logger.Error("systemd readiness notification failed", "error", err)
-			}
-
-			// Block until signal.
 			sigCh := make(chan os.Signal, 1)
 			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-			sig := <-sigCh
-			fmt.Fprintf(os.Stderr, "\nReceived %s, shutting down...\n", sig)
+			defer signal.Stop(sigCh)
+			watchdogDone := make(chan struct{})
+			go sdWatchdog(15*time.Second, watchdogDone, logger, sdNotify)
+			sig, err := sdNotifyReady(sdNotify, sigCh)
+			if err != nil {
+				close(watchdogDone)
+				srv.Stop()
+				return fmt.Errorf("systemd readiness notification failed: %w", err)
+			}
+			if sig == nil {
+				fmt.Fprintf(os.Stderr, "bridgectl server listening — %s (pid %d)\n", modeDesc, os.Getpid())
+				startDebugPprof(logger)
+
+				// Block until signal.
+				sig = <-sigCh
+			}
 			close(watchdogDone)
 			srv.Stop()
+			fmt.Fprintf(os.Stderr, "\nReceived %s, shut down.\n", sig)
 			return nil
 		},
 	}

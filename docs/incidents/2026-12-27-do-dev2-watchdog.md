@@ -19,7 +19,9 @@ thread stalled the heartbeat, or establish that bridgectl exhausted its own
 cgroup. A corrupt old telemetry retry is a plausible cost, not a demonstrated
 cause of these timeouts.
 
-The watchdog change bounds notification writes to one second, keeps journal
+The watchdog change bounds notification writes to one second, retries a
+transiently lost readiness notification up to three times and stops the server
+if readiness cannot reach systemd. It keeps journal
 diagnostics off the heartbeat path, and logs heartbeat delay or notification
 failure with sampled host available memory, free swap, and daemon RSS where
 Linux procfs is available. Samples are taken after a delay or failure, so they

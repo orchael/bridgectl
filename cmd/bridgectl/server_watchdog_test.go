@@ -4,12 +4,23 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func shortNotifySocketPath(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "bc-notify-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "sock")
+}
 
 type blockedJournal struct {
 	entered chan struct{}
@@ -29,7 +40,7 @@ func TestSDNotifySendsToUnixgramSocket(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("systemd Unix datagram sockets are unavailable on Windows")
 	}
-	socket := filepath.Join(t.TempDir(), "notify.sock")
+	socket := shortNotifySocketPath(t)
 	addr, err := net.ResolveUnixAddr("unixgram", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -60,8 +71,9 @@ func TestSDNotifyReportsSocketFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("systemd Unix datagram sockets are unavailable on Windows")
 	}
-	t.Setenv("NOTIFY_SOCKET", filepath.Join(t.TempDir(), "missing.sock"))
-	if err := sdNotify("WATCHDOG=1"); err == nil || !strings.Contains(err.Error(), "missing.sock") {
+	socket := shortNotifySocketPath(t)
+	t.Setenv("NOTIFY_SOCKET", socket)
+	if err := sdNotify("WATCHDOG=1"); err == nil || !strings.Contains(err.Error(), socket) {
 		t.Fatalf("sdNotify error = %v, want socket failure", err)
 	}
 }
@@ -70,7 +82,7 @@ func TestSDNotifyTimesOutWhenUnixgramReceiverIsFull(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("systemd Unix datagram sockets are unavailable on Windows")
 	}
-	socket := filepath.Join(t.TempDir(), "notify.sock")
+	socket := shortNotifySocketPath(t)
 	addr, err := net.ResolveUnixAddr("unixgram", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -87,11 +99,17 @@ func TestSDNotifyTimesOutWhenUnixgramReceiverIsFull(t *testing.T) {
 	// Never read from the receiver. The kernel's datagram queue must eventually
 	// fill; the next notification must respect sdNotify's write deadline.
 	message := strings.Repeat("x", 1024)
+	sent := 0
 	for i := 0; i < 4096; i++ {
 		started := time.Now()
 		err := sdNotify(message)
 		if err == nil {
+			sent++
 			continue
+		}
+		var netErr net.Error
+		if sent == 0 || !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("notification failed before receiver saturation or without a timeout: sent=%d error=%v", sent, err)
 		}
 		if elapsed := time.Since(started); elapsed > 2*time.Second {
 			t.Fatalf("blocked notification took %s: %v", elapsed, err)
@@ -99,6 +117,43 @@ func TestSDNotifyTimesOutWhenUnixgramReceiverIsFull(t *testing.T) {
 		return
 	}
 	t.Fatal("notification receiver did not fill within 4096 datagrams")
+}
+
+func TestSDNotifyReadyRetriesAndStopsAfterFailure(t *testing.T) {
+	attempts := 0
+	sig, err := sdNotifyReady(func(state string) error {
+		if state != "READY=1\nSTATUS=listening" {
+			t.Fatalf("state = %q", state)
+		}
+		attempts++
+		if attempts < 3 {
+			return errors.New("socket full")
+		}
+		return nil
+	}, make(chan os.Signal))
+	if sig != nil || err != nil || attempts != 3 {
+		t.Fatalf("readiness = (%v, %v), attempts = %d", sig, err, attempts)
+	}
+	attempts = 0
+	_, err = sdNotifyReady(func(string) error {
+		attempts++
+		return errors.New("socket full")
+	}, make(chan os.Signal))
+	if err == nil || attempts != 3 {
+		t.Fatalf("persistent readiness failure = %v, attempts = %d", err, attempts)
+	}
+}
+
+func TestSDNotifyReadyStopsOnSignal(t *testing.T) {
+	interrupt := make(chan os.Signal, 1)
+	interrupt <- os.Interrupt
+	sig, err := sdNotifyReady(func(string) error {
+		t.Fatal("notification sent after shutdown signal")
+		return nil
+	}, interrupt)
+	if err != nil || sig != os.Interrupt {
+		t.Fatalf("interrupted readiness = (%v, %v)", sig, err)
+	}
 }
 
 func TestSDWatchdogKeepsSchedulingWhenJournalStalls(t *testing.T) {
