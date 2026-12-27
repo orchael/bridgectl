@@ -32,6 +32,21 @@ type blockedJournal struct {
 	release chan struct{}
 }
 
+type gatedJournal struct {
+	entered chan struct{}
+	release chan struct{}
+	output  bytes.Buffer
+}
+
+func (j *gatedJournal) Write(p []byte) (int, error) {
+	select {
+	case j.entered <- struct{}{}:
+	default:
+	}
+	<-j.release
+	return j.output.Write(p)
+}
+
 func (j *blockedJournal) Write(p []byte) (int, error) {
 	select {
 	case j.entered <- struct{}{}:
@@ -243,6 +258,35 @@ func TestAsyncLogHandlerFlush(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "shutdown complete") {
 		t.Fatalf("flushed log = %q", output.String())
+	}
+}
+
+func TestAsyncLogHandlerReportsDroppedRecordsAfterJournalRecovers(t *testing.T) {
+	journal := &gatedJournal{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	defer func() {
+		select {
+		case <-journal.release:
+		default:
+			close(journal.release)
+		}
+	}()
+	handler := newAsyncLogHandler(slog.NewTextHandler(journal, nil))
+	logger := slog.New(handler)
+	logger.Info("first")
+	select {
+	case <-journal.entered:
+	case <-time.After(time.Second):
+		t.Fatal("journal write never blocked")
+	}
+	for i := 0; i < 300; i++ {
+		logger.Info("queued", "index", i)
+	}
+	close(journal.release)
+	if !handler.Flush(3 * time.Second) {
+		t.Fatal("recovered journal did not flush")
+	}
+	if !strings.Contains(journal.output.String(), "log_records_dropped=") {
+		t.Fatal("recovered journal did not report dropped records")
 	}
 }
 
