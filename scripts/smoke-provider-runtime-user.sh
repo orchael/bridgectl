@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+"$(dirname "$0")/require-disposable-ci.sh"
+
 # Builds the Debian package, installs it in an Ubuntu container, and verifies
 # that the packaged provider runtime installer can run as a non-root login user.
 
@@ -57,11 +59,12 @@ if [ "$1" = "--version" ]; then
 fi
 exit 0
 EOF_NODE
-    cat >/tmp/fakebin/npm <<'"'"'EOF_NPM'"'"'
+    cat >/tmp/fakebin/corepack <<'"'"'EOF_COREPACK'"'"'
 #!/bin/sh
 set -eu
-if [ "$1" != "ci" ]; then
-  echo "unexpected npm command: $*" >&2
+if [ "$#" -ne 4 ] || [ "$1" != pnpm ] || [ "$2" != install ] ||
+   [ "$3" != --frozen-lockfile ] || [ "$4" != --prod ]; then
+  echo "unexpected corepack command: $*" >&2
   exit 1
 fi
 mkdir -p node_modules/.bin
@@ -72,8 +75,8 @@ echo "$cli smoke-version"
 EOF_CLI
   chmod 0755 "node_modules/.bin/$cli"
 done
-EOF_NPM
-    chmod 0755 /tmp/fakebin/node /tmp/fakebin/npm
+EOF_COREPACK
+    chmod 0755 /tmp/fakebin/node /tmp/fakebin/corepack
     touch /tmp/provider-runtime-smoke-ready
     tail -f /dev/null
   ' >/dev/null

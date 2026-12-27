@@ -6,7 +6,7 @@
 //
 // The test exercises the workflow a user would follow from the step-ca README:
 //  1. Bridge server starts with Step CA for server cert (Tier-2 PKI)
-//  2. Client connects with mTLS using a dev-client cert
+//  2. Client connects with mTLS using the local-client cert
 //  3. Client enrolls a JWT key via RegisterJWTKey (like `bridgectl client enroll`)
 //  4. Client reconnects with mTLS + JWT
 //  5. Client creates an echo session, writes input, reads output, stops session
@@ -16,7 +16,6 @@ import (
 	"context"
 	"crypto/x509"
 	"flag"
-	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -54,7 +53,7 @@ func TestStepCASuite(t *testing.T) {
 }
 
 // TestStepCAHealthCheck verifies that the bridge server is reachable and
-// healthy using the dev-client mTLS credentials (no JWT yet).
+// healthy using the local-client mTLS credentials (no JWT yet).
 func (s *StepCASuite) TestStepCAHealthCheck() {
 	client := s.mtlsOnlyClient()
 	defer func() { _ = client.Close() }()
@@ -78,7 +77,7 @@ func (s *StepCASuite) TestStepCAHealthCheck() {
 }
 
 // TestEnrollAndAuthenticate exercises the full enrollment flow:
-//  1. Connect with mTLS only (dev-client cert from entrypoint)
+//  1. Connect with mTLS only (local-client cert from entrypoint)
 //  2. Generate a JWT keypair locally
 //  3. Call RegisterJWTKey to enroll the public key
 //  4. Reconnect with mTLS + JWT
@@ -102,7 +101,7 @@ func (s *StepCASuite) TestEnrollAndAuthenticate() {
 	s.Require().NoError(err, "should marshal public key")
 
 	// Step 3: Register the JWT key (mTLS-only, no JWT required).
-	issuer := fmt.Sprintf("e2e-stepca-%s", uuid.NewString()[:8])
+	issuer := "local-client" // Registration is bound to the mTLS certificate CN.
 	resp, err := mtlsClient.RegisterJWTKey(ctx, &bridgev1.RegisterJWTKeyRequest{
 		PublicKey: pubDER,
 		Issuer:    issuer,
@@ -150,7 +149,7 @@ func (s *StepCASuite) TestEchoSessionRoundTrip() {
 	pubDER, err := x509.MarshalPKIXPublicKey(pubKey)
 	s.Require().NoError(err)
 
-	issuer := fmt.Sprintf("e2e-echo-%s", uuid.NewString()[:8])
+	issuer := "local-client"
 	_, err = mtlsClient.RegisterJWTKey(ctx, &bridgev1.RegisterJWTKeyRequest{
 		PublicKey: pubDER,
 		Issuer:    issuer,
@@ -291,19 +290,14 @@ func (s *StepCASuite) TestEchoSessionRoundTrip() {
 		"session should be stopped or failed, got %v", info.Status)
 }
 
-// TestMultipleEnrollments verifies that multiple clients can enroll
-// independently and each can authenticate with their own JWT key.
-func (s *StepCASuite) TestMultipleEnrollments() {
+// TestJWTKeyRotation verifies that re-enrolling the certificate's own issuer
+// activates the new JWT key and rejects the previously registered key.
+func (s *StepCASuite) TestJWTKeyRotation() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	type enrolledCreds struct {
-		privPath string
-		issuer   string
-	}
-
-	creds := make([]enrolledCreds, 3)
-	for i := range creds {
+	var previousKey string
+	for i := 0; i < 3; i++ {
 		mtlsClient := s.mtlsOnlyClient()
 
 		keyDir := s.T().TempDir()
@@ -315,7 +309,7 @@ func (s *StepCASuite) TestMultipleEnrollments() {
 		pubDER, err := x509.MarshalPKIXPublicKey(pubKey)
 		s.Require().NoError(err)
 
-		issuer := fmt.Sprintf("multi-%d-%s", i, uuid.NewString()[:8])
+		issuer := "local-client"
 		_, err = mtlsClient.RegisterJWTKey(ctx, &bridgev1.RegisterJWTKeyRequest{
 			PublicKey: pubDER,
 			Issuer:    issuer,
@@ -323,25 +317,25 @@ func (s *StepCASuite) TestMultipleEnrollments() {
 		s.Require().NoError(err, "enrollment %d should succeed", i)
 		_ = mtlsClient.Close()
 
-		creds[i] = enrolledCreds{privPath: privPath, issuer: issuer}
-	}
-
-	// Each enrolled client should be able to authenticate independently.
-	for i, c := range creds {
-		client := s.jwtClient(c.privPath, c.issuer)
+		client := s.jwtClient(privPath, issuer)
 		client.SetProject("step-ca-e2e")
-
-		resp, err := client.Health(ctx)
-		s.Require().NoError(err, "client %d should authenticate with its own JWT key", i)
-		s.Assert().NotEmpty(resp.ServerInstanceId)
-
+		_, err = client.ListSessions(ctx, &bridgev1.ListSessionsRequest{ProjectId: "step-ca-e2e"})
+		s.Require().NoError(err, "new key %d should authenticate", i)
 		_ = client.Close()
+		if previousKey != "" {
+			oldClient := s.jwtClient(previousKey, issuer)
+			oldClient.SetProject("step-ca-e2e")
+			_, err = oldClient.ListSessions(ctx, &bridgev1.ListSessionsRequest{ProjectId: "step-ca-e2e"})
+			s.Require().ErrorIs(err, bridgeclient.ErrUnauthorized, "replaced key %d should no longer authenticate", i-1)
+			_ = oldClient.Close()
+		}
+		previousKey = privPath
 	}
 }
 
 // --- helpers ---
 
-// mtlsOnlyClient creates a client using the dev-client mTLS cert (no JWT).
+// mtlsOnlyClient creates a client using the local-client mTLS cert (no JWT).
 func (s *StepCASuite) mtlsOnlyClient() *bridgeclient.Client {
 	s.T().Helper()
 	client, err := bridgeclient.New(

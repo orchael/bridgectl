@@ -10,3 +10,6 @@ docs/build
 docs/.docusaurus
 e2e/.env
 .env
+.env-secrets.yaml
+.bridgectl.yaml
+.local
