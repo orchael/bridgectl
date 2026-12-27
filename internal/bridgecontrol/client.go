@@ -222,6 +222,12 @@ type failedEventRetirement struct {
 	revision  int64
 }
 
+type preparedEvent struct {
+	msgType   string
+	messageID string
+	payload   sessionPayload
+}
+
 // New constructs a Client. It does not connect until Start is called.
 func New(cfg Config) *Client {
 	if cfg.Logger == nil {
@@ -466,7 +472,8 @@ func (c *Client) connectAndServe(parent context.Context) error {
 	c.deferredFailed = false
 	c.snapshotMu.Unlock()
 
-	if err := c.sendAuthoritativeSnapshot(parent, conn); err != nil {
+	overflow, err := c.sendAuthoritativeSnapshot(parent, conn)
+	if err != nil {
 		return err
 	}
 
@@ -474,10 +481,10 @@ func (c *Client) connectAndServe(parent context.Context) error {
 	if heartbeatInterval <= 0 {
 		heartbeatInterval = defaultHeartbeatEvery
 	}
-	return c.serve(parent, conn, heartbeatInterval)
+	return c.serve(parent, conn, heartbeatInterval, overflow)
 }
 
-func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInterval time.Duration) error {
+func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInterval time.Duration, overflow []SessionSnapshot) error {
 	readErrCh := make(chan error, 1)
 	// idleReadTimeout detects a silently dead connection (e.g. a network
 	// partition or a docker/NAT path black-holing packets) that never
@@ -493,6 +500,11 @@ func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInter
 		idleReadTimeout = minIdleReadTimeout
 	}
 	go c.readLoop(ctx, conn, idleReadTimeout, readErrCh)
+	for _, session := range overflow {
+		if err := c.sendEvent(ctx, conn, session); err != nil {
+			return err
+		}
+	}
 
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
@@ -516,16 +528,28 @@ func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInter
 		case err := <-readErrCh:
 			return err
 		case <-c.reconcileCh:
-			if err := c.sendAuthoritativeSnapshot(ctx, conn); err != nil {
+			overflow, err := c.sendAuthoritativeSnapshot(ctx, conn)
+			if err != nil {
 				return err
+			}
+			for _, session := range overflow {
+				if err := c.sendEvent(ctx, conn, session); err != nil {
+					return err
+				}
 			}
 		case <-ticker.C:
 			if err := c.sendHeartbeat(ctx, conn); err != nil {
 				return err
 			}
 		case <-c.dirty:
+			c.snapshotMu.Lock()
+			prepared := make([]preparedEvent, 0)
 			for _, item := range c.drainAllPending() {
-				if err := c.sendEvent(ctx, conn, item.info); err != nil {
+				prepared = append(prepared, c.prepareEventLocked(item.info))
+			}
+			c.snapshotMu.Unlock()
+			for _, event := range prepared {
+				if err := c.sendPreparedEvent(ctx, conn, event); err != nil {
 					return err
 				}
 			}
@@ -734,7 +758,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 // drainStalePending). Used both right after the initial hello_ack and after
 // a revision_gap reconcile — every case where the snapshot, not the queue,
 // becomes the authoritative source of truth going forward.
-func (c *Client) sendAuthoritativeSnapshot(ctx context.Context, conn *websocket.Conn) error {
+func (c *Client) sendAuthoritativeSnapshot(ctx context.Context, conn *websocket.Conn) ([]SessionSnapshot, error) {
 	// Captured before SnapshotFunc() runs (inside sendSnapshot), not after:
 	// erring toward an earlier cutoff means a notification that actually
 	// raced the read keeps rather than loses a real update. Supervisor.Start
@@ -742,11 +766,15 @@ func (c *Client) sendAuthoritativeSnapshot(ctx context.Context, conn *websocket.
 	// only on reconnects — a session can start while the initial dial and
 	// handshake are still in flight.
 	cutoff := time.Now()
-	if err := c.sendSnapshot(ctx, conn); err != nil {
-		return err
+	c.snapshotMu.Lock()
+	overflow, err := c.sendSnapshotLocked(ctx, conn)
+	if err != nil {
+		c.snapshotMu.Unlock()
+		return nil, err
 	}
 	c.drainStalePending(cutoff)
-	return nil
+	c.snapshotMu.Unlock()
+	return overflow, nil
 }
 
 // drainAllPending atomically removes and returns every currently pending
@@ -807,12 +835,18 @@ func (c *Client) drainStalePending(cutoff time.Time) {
 // every send fail immediately and defeat the flush entirely.
 func (c *Client) flushPendingEvents(conn *websocket.Conn) {
 	deadline := time.Now().Add(shutdownFlushBudget)
+	c.snapshotMu.Lock()
+	prepared := make([]preparedEvent, 0)
 	for _, item := range c.drainAllPending() {
+		prepared = append(prepared, c.prepareEventLocked(item.info))
+	}
+	c.snapshotMu.Unlock()
+	for _, event := range prepared {
 		if time.Now().After(deadline) {
 			return
 		}
 		sendCtx, cancel := context.WithDeadline(context.Background(), deadline)
-		err := c.sendEvent(sendCtx, conn, item.info)
+		err := c.sendPreparedEvent(sendCtx, conn, event)
 		cancel()
 		if err != nil {
 			return // connection is going or gone; nothing more we can do
@@ -890,12 +924,14 @@ func (c *Client) readHelloAck(ctx context.Context, conn *websocket.Conn) (*hello
 	return &ack, nil
 }
 
-func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
+// sendSnapshotLocked requires snapshotMu and returns rows that did not fit the
+// wire snapshot. The caller sends those as lifecycle events after the snapshot
+// so Bridge sees every live and known failed session even at the 500-row cap.
+func (c *Client) sendSnapshotLocked(ctx context.Context, conn *websocket.Conn) ([]SessionSnapshot, error) {
 	var snaps []SessionSnapshot
 	if c.cfg.SnapshotFunc != nil {
 		snaps = c.cfg.SnapshotFunc()
 	}
-	c.snapshotMu.Lock()
 	// A failed session with no persisted wire revision has never been
 	// reported to Bridge. Keep failed history out of the bounded snapshot
 	// once its terminal event was acknowledged and its revision forgotten.
@@ -909,9 +945,11 @@ func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
 	snaps = known
 	moreFailed := false
 	truncated := false
+	var overflow []SessionSnapshot
 	if len(snaps) > maxSnapshotSessions {
 		truncated = true
-		for _, s := range snaps[maxSnapshotSessions:] {
+		overflow = append(overflow, snaps[maxSnapshotSessions:]...)
+		for _, s := range overflow {
 			moreFailed = moreFailed || s.Status == StatusFailed
 		}
 		snaps = snaps[:maxSnapshotSessions]
@@ -952,17 +990,14 @@ func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
 	} else {
 		c.snapshotPending = nil
 	}
-	c.snapshotMu.Unlock()
 	if truncated {
-		c.cfg.Logger.Warn("bridgecontrol: session count exceeds snapshot limit, truncating", "limit", maxSnapshotSessions)
+		c.cfg.Logger.Warn("bridgecontrol: session count exceeds snapshot limit, sending overflow events", "limit", maxSnapshotSessions, "overflow", len(overflow))
 	}
 	if err := c.writeEnvelopeID(ctx, conn, msgSessionSnapshot, sessionSnapshotPayload{Sessions: sessions}, messageID); err != nil {
-		c.snapshotMu.Lock()
 		delete(c.snapshotPending, messageID)
-		c.snapshotMu.Unlock()
-		return err
+		return nil, err
 	}
-	return nil
+	return overflow, nil
 }
 
 func (c *Client) retireSnapshot(ack ackPayload) {
@@ -983,7 +1018,13 @@ func (c *Client) retireSnapshot(ack ackPayload) {
 				delete(c.failedEventPending, messageID)
 			}
 		}
-		if c.revisions.ForgetIfCurrent(id, rev) {
+		// A notification queued after SnapshotFunc's read may describe a newer
+		// state even when its wire revision has not yet been allocated. Keep
+		// the counter until the serve goroutine sends that notification.
+		c.mu.Lock()
+		_, queued := c.pending[id]
+		c.mu.Unlock()
+		if !queued && c.revisions.ForgetIfCurrent(id, rev) {
 			c.forgetInteraction(id)
 			retired++
 		}
@@ -1110,6 +1151,15 @@ func (c *Client) sendHeartbeat(ctx context.Context, conn *websocket.Conn) error 
 // still map to a coherent session_started/updated/stopped sequence.
 func (c *Client) sendEvent(ctx context.Context, conn *websocket.Conn, info SessionSnapshot) error {
 	c.snapshotMu.Lock()
+	event := c.prepareEventLocked(info)
+	c.snapshotMu.Unlock()
+	return c.sendPreparedEvent(ctx, conn, event)
+}
+
+// prepareEventLocked requires snapshotMu so acknowledgement retirement cannot
+// reset a counter between draining a queued notification and allocating its
+// revision. Network writes occur after releasing the lock so ACK reads run.
+func (c *Client) prepareEventLocked(info SessionSnapshot) preparedEvent {
 	existed := c.revisions.Current(info.SessionID) > 0
 	rev := c.revisions.Next(info.SessionID)
 	msgType := msgSessionUpdated
@@ -1136,27 +1186,26 @@ func (c *Client) sendEvent(ctx context.Context, conn *websocket.Conn, info Sessi
 		}
 		c.failedEventPending[messageID] = failedEventRetirement{sessionID: info.SessionID, revision: rev}
 	}
-	c.snapshotMu.Unlock()
-	if err := c.writeEnvelopeID(ctx, conn, msgType, payload, messageID); err != nil {
+	return preparedEvent{msgType: msgType, messageID: messageID, payload: payload}
+}
+
+func (c *Client) sendPreparedEvent(ctx context.Context, conn *websocket.Conn, event preparedEvent) error {
+	if err := c.writeEnvelopeID(ctx, conn, event.msgType, event.payload, event.messageID); err != nil {
 		c.snapshotMu.Lock()
-		delete(c.failedEventPending, messageID)
+		delete(c.failedEventPending, event.messageID)
 		c.snapshotMu.Unlock()
 		return err
 	}
-	if info.Status == StatusStopped {
-		c.snapshotMu.Lock()
-		if c.revisions.ForgetIfCurrent(info.SessionID, rev) {
-			c.forgetInteraction(info.SessionID)
+	c.snapshotMu.Lock()
+	if event.payload.Status == StatusStopped {
+		if c.revisions.ForgetIfCurrent(event.payload.SessionID, event.payload.Revision) {
+			c.forgetInteraction(event.payload.SessionID)
 		}
-		c.snapshotMu.Unlock()
 	}
-	if info.Status == StatusStopped || info.Status == StatusFailed {
-		c.snapshotMu.Lock()
-		deferred := c.deferredFailed
-		c.snapshotMu.Unlock()
-		if deferred {
-			c.scheduleReconcile()
-		}
+	deferred := c.deferredFailed
+	c.snapshotMu.Unlock()
+	if deferred && (event.payload.Status == StatusStopped || event.payload.Status == StatusFailed) {
+		c.scheduleReconcile()
 	}
 	return nil
 }

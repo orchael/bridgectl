@@ -55,6 +55,24 @@ func TestLateFailedAcknowledgementsPreserveNewerRevision(t *testing.T) {
 	}
 }
 
+func TestSnapshotAckKeepsRevisionForQueuedFailure(t *testing.T) {
+	c := newTestClient(t, "ws://unused.invalid/v1/control", "bri_valid", nil)
+	c.revisions.Next("queued-failure")
+	c.pending["queued-failure"] = queuedNotification{
+		info: SessionSnapshot{SessionID: "queued-failure", Status: StatusFailed},
+	}
+	c.snapshotPending = map[string]snapshotRetirement{
+		"snapshot": {failedRevisions: map[string]int64{"queued-failure": 1}},
+	}
+	c.retireSnapshot(ackPayload{MessageID: "snapshot", Result: "applied"})
+	if got := c.revisions.Current("queued-failure"); got != 1 {
+		t.Fatalf("snapshot ack erased queued failure revision: %d", got)
+	}
+	if got := c.revisions.Next("queued-failure"); got != 2 {
+		t.Fatalf("queued failure cannot advance from snapshot revision: %d", got)
+	}
+}
+
 func TestFailedEventRequiresAppliedAcknowledgement(t *testing.T) {
 	c := newTestClient(t, "ws://unused.invalid/v1/control", "bri_valid", nil)
 	c.revisions.Next("failed")
@@ -141,7 +159,7 @@ func TestUnacknowledgedFailedEventReappearsOnReconnect(t *testing.T) {
 
 func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
 	first := make(chan envelope, 1)
-	second := make(chan envelope, 1)
+	overflow := make(chan envelope, 2)
 	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
 		conn.SetReadLimit(maxMessageBytes)
 		_, snap, err := serverHandshake(conn, 30)
@@ -150,13 +168,15 @@ func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
 			return
 		}
 		first <- snap
-		snap, err = serverReadEnvelope(conn)
-		if err != nil {
-			t.Errorf("second snapshot: %v", err)
-			return
+		for i := 0; i < 2; i++ {
+			event, readErr := serverReadEnvelope(conn)
+			if readErr != nil {
+				t.Errorf("overflow event %d: %v", i, readErr)
+				return
+			}
+			overflow <- event
+			_ = serverWriteEnvelope(conn, msgAck, fmt.Sprintf("srv-ack-%d", i), ackPayload{MessageID: event.MessageID, Result: "applied"})
 		}
-		second <- snap
-		_ = serverWriteEnvelope(conn, msgAck, "srv-ack-second", ackPayload{MessageID: snap.MessageID, Result: "applied"})
 	})
 	defer fs.Close()
 	snapshots := make([]SessionSnapshot, maxSnapshotSessions+3)
@@ -173,25 +193,30 @@ func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	go func() { _ = c.connectAndServe(ctx) }()
-	for index, ch := range []<-chan envelope{first, second} {
+	select {
+	case env := <-first:
+		var payload sessionSnapshotPayload
+		if err := json.Unmarshal(env.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if env.Type != msgSessionSnapshot || len(payload.Sessions) != maxSnapshotSessions {
+			t.Fatalf("first snapshot type=%q count=%d", env.Type, len(payload.Sessions))
+		}
+	case <-ctx.Done():
+		t.Fatal("initial snapshot was not sent")
+	}
+	for i := 0; i < 2; i++ {
 		select {
-		case env := <-ch:
-			if env.Type != msgSessionSnapshot {
-				t.Fatalf("snapshot %d type = %q", index, env.Type)
-			}
-			var payload sessionSnapshotPayload
+		case env := <-overflow:
+			var payload sessionPayload
 			if err := json.Unmarshal(env.Payload, &payload); err != nil {
 				t.Fatal(err)
 			}
-			want := maxSnapshotSessions
-			if index == 1 {
-				want = 2
-			}
-			if len(payload.Sessions) != want {
-				t.Fatalf("snapshot %d has %d sessions, want %d", index, len(payload.Sessions), want)
+			if env.Type != msgSessionStopped || payload.SessionID != fmt.Sprintf("failed-%03d", maxSnapshotSessions+i) || payload.Status != StatusFailed {
+				t.Fatalf("overflow event %d: type=%q payload=%+v", i, env.Type, payload)
 			}
 		case <-ctx.Done():
-			t.Fatalf("snapshot %d was not sent", index)
+			t.Fatalf("overflow event %d was not sent", i)
 		}
 	}
 	if snapshots[0].SessionID != "unknown-failure" {
@@ -199,38 +224,28 @@ func TestFailedSnapshotCapacityDrainsAfterAcknowledgement(t *testing.T) {
 	}
 }
 
-func TestDeferredFailureReconcilesAfterLiveSessionStops(t *testing.T) {
-	firstReady := make(chan struct{}, 1)
-	secondSnapshot := make(chan envelope, 1)
+func TestOverflowFailureSentWithFullLiveSnapshot(t *testing.T) {
+	firstSnapshot := make(chan envelope, 1)
+	overflow := make(chan envelope, 1)
 	fs := newFakeServer(t, nil, func(conn *websocket.Conn, _ int) {
 		conn.SetReadLimit(maxMessageBytes)
-		_, _, err := serverHandshake(conn, 30)
+		_, snapshot, err := serverHandshake(conn, 30)
 		if err != nil {
 			t.Errorf("handshake: %v", err)
 			return
 		}
-		firstReady <- struct{}{}
+		firstSnapshot <- snapshot
 		event, err := serverReadEnvelope(conn)
 		if err != nil || event.Type != msgSessionStopped {
-			t.Errorf("stopped event: type=%q err=%v", event.Type, err)
+			t.Errorf("overflow failure: type=%q err=%v", event.Type, err)
 			return
 		}
-		snapshot, err := serverReadEnvelope(conn)
-		if err != nil {
-			t.Errorf("follow-up snapshot: %v", err)
-			return
-		}
-		secondSnapshot <- snapshot
+		overflow <- event
 	})
 	defer fs.Close()
-	var stopped atomic.Bool
 	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot {
-		limit := maxSnapshotSessions
-		if stopped.Load() {
-			limit--
-		}
-		out := make([]SessionSnapshot, 0, limit+1)
-		for i := 0; i < limit; i++ {
+		out := make([]SessionSnapshot, 0, maxSnapshotSessions+1)
+		for i := 0; i < maxSnapshotSessions; i++ {
 			out = append(out, SessionSnapshot{SessionID: fmt.Sprintf("live-%03d", i), Provider: "codex", ProjectID: "p1", Status: StatusRunning, CreatedAt: time.Now()})
 		}
 		return append(out, SessionSnapshot{SessionID: "deferred-failure", Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()})
@@ -245,26 +260,28 @@ func TestDeferredFailureReconcilesAfterLiveSessionStops(t *testing.T) {
 		_ = c.Close(closeCtx)
 	}()
 	select {
-	case <-firstReady:
-	case <-ctx.Done():
-		t.Fatal("first snapshot not acknowledged")
-	}
-	stopped.Store(true)
-	c.Notify(SessionSnapshot{SessionID: fmt.Sprintf("live-%03d", maxSnapshotSessions-1), Provider: "codex", ProjectID: "p1", Status: StatusStopped, CreatedAt: time.Now()})
-	select {
-	case env := <-secondSnapshot:
-		if env.Type != msgSessionSnapshot {
-			t.Fatalf("follow-up type = %q", env.Type)
-		}
+	case env := <-firstSnapshot:
 		var payload sessionSnapshotPayload
 		if err := json.Unmarshal(env.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		if len(payload.Sessions) != maxSnapshotSessions || payload.Sessions[len(payload.Sessions)-1].SessionID != "deferred-failure" {
-			t.Fatalf("deferred failure absent after capacity opened: count=%d", len(payload.Sessions))
+		if len(payload.Sessions) != maxSnapshotSessions {
+			t.Fatalf("live snapshot count = %d", len(payload.Sessions))
 		}
 	case <-ctx.Done():
-		t.Fatal("deferred failure was not reconciled")
+		t.Fatal("first snapshot not acknowledged")
+	}
+	select {
+	case env := <-overflow:
+		var payload sessionPayload
+		if err := json.Unmarshal(env.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.SessionID != "deferred-failure" || payload.Status != StatusFailed {
+			t.Fatalf("failure absent from overflow event: %+v", payload)
+		}
+	case <-ctx.Done():
+		t.Fatal("failure was not sent while live snapshot was full")
 	}
 }
 
