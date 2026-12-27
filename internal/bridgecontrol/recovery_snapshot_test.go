@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,6 +75,67 @@ func TestFailedEventRequiresAppliedAcknowledgement(t *testing.T) {
 	c.retireFailedEvent(ackPayload{MessageID: "acknowledged", Result: "duplicate"})
 	if got := c.revisions.Current("failed"); got != 0 {
 		t.Fatalf("acknowledged failure retained revision: %d", got)
+	}
+}
+
+func TestUnacknowledgedFailedEventReappearsOnReconnect(t *testing.T) {
+	firstReady := make(chan struct{}, 1)
+	secondSnapshot := make(chan envelope, 1)
+	fs := newFakeServer(t, nil, func(conn *websocket.Conn, n int) {
+		_, snapshot, err := serverHandshake(conn, 30)
+		if err != nil {
+			t.Errorf("handshake %d: %v", n, err)
+			return
+		}
+		if n == 1 {
+			firstReady <- struct{}{}
+			event, readErr := serverReadEnvelope(conn)
+			if readErr != nil {
+				t.Errorf("failed event: %v", readErr)
+				return
+			}
+			if event.Type != msgSessionStopped {
+				t.Errorf("failed event type = %q", event.Type)
+			}
+			return // Drop the socket without acknowledging the terminal event.
+		}
+		secondSnapshot <- snapshot
+	})
+	defer fs.Close()
+	var failed atomic.Bool
+	c := newTestClient(t, fs.wsURL(), "bri_valid", func() []SessionSnapshot {
+		status := StatusRunning
+		if failed.Load() {
+			status = StatusFailed
+		}
+		return []SessionSnapshot{{SessionID: "event-lost", Provider: "codex", ProjectID: "p1", Status: status, CreatedAt: time.Now()}}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	c.Start(ctx)
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), testTimeout)
+		defer closeCancel()
+		_ = c.Close(closeCtx)
+	}()
+	select {
+	case <-firstReady:
+	case <-ctx.Done():
+		t.Fatal("first connection not ready")
+	}
+	failed.Store(true)
+	c.Notify(SessionSnapshot{SessionID: "event-lost", Provider: "codex", ProjectID: "p1", Status: StatusFailed, CreatedAt: time.Now()})
+	select {
+	case env := <-secondSnapshot:
+		var payload sessionSnapshotPayload
+		if err := json.Unmarshal(env.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Sessions) != 1 || payload.Sessions[0].Status != StatusFailed || payload.Sessions[0].Revision != 2 {
+			t.Fatalf("reconnect did not reconcile lost failure: %+v", payload.Sessions)
+		}
+	case <-ctx.Done():
+		t.Fatal("reconnect snapshot not received")
 	}
 }
 
