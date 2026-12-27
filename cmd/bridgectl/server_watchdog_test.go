@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/orchael/bridgectl/internal/localserver"
 )
 
 func shortNotifySocketPath(t *testing.T) string {
@@ -181,6 +183,47 @@ func TestWaitForServerSignalWhileAnnouncementBlocks(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("blocked startup output delayed shutdown signal")
+	}
+}
+
+func TestServerStopWithBlockedJournal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("isolated local server shutdown uses a Unix socket")
+	}
+	stateDir, err := os.MkdirTemp("/tmp", "bc-stop-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	t.Setenv("HOME", stateDir)
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	journal := &blockedJournal{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	defer close(journal.release)
+	logger := slog.New(newAsyncLogHandler(slog.NewTextHandler(journal, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	srv, err := localserver.Start(localserver.Config{
+		StateDir: stateDir, ConfigPath: filepath.Join(stateDir, "bridge.yaml"),
+		DBPath: filepath.Join(stateDir, "sessions.db"), Logger: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger.Info("block journal")
+	select {
+	case <-journal.entered:
+	case <-time.After(time.Second):
+		t.Fatal("journal write was not blocked")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		srv.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server shutdown blocked on the journal")
 	}
 }
 

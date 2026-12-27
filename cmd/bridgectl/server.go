@@ -319,9 +319,9 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 			}
 			var logger *slog.Logger
 			if logFormat == "json" {
-				logger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+				logger = slog.New(newAsyncLogHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 			} else {
-				logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+				logger = slog.New(newAsyncLogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 			}
 
 			cfg := localserver.Config{

@@ -22,16 +22,18 @@ cause of these timeouts.
 The watchdog change bounds notification writes to one second, retries a
 transiently lost readiness notification up to three times and stops the server
 if readiness cannot reach systemd. It keeps journal diagnostics and startup
-output off the heartbeat and signal-handling paths, and logs heartbeat delay or notification
-failure with sampled host available memory, free swap, and daemon RSS where
+output off the heartbeat and signal-handling paths. The server logger has a
+bounded asynchronous queue so a blocked journal cannot prevent cleanup;
+records can be dropped while the queue is full, and the next delivered record
+reports the count. Heartbeat delay or notification failure is logged with sampled host available memory, free swap, and daemon RSS where
 Linux procfs is available. Samples are taken after a delay or failure, so they
 cannot reconstruct resource levels at the instant of a previous timeout.
 Neither the 30-second watchdog interval nor the unit's resource limits change.
 
 The isolated CI fixtures in `cmd/bridgectl/server_watchdog_test.go` fill a
 throwaway Unix datagram receiver and block a synthetic journal writer. They
-verify bounded notification writes and continued heartbeat scheduling under
-those conditions. They do not recreate global OOM or prove systemd behavior
+verify bounded notification writes, continued heartbeat scheduling, and an
+actual isolated server shutdown under those conditions. They do not recreate global OOM or prove systemd behavior
 under host-wide memory exhaustion. A disposable VM with its own systemd user
 manager, state directory, sockets, and no live credentials is required for
 that integration check. Resource exhaustion must be limited to that VM.
