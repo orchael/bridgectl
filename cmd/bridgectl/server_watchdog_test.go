@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -199,7 +202,8 @@ func TestServerStopWithBlockedJournal(t *testing.T) {
 	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
 	journal := &blockedJournal{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	defer close(journal.release)
-	logger := slog.New(newAsyncLogHandler(slog.NewTextHandler(journal, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	handler := newAsyncLogHandler(slog.NewTextHandler(journal, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.New(handler)
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	srv, err := localserver.Start(localserver.Config{
@@ -224,6 +228,38 @@ func TestServerStopWithBlockedJournal(t *testing.T) {
 	case <-stopped:
 	case <-time.After(3 * time.Second):
 		t.Fatal("server shutdown blocked on the journal")
+	}
+	if handler.Flush(20 * time.Millisecond) {
+		t.Fatal("blocked journal unexpectedly flushed")
+	}
+}
+
+func TestAsyncLogHandlerFlush(t *testing.T) {
+	var output bytes.Buffer
+	handler := newAsyncLogHandler(slog.NewTextHandler(&output, nil))
+	slog.New(handler).Info("shutdown complete")
+	if !handler.Flush(time.Second) {
+		t.Fatal("healthy journal did not flush")
+	}
+	if !strings.Contains(output.String(), "shutdown complete") {
+		t.Fatalf("flushed log = %q", output.String())
+	}
+}
+
+func TestBoundedReadinessErrorOutput(t *testing.T) {
+	if os.Getenv("BRIDGECTL_TEST_BLOCKED_ERROR") == "1" {
+		journal := &blockedJournal{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		if writeErrorWithTimeout(journal, &readinessNotificationError{cause: errors.New("socket full")}, 20*time.Millisecond) {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBoundedReadinessErrorOutput$")
+	cmd.Env = append(os.Environ(), "BRIDGECTL_TEST_BLOCKED_ERROR=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("blocked-output subprocess did not exit cleanly: %v, output=%q", err, output)
 	}
 }
 

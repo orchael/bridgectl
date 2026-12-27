@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync/atomic"
+	"time"
 )
 
 // The systemd journal can block writes during host memory pressure. Keep the
@@ -18,6 +19,7 @@ type asyncLogQueue struct {
 type asyncLogRecord struct {
 	handler slog.Handler
 	record  slog.Record
+	done    chan struct{}
 }
 
 type asyncLogHandler struct {
@@ -25,14 +27,37 @@ type asyncLogHandler struct {
 	queue *asyncLogQueue
 }
 
-func newAsyncLogHandler(inner slog.Handler) slog.Handler {
+func newAsyncLogHandler(inner slog.Handler) *asyncLogHandler {
 	queue := &asyncLogQueue{records: make(chan asyncLogRecord, 128)}
 	go func() {
 		for entry := range queue.records {
+			if entry.done != nil {
+				close(entry.done)
+				continue
+			}
 			_ = entry.handler.Handle(context.Background(), entry.record)
 		}
 	}()
 	return &asyncLogHandler{inner: inner, queue: queue}
+}
+
+// Flush waits for queued records only up to the deadline. It succeeds when
+// the sink is healthy and cannot delay shutdown indefinitely when it stalls.
+func (h *asyncLogHandler) Flush(timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	done := make(chan struct{})
+	select {
+	case h.queue.records <- asyncLogRecord{done: done}:
+	case <-timer.C:
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 func (h *asyncLogHandler) Enabled(ctx context.Context, level slog.Level) bool {

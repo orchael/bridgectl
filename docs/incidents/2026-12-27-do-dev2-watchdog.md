@@ -25,7 +25,8 @@ if readiness cannot reach systemd. It keeps journal diagnostics and startup
 output off the heartbeat and signal-handling paths. The server logger has a
 bounded asynchronous queue so a blocked journal cannot prevent cleanup;
 records can be dropped while the queue is full, and the next delivered record
-reports the count. Heartbeat delay or notification failure is logged with sampled host available memory, free swap, and daemon RSS where
+reports the count. Cleanup waits up to one second for queued logs to flush;
+the CLI's readiness error output is also bounded to one second. Heartbeat delay or notification failure is logged with sampled host available memory, free swap, and daemon RSS where
 Linux procfs is available. Samples are taken after a delay or failure, so they
 cannot reconstruct resource levels at the instant of a previous timeout.
 Neither the 30-second watchdog interval nor the unit's resource limits change.

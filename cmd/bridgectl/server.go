@@ -169,6 +169,14 @@ func sdNotifyReady(notify func(string) error, interrupted <-chan os.Signal) (os.
 	return nil, lastErr
 }
 
+type readinessNotificationError struct{ cause error }
+
+func (e *readinessNotificationError) Error() string {
+	return fmt.Sprintf("systemd readiness notification failed: %v", e.cause)
+}
+
+func (e *readinessNotificationError) Unwrap() error { return e.cause }
+
 // waitForServerSignal keeps optional startup output out of the signal path.
 // A stalled journal must not keep the server from beginning shutdown.
 func waitForServerSignal(interrupted <-chan os.Signal, announce func()) os.Signal {
@@ -317,12 +325,14 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 			if listenAddr != "" && logLevel == "" {
 				level = slog.LevelInfo
 			}
-			var logger *slog.Logger
+			var handler *asyncLogHandler
 			if logFormat == "json" {
-				logger = slog.New(newAsyncLogHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+				handler = newAsyncLogHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 			} else {
-				logger = slog.New(newAsyncLogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+				handler = newAsyncLogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 			}
+			logger := slog.New(handler)
+			defer handler.Flush(time.Second)
 
 			cfg := localserver.Config{
 				Version:                       version,
@@ -373,7 +383,7 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 			if err != nil {
 				close(watchdogDone)
 				srv.Stop()
-				return fmt.Errorf("systemd readiness notification failed: %w", err)
+				return &readinessNotificationError{cause: err}
 			}
 			if sig == nil {
 				go startDebugPprof(logger)
