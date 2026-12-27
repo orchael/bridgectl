@@ -42,6 +42,8 @@ if [[ "$ACTION" == "status" ]]; then
   exec "$ROOT_DIR/scripts/ec2-smoke-test.sh" status
 fi
 
+"$ROOT_DIR/scripts/require-disposable-ci.sh"
+
 cleanup() {
   local rc=$?
   if [[ "$DESTROY_MODE" == "always" ]]; then

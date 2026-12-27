@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+"$(dirname "$0")/require-disposable-ci.sh"
+
 # Usage: smoke-container.sh <image>
 # Pulls the given image, starts it with the CI smoke config (auto-PKI mTLS,
 # smoke provider) and verifies the health endpoint responds from inside the

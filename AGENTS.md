@@ -7,7 +7,7 @@ Core binaries live in `cmd/`: `cmd/bridge` (daemon) and `cmd/bridge-ca` (certifi
 - `make setup`: Run at the start of every session (agent sessions included). Persists the Go tools directory on `PATH` and installs/registers the `pre-commit` and `pre-push` git hooks from `.pre-commit-config.yaml`, so local checks (`gofmt`, `goimports`, `golangci-lint`, `go test -race`) actually run before a commit or push instead of only in CI.
 - `make build`: Generates protobuf stubs, then builds `bin/bridgectl` and `bin/bridge-ca`.
 - `make proto`: Regenerates Go code from `proto/bridge/v1/bridge.proto`.
-- `make test`: Runs all Go tests with race detection (`go test -race -count=1 ./...`).
+- `make test`: Runs all Go tests with race detection in a private, non-root Docker container. The wrapper copies only tracked source into its image, supplies no host mounts or credentials, and refuses a host with a bridgectl server marker or insufficient memory. CI runs on a disposable hosted runner.
 - `make test-cover`: Produces `coverage.out` and `coverage.html`.
 - `make lint`: Runs `golangci-lint` across the module.
 - `make fmt`: Applies `gofmt -s -w .` and `goimports -w .`.
@@ -17,7 +17,9 @@ Core binaries live in `cmd/`: `cmd/bridge` (daemon) and `cmd/bridge-ca` (certifi
 Use standard Go formatting and imports (`make fmt` before commits). Keep packages focused and lower-case; exported identifiers use `CamelCase`, unexported use `camelCase`. Prefer descriptive file names aligned to domain behavior (for example, `supervisor.go`, `interceptors.go`). Never hand-edit files under `gen/`; they are generated from `proto/`. To update them, edit the relevant `.proto` file and run `make proto`, then commit the resulting changes in `gen/` together with the proto change.
 
 ## Testing Guidelines
-Write table-driven unit tests beside implementation files with `_test.go` suffix (for example, `internal/bridge/eventbuf_test.go`). Favor deterministic tests and include race-safe behavior checks for concurrent code paths. Run `make test` locally before opening a PR; use `make test-cover` when changing critical auth, session, or provider flows.
+Write table-driven unit tests beside implementation files with `_test.go` suffix (for example, `internal/bridge/eventbuf_test.go`). Favor deterministic tests and include race-safe behavior checks for concurrent code paths. Run `make test` on a disposable local machine before opening a PR, or use its hosted CI job when a live daemon or insufficient memory makes local execution unsafe; use `make test-cover` when changing critical auth, session, or provider flows.
+
+Never run `go test -race`, the full suite, or integration tests directly on a host that serves live bridgectl sessions. Use `make test`, `make test-cover`, or `make test-cli-e2e`; they run in the private test container. If the wrapper refuses because Docker or memory isolation cannot be proved, leave the live daemon untouched and use the disposable GitHub CI job for the full gate. Legacy Compose E2E targets require a disposable hosted runner. Check `bridgectl server status` and `bridgectl session list` before and after local isolated tests to record session continuity.
 
 ## Commit & Pull Request Guidelines
 History follows concise, imperative subjects (for example, `Add gRPC server...`, `Fix data races...`). Keep commits scoped to a single logical change. When a proto change regenerates files under `gen/`, always include those regenerated files in the same commit as the `.proto` change — never leave them as unstaged modifications. PRs should include:

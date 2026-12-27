@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ! ./scripts/require-test-isolation.sh >/dev/null 2>&1; then
+  exec ./scripts/run-go-tests-isolated.sh test-go.sh
+fi
+
 export GOCACHE="${GOCACHE:-/tmp/go-build}"
 export GOFLAGS="${GOFLAGS:-} -buildvcs=false"
 

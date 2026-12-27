@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ! ./scripts/require-test-isolation.sh >/dev/null 2>&1; then
+  exec ./scripts/run-go-tests-isolated.sh check-go-coverage.sh
+fi
+
 threshold="${GO_COVERAGE_THRESHOLD:-75}"
 profile="$(mktemp)"
 log_file="$(mktemp)"
