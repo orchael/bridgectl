@@ -35,6 +35,7 @@ func TestApprovalIdentityBindsCompleteRequest(t *testing.T) {
 }
 
 func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
 	base := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/synthetic/repo",
 		Command: strings.Repeat("printf 'synthetic'\n", 180), AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"cancel"`)}}
 	for _, tc := range []struct {
@@ -108,11 +109,57 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 	}
 }
 
+func TestExactApprovalByteBoundaryAndDefaultGate(t *testing.T) {
+	for _, tc := range []struct{ name, command string }{
+		{"199 bytes", strings.Repeat("x", 199)},
+		{"200 bytes", strings.Repeat("x", 200)},
+		{"201 bytes", strings.Repeat("x", 201)},
+		{"utf8 beyond 200 bytes", strings.Repeat("界", 68)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: tc.command,
+				AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"cancel"`)}}
+			env := envelope{ID: json.RawMessage(`7`), Method: methodItemCommandExecApproval, Params: mustJSON(p)}
+			if approvalSupported(env, p) {
+				t.Fatal("long summary became legacy actionable")
+			}
+			t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "")
+			if reason := exactApprovalReason(env, p); reason != "experimental_disabled" {
+				t.Fatalf("default-off reason = %q", reason)
+			}
+			pending := approvalPending(env, p)
+			client := &ResponseClient{sessionID: "session", activeTaskID: "task", activePromptID: "prompt", turnID: "turn", state: observerState{pending: pending}}
+			client.approvalReason = exactApprovalReason(env, p)
+			client.exactApproval = client.approvalReason == ""
+			client.captureApprovalLocked(env, p)
+			if detail := client.GetPendingRequest(); detail == nil || detail.ReasonCode != "experimental_disabled" || len(detail.AvailableDecisions) != 0 {
+				t.Fatalf("default-off request offered a decision: %+v", detail)
+			}
+			t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+			if reason := exactApprovalReason(env, p); reason != "" {
+				t.Fatalf("opted-in reason = %q", reason)
+			}
+			client.approvalReason = ""
+			client.exactApproval = true
+			client.captureApprovalLocked(env, p)
+			detail := client.GetPendingRequest()
+			if detail == nil || detail.Command != tc.command || detail.WorkingDirectory != p.Cwd || detail.PermissionScope == "" ||
+				len(detail.AvailableDecisions) != 2 || detail.AvailableDecisions[0] != "approve_once" || detail.AvailableDecisions[1] != "reject" ||
+				detail.ID != pending.ID || detail.Revision != 1 || detail.Digest != requestDigest(env) {
+				t.Fatalf("incomplete exact request: %+v", detail)
+			}
+		})
+	}
+}
+
 // MAR-66: decisions are bound to a specific RPC, never PTY input or an item
 // that may have more than one approval request during its lifetime.
 func TestProxyStructuredApproval(t *testing.T) {
 	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-no-decisions", "long-redacted", "long-unknown-scope", "long-oversized", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
 		t.Run(kind, func(t *testing.T) {
+			if kind == "long-safe" {
+				t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			server := newFakeAppServer(t)

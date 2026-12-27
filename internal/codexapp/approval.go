@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -182,7 +183,7 @@ func approvalKind(method string) bridge.PendingRequestKind {
 	}
 }
 func approvalSupported(env envelope, p commandApprovalParams) bool {
-	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" || strings.TrimSpace(p.Cwd) == "" || bridge.ValidateResponse(p.Command) != nil {
+	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" || strings.TrimSpace(p.Cwd) == "" || bridge.ValidateResponse(p.Command) != nil || !knownApprovalFields(env.Params) {
 		return false
 	}
 	summary := approvalSummary(p)
@@ -285,7 +286,36 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if !accept || !reject {
 		return "provider_decision_unavailable"
 	}
+	// A complete long request remains local until an isolated development
+	// cycle verifies the provider and the human review surface.
+	if len(approvalSummary(p)) > summaryCap && os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") != "1" {
+		return "experimental_disabled"
+	}
 	return ""
+}
+
+// Even legacy summary approvals must reject ambiguous or unknown provider
+// fields, since a new field could carry scope that the summary omits.
+func knownApprovalFields(raw json.RawMessage) bool {
+	if len(raw) == 0 { // Unit-level classifiers also accept parsed params.
+		return true
+	}
+	if !uniqueJSON(raw) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	for key := range fields {
+		switch key {
+		case "threadId", "turnId", "itemId", "command", "cwd", "reason", "commandActions", "proposedExecpolicyAmendment",
+			"availableDecisions", "networkApprovalContext", "additionalPermissions":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func approvalScope(p commandApprovalParams) string {

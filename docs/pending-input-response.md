@@ -127,6 +127,12 @@ Older Bridge clients that only use a summary cannot approve long requests;
 they remain local-approval only. A live Codex/Bridge end-to-end test of the
 full human display, native one-time decision and provider acknowledgement is
 still required before enabling this as an operational acceptance path.
+Long exact approvals are therefore disabled by default. Only an isolated
+development daemon may set `BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` for
+the human-reviewed acceptance cycle; installed services keep the flag unset.
+An eligible request with the flag unset reports `experimental_disabled` and
+offers no exact remote decision. The short legacy path retains its own
+summary-bound checks.
 
 `Supervisor.DecideApproval` takes the session lock like input responses, but
 since 2026-11 it no longer requires the writer slot to be free. A structured

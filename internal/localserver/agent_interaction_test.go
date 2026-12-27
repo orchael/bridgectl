@@ -28,6 +28,10 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 		complete              bool
 	}{
 		{"multiline", base.Command, "", true},
+		{"199 bytes", strings.Repeat("x", 199), "", true},
+		{"200 bytes", strings.Repeat("x", 200), "", true},
+		{"201 bytes", strings.Repeat("x", 201), "", true},
+		{"utf8 beyond 200 bytes", strings.Repeat("界", 68), "", true},
 		{"long structured", strings.Repeat("printf 'synthetic'\n", 180), "", true},
 		{"secret", "TOKEN=example-secret\ncat file", "redacted_detail", false},
 		{"terminal escape", "printf hi\x1b[31m", "redacted_detail", false},

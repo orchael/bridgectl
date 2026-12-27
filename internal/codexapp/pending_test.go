@@ -23,6 +23,9 @@ func TestPendingApprovalExposesExactScopeAndRejectsChangedDigest(t *testing.T) {
 	if err := client.DecideExact(context.Background(), detail.ID, detail.Revision, "changed", "approve_once"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
 		t.Fatalf("stale digest = %v", err)
 	}
+	if err := client.DecideExact(context.Background(), detail.ID, detail.Revision+1, detail.Digest, "approve_once"); !errors.Is(err, bridge.ErrStaleAgentRequest) {
+		t.Fatalf("stale revision = %v", err)
+	}
 	params.Command = "python3 -c 'print(2)'"
 	client.captureApprovalLocked(envelope{Method: env.Method, ID: env.ID, Params: mustJSON(params)}, params)
 	if err := client.DecideExact(context.Background(), detail.ID, detail.Revision, detail.Digest, "approve_once"); !errors.Is(err, bridge.ErrStaleAgentRequest) {

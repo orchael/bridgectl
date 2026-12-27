@@ -65,7 +65,7 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 		p.Choices[i] = clean(p.Choices[i])
 	}
 	switch p.ReasonCode {
-	case "", "unsupported_request", "detail_oversized", "malformed_request", "unknown_request_field", "invalid_command",
+	case "", "unsupported_request", "experimental_disabled", "detail_oversized", "malformed_request", "unknown_request_field", "invalid_command",
 		"invalid_working_directory", "unknown_scope", "redacted_detail", "provider_decision_unavailable":
 	default:
 		p.ReasonCode = "unsupported_request"
