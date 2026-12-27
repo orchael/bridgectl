@@ -67,6 +67,11 @@ if ! grep -Fq 'FROM node:24-bookworm AS node' "$root/scripts/Dockerfile.test-go"
   echo 'isolated Go test image lacks the Node 24 test prerequisite' >&2
   exit 1
 fi
+if ! grep -Fq 'docker exec "$container" cat /tmp/work/coverage.out' "$runner" ||
+   grep -Fq 'docker cp "$container:/tmp/work/coverage.out"' "$runner"; then
+  echo 'coverage must be streamed from the live private container' >&2
+  exit 1
+fi
 if BRIDGECTL_TEST_ENV=github-hosted GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux BRIDGECTL_STATE_DIR="$fixture/.config/bridgectl" "$guard" >/dev/null 2>&1; then
   echo 'hosted marker bypassed visible live state' >&2
   exit 1

@@ -47,9 +47,11 @@ config_dir="$(mktemp -d "${TMPDIR:-/tmp}/bridgectl-docker-config.XXXXXXXX")"
 export DOCKER_CONFIG="$config_dir"
 container=''
 image=''
+coverage_temp=''
 cleanup() {
   if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
   if [[ -n "$image" ]]; then docker image rm "$image" >/dev/null 2>&1 || true; fi
+  if [[ -n "$coverage_temp" ]]; then rm -f -- "$coverage_temp"; fi
   rm -rf -- "$context"
   rm -rf -- "$config_dir"
 }
@@ -115,6 +117,13 @@ if [[ ! "$result" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 if [[ "$target" == test-go-coverage.sh && "$result" == 0 ]]; then
-  docker cp "$container:/tmp/work/coverage.out" "$root/coverage.out"
+  if ! docker exec "$container" test -s /tmp/work/coverage.out; then
+    echo 'isolated tests passed without a coverage report' >&2
+    exit 1
+  fi
+  coverage_temp="$(mktemp "$root/.coverage-out.XXXXXXXX")"
+  docker exec "$container" cat /tmp/work/coverage.out > "$coverage_temp"
+  mv -- "$coverage_temp" "$root/coverage.out"
+  coverage_temp=''
 fi
 exit "$result"
