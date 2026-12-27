@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-"$(dirname "$0")/require-disposable-ci.sh"
-
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DESTROY_MODE="always"
 ACTION="run"
@@ -43,6 +41,8 @@ done
 if [[ "$ACTION" == "status" ]]; then
   exec "$ROOT_DIR/scripts/ec2-smoke-test.sh" status
 fi
+
+"$ROOT_DIR/scripts/require-disposable-ci.sh"
 
 cleanup() {
   local rc=$?

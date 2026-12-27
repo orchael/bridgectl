@@ -85,7 +85,7 @@ container="$(docker create \
   --env "GO_COVERAGE_THRESHOLD=${GO_COVERAGE_THRESHOLD:-75}" \
   --env GOPROXY=off --env GOSUMDB=off --env GOTOOLCHAIN=local \
   "$image" /bin/bash -c \
-  'mkdir -p /tmp/home /tmp/work && cp -R /src/. /tmp/work/ && cd /tmp/work || exit 1; if "./scripts/$1"; then result=0; else result=$?; fi; printf "%s\n" "$result" > /tmp/test.exit; while :; do sleep 3600; done' \
+  'mkdir -p /tmp/home /tmp/work && cp -R /src/. /tmp/work/ && cd /tmp/work || exit 1; if "./scripts/$1"; then result=0; else result=$?; fi; printf "%s\n" "$result" > /tmp/test.exit.tmp && mv /tmp/test.exit.tmp /tmp/test.exit; while :; do sleep 3600; done' \
   bash "$target")"
 
 shape="$(docker inspect -f '{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.Privileged}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}' "$container")"
