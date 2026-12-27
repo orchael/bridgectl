@@ -103,6 +103,8 @@ jobs:
     # commands documented as working today (see README.md's Windows Install
     # section) are actually exercised, not just assumed.
     runs-on: windows-latest
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
     steps:
       - uses: actions/checkout@v7
 

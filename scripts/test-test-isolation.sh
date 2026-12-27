@@ -38,4 +38,9 @@ if grep -Eq -- '--(volume|mount|privileged|pid host|network host)' "$runner"; th
   echo 'runner contains a forbidden host-sharing flag' >&2
   exit 1
 fi
+if ! grep -Fq 'export DOCKER_CONFIG="$config_dir"' "$runner" ||
+   grep -Fq 'DOCKER_CONFIG="$context/' "$runner"; then
+  echo 'Docker client config must stay outside the source context' >&2
+  exit 1
+fi
 echo 'test isolation guard and container plan passed'

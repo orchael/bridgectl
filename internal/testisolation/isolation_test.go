@@ -12,6 +12,8 @@ func TestAllowedFailsClosedOnSharedHostResources(t *testing.T) {
 	}{
 		{"private container", container, true},
 		{"disposable hosted runner", hosted, true},
+		{"disposable Windows runner", Evidence{Environment: "github-hosted", GitHubActions: true, RunnerOS: "Windows", RunnerEnvironment: "github-hosted"}, true},
+		{"unknown hosted runner OS", Evidence{Environment: "github-hosted", GitHubActions: true, RunnerOS: "macOS", RunnerEnvironment: "github-hosted"}, false},
 		{"unmarked host", Evidence{}, false},
 		{"container without marker", Evidence{Environment: "container", Home: "/tmp/home", DockerContainer: true}, false},
 		{"container with live state", func() Evidence { e := container; e.HostStateVisible = true; return e }(), false},

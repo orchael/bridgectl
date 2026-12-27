@@ -19,7 +19,7 @@ type Evidence struct {
 
 func allowed(e Evidence) bool {
 	if e.Environment == "github-hosted" {
-		return e.GitHubActions && e.RunnerOS == "Linux" && e.RunnerEnvironment == "github-hosted"
+		return e.GitHubActions && (e.RunnerOS == "Linux" || e.RunnerOS == "Windows") && e.RunnerEnvironment == "github-hosted"
 	}
 	return e.Environment == "container" && e.DockerContainer &&
 		e.Marker == containerMarker && e.Home == "/tmp/home" &&

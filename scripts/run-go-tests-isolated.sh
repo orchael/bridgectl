@@ -31,14 +31,15 @@ if [[ ! "$available_kib" =~ ^[0-9]+$ ]] || (( available_kib < 4 * 1024 * 1024 ))
 fi
 
 context="$(mktemp -d "${TMPDIR:-/tmp}/bridgectl-test-context.XXXXXXXX")"
-export DOCKER_CONFIG="$context/docker-config"
-mkdir -p "$DOCKER_CONFIG"
+config_dir="$(mktemp -d "${TMPDIR:-/tmp}/bridgectl-docker-config.XXXXXXXX")"
+export DOCKER_CONFIG="$config_dir"
 container=''
 image=''
 cleanup() {
   if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
   if [[ -n "$image" ]]; then docker image rm "$image" >/dev/null 2>&1 || true; fi
   rm -rf -- "$context"
+  rm -rf -- "$config_dir"
 }
 trap cleanup EXIT
 
