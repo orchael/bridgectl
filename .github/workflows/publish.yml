@@ -19,6 +19,9 @@ concurrency:
   group: publish
   cancel-in-progress: false
 
+env:
+  BRIDGECTL_TEST_ENV: github-hosted
+
 jobs:
   bump_and_tag:
     if: github.event_name == 'workflow_dispatch'

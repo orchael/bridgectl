@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+./scripts/require-disposable-ci.sh
+export COMPOSE_PROJECT_NAME="bridgectl-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
 compose=(docker compose -f docker-compose.yml -f docker-compose.smoke.yaml)
 
 cleanup() {

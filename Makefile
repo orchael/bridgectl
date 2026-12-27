@@ -317,15 +317,17 @@ test:
 	./scripts/test-go.sh
 
 test-telemetry-e2e:
-	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 ./e2e/telemetry
+	./scripts/run-go-tests-isolated.sh test-telemetry-e2e-inner.sh
 
 test-telemetry-s3-e2e:
+	@./scripts/require-disposable-ci.sh
 	@test -n "$${BRIDGECTL_TELEMETRY_S3_BUCKET}" || { echo "BRIDGECTL_TELEMETRY_S3_BUCKET must name an existing test bucket" >&2; exit 2; }
 	GOCACHE="$${GOCACHE:-/tmp/go-build}" GOFLAGS="$${GOFLAGS:-} -buildvcs=false" go test -race -count=1 -run TestTelemetryGRPCToS3 ./e2e/telemetry
 
 E2E_ONLY ?=
 
 test-e2e:
+	@./scripts/require-disposable-ci.sh
 	@set +e; \
 	E2E_ONLY=$(E2E_ONLY) ./scripts/with_env_secrets.sh docker compose -f e2e/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-client; \
 	rc=$$?; \
@@ -336,6 +338,7 @@ test-e2e-live-telemetry:
 	@$(MAKE) test-e2e E2E_ONLY=telemetry
 
 test-e2e-unprotected:
+	@./scripts/require-disposable-ci.sh
 	@set +e; \
 	E2E_ONLY=unprotected E2E_TEST_TIMEOUT=900s E2E_UNPROTECTED_EXPECT=protected ./scripts/with_env_secrets.sh docker compose -f e2e/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-client; \
 	rc=$$?; \
@@ -347,6 +350,7 @@ test-e2e-unprotected:
 	exit $$rc
 
 test-step-ca-e2e:
+	@./scripts/require-disposable-ci.sh
 	@set +e; \
 	docker compose -f e2e/step-ca/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-client; \
 	rc=$$?; \
@@ -354,6 +358,7 @@ test-step-ca-e2e:
 	exit $$rc
 
 test-remote-mtls:
+	@./scripts/require-disposable-ci.sh
 	@set +e; \
 	docker compose -f e2e/remote-mtls/docker-compose.yml up --build --abort-on-container-exit --exit-code-from remote-client; \
 	rc=$$?; \
@@ -370,6 +375,7 @@ test-remote-mtls:
 
 .PHONY: test-remote-mtls-published
 test-remote-mtls-published:
+	@./scripts/require-disposable-ci.sh
 	@if [ -z "$$BRIDGECTL_SERVER_IMAGE" ]; then \
 		echo "BRIDGECTL_SERVER_IMAGE must be set to the published image reference (e.g. ghcr.io/orchael/bridgectl@sha256:...)" >&2; \
 		exit 1; \
@@ -402,6 +408,7 @@ test-remote-mtls-published:
 
 .PHONY: test-remote-stepca
 test-remote-stepca:
+	@./scripts/require-disposable-ci.sh
 	@set +e; \
 	CF=e2e/remote-stepca/docker-compose.yml; \
 	rc=0; \
@@ -431,6 +438,7 @@ test-remote-stepca:
 
 .PHONY: test-remote-stepca-published
 test-remote-stepca-published:
+	@./scripts/require-disposable-ci.sh
 	@if [ -z "$$BRIDGECTL_SERVER_IMAGE" ]; then \
 		echo "BRIDGECTL_SERVER_IMAGE must be set to the published image reference (e.g. ghcr.io/orchael/bridgectl@sha256:...)" >&2; \
 		exit 1; \
@@ -712,13 +720,7 @@ docs-start: docs-install
 	cd docs && pnpm start
 
 test-cli-e2e:
-	@mkdir -p test-results
-	@if command -v gotestsum >/dev/null 2>&1; then \
-		gotestsum --format short-verbose --junitfile test-results/cli-e2e.xml \
-			-- -count=1 -race -timeout 120s ./e2e/bridgectl/; \
-	else \
-		go test -v -count=1 -race -timeout 120s ./e2e/bridgectl/; \
-	fi
+	./scripts/run-go-tests-isolated.sh test-cli-e2e-inner.sh
 
 test-cli-e2e-docker:
 	./scripts/test-cli-e2e-docker.sh

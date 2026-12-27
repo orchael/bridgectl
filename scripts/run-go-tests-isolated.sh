@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "${1:-}" in
+  test-go.sh|test-go-coverage.sh|check-go-coverage.sh|test-cli-e2e-inner.sh|test-telemetry-e2e-inner.sh) target="$1" ;;
+  *) echo 'unsupported isolated Go test target' >&2; exit 2 ;;
+esac
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "$(git -C "$root" rev-parse --show-toplevel)" != "$root" ]]; then
+  echo 'refusing tests outside the repository root' >&2
+  exit 2
+fi
+for state_marker in "${HOME:-}/.config/bridgectl/server.pid" "${XDG_CONFIG_HOME:-}/bridgectl/server.pid" "${BRIDGECTL_STATE_DIR:-}/server.pid"; do
+  if [[ -f "$state_marker" ]]; then
+    echo 'refusing tests: a local bridgectl server marker is present; use disposable CI' >&2
+    exit 2
+  fi
+done
+if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+  echo 'refusing tests: Docker is unavailable' >&2
+  exit 2
+fi
+
+# A Docker build can consume host memory before the capped test container
+# starts. Refuse to build on a busy workstation rather than endanger a daemon.
+available_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+if [[ ! "$available_kib" =~ ^[0-9]+$ ]] || (( available_kib < 4 * 1024 * 1024 )); then
+  echo 'refusing tests: less than 4 GiB host memory available for isolated build' >&2
+  exit 2
+fi
+
+context="$(mktemp -d "${TMPDIR:-/tmp}/bridgectl-test-context.XXXXXXXX")"
+export DOCKER_CONFIG="$context/docker-config"
+mkdir -p "$DOCKER_CONFIG"
+container=''
+image=''
+cleanup() {
+  if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
+  if [[ -n "$image" ]]; then docker image rm "$image" >/dev/null 2>&1 || true; fi
+  rm -rf -- "$context"
+}
+trap cleanup EXIT
+
+# Only tracked working-tree files enter the build context. This excludes
+# local .env, state, agent homes, credentials, and unrelated untracked files.
+git -C "$root" ls-files -z | tar -C "$root" --null -T - -cf - | tar -C "$context" -xf -
+if [[ ! -f "$context/scripts/Dockerfile.test-go" ]]; then
+  echo 'refusing tests: the isolated Dockerfile is not tracked' >&2
+  exit 2
+fi
+
+docker build --iidfile "$context/image.id" -f "$context/scripts/Dockerfile.test-go" "$context"
+image="$(cat "$context/image.id")"
+container="$(docker create \
+  --network none --ipc private --user 65534:65534 \
+  --cap-drop ALL --security-opt no-new-privileges --read-only \
+  --pids-limit 256 --memory 2g --memory-swap 2g --cpus 2 \
+  --tmpfs /tmp:rw,nosuid,nodev,exec,size=1536m,mode=1777 \
+  --env BRIDGECTL_TEST_ENV=container --env HOME=/tmp/home \
+  --env TMPDIR=/tmp --env GOCACHE=/tmp/go-build \
+  --env GOPROXY=off --env GOSUMDB=off --env GOTOOLCHAIN=local \
+  "$image" /bin/bash -c \
+  'mkdir -p /tmp/home /tmp/work && cp -R /src/. /tmp/work/ && cd /tmp/work && exec "./scripts/$1"' \
+  bash "$target")"
+
+shape="$(docker inspect -f '{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.Privileged}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}' "$container")"
+binds="$(docker inspect -f '{{json .HostConfig.Binds}}|{{json .HostConfig.Mounts}}' "$container")"
+cap_drop="$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$container")"
+security="$(docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$container")"
+limits="$(docker inspect -f '{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.PidsLimit}}|{{.HostConfig.NanoCpus}}' "$container")"
+if [[ "$shape" != 'none||private|false|true|65534:65534' ]] ||
+   [[ "$binds" != 'null|null' && "$binds" != '[]|[]' ]] ||
+   [[ "$cap_drop" != '["ALL"]' ]] ||
+   [[ "$security" != '["no-new-privileges"]' ]] ||
+   [[ "$limits" != '2147483648|2147483648|256|2000000000' ]]; then
+  echo 'refusing tests: Docker did not create the required private, unmounted container' >&2
+  exit 2
+fi
+
+docker start "$container" >/dev/null
+if ! result="$(timeout 25m docker wait "$container")"; then
+  docker logs "$container" >&2 || true
+  echo 'isolated test container timed out or failed to report an exit code' >&2
+  exit 1
+fi
+docker logs "$container"
+if [[ ! "$result" =~ ^[0-9]+$ ]]; then
+  echo 'isolated test container returned an invalid exit code' >&2
+  exit 1
+fi
+if [[ "$target" == test-go-coverage.sh && "$result" == 0 ]]; then
+  docker cp "$container:/tmp/work/coverage.out" "$root/coverage.out"
+fi
+exit "$result"

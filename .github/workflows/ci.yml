@@ -38,8 +38,12 @@ jobs:
 
   go-test:
     runs-on: ubuntu-latest
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v7
         with:
@@ -62,6 +66,20 @@ jobs:
           files: ./coverage.out
           flags: go
           name: go-coverage
+
+  isolated-go-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check isolation guard
+        run: ./scripts/test-test-isolation.sh
+      - name: Run full race suite in private container
+        run: make test
 
   go-build-windows:
     runs-on: ubuntu-latest
@@ -193,11 +211,14 @@ jobs:
     needs:
       - go-lint
       - go-test
+      - isolated-go-test
       - typescript-lint
       - typescript-test
       - docs-build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
     steps:
       - uses: actions/checkout@v7
 
@@ -226,8 +247,11 @@ jobs:
     needs:
       - go-lint
       - go-test
+      - isolated-go-test
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      BRIDGECTL_TEST_ENV: github-hosted
     steps:
       - uses: actions/checkout@v7
 

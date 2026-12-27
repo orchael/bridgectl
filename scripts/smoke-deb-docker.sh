@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+"$(dirname "$0")/require-disposable-ci.sh"
+
 # Usage: smoke-deb-docker.sh <path-to-.deb> <suite>
 # Suite must be one of: noble, plucky
 

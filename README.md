@@ -817,18 +817,33 @@ run the printed export command to update your current terminal immediately.
 already on `PATH`) and runs `scripts/setup-git-hooks.sh`, which registers the
 `pre-commit` and `pre-push` git hooks from `.pre-commit-config.yaml`. Run
 `make setup` at the start of every session (including agent sessions) so
-`gofmt`/`goimports`/`golangci-lint` and `go test -race` actually run locally
-before a commit or push, instead of only in CI.
+`gofmt`/`goimports`/`golangci-lint` run before a commit and the isolated
+`go test -race` runner runs before a push. If Docker or safe host capacity is
+unavailable, the push hook refuses the test; use the disposable CI gate and
+record why local verification could not run.
+
+On a disposable local machine, use `make test` for the full Go race suite. It
+creates an image from tracked source only, checks the Docker
+container's private PID/network, non-root user, read-only root and absence of
+bind mounts before starting, and caps test memory and CPU. The tests have no
+host HOME, bridgectl state, credentials, Docker socket or live daemon access.
+The wrapper refuses to build when a local bridgectl server marker is present
+or less than 4 GiB host memory is available. Use the disposable CI job on a
+live supervision host; do not run `go test -race ./...` there. Record
+`bridgectl server status` and `bridgectl session list` before and after a local
+isolated run.
+`make test-cover` copies `coverage.out` back from the test container. Legacy
+Compose E2E targets run only on a disposable hosted CI runner.
 
 | Target | Description |
 |--------|-------------|
 | `make setup` | Persist the Go tools directory on PATH for Bash/Zsh; install `pre-commit` and register the git hooks |
 | `make deps` | Verify Node.js and install Go development tools, protoc, and Go module dependencies |
 | `make build` | Build `bin/bridgectl` and `bin/bridge-ca` |
-| `make test` | Run unit tests with race detection |
+| `make test` | Run the full Go race suite in a private non-root container |
 | `make test-e2e` | Run the Dockerized end-to-end test suite |
 | `make test-e2e-unprotected` | Manually run live Docker SDK e2e tests for Codex/Claude protected and unprotected modes |
-| `make test-cover` | Run tests with coverage report |
+| `make test-cover` | Run isolated tests and copy out the coverage report |
 | `make smoke` | Run Docker-based smoke validation |
 | `make smoke-apt-local` | Build a `.deb`, create a local apt repo, and verify install in Ubuntu containers |
 | `make smoke-ec2` | Provision an EC2 host, install from the hosted apt repo, and run a health check |

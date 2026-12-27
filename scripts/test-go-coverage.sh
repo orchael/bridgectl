@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ! ./scripts/require-test-isolation.sh >/dev/null 2>&1; then
+  exec ./scripts/run-go-tests-isolated.sh test-go-coverage.sh
+fi
+
 export GOCACHE="${GOCACHE:-/tmp/go-build}"
 
 # Include the real CLI exercised by the e2e suite in the coverage report.

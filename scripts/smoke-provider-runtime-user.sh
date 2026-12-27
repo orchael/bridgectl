@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+"$(dirname "$0")/require-disposable-ci.sh"
+
 # Builds the Debian package, installs it in an Ubuntu container, and verifies
 # that the packaged provider runtime installer can run as a non-root login user.
 
