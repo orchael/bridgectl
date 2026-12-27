@@ -17,6 +17,10 @@ for state_marker in "${HOME:-}/.config/bridgectl/server.pid" "${XDG_CONFIG_HOME:
     exit 2
   fi
 done
+if "$root/scripts/host-server-marker.sh"; then
+  echo 'refusing tests: another account may have a live bridgectl server' >&2
+  exit 2
+fi
 if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
   echo 'refusing tests: Docker is unavailable' >&2
   exit 2

@@ -820,7 +820,9 @@ already on `PATH`) and runs `scripts/setup-git-hooks.sh`, which registers the
 `gofmt`/`goimports`/`golangci-lint` run before a commit and the isolated
 `go test -race` runner runs before a push. If Docker or safe host capacity is
 unavailable, the push hook refuses the test; use the disposable CI gate and
-record why local verification could not run.
+record why local verification could not run. For that exact refusal, use
+`SKIP=go-test git push` to bypass only the host-unsafe test hook. Require the
+`isolated-go-test` check to pass on the pushed SHA before merging.
 
 On a disposable local machine, use `make test` for the full Go race suite. It
 creates an image from tracked source only, checks the Docker
@@ -834,8 +836,9 @@ live supervision host; do not run `go test -race ./...` there. Record
 isolated run.
 `make test-cover` copies `coverage.out` back from the test container. Legacy
 Compose E2E targets run only on a disposable hosted CI runner. The manual
-`Manual isolated acceptance tests` workflow provides the Step CA, S3, and
-protected/unprotected provider paths on that runner. S3 requires a disposable
+`Manual isolated acceptance tests` workflow provides the Step CA, packaged
+provider runtime, S3, and protected/unprotected provider paths on that runner.
+S3 requires a disposable
 bucket and dedicated test credentials; the metered provider path requires an
 explicit dispatch confirmation and dedicated DEV credentials. Neither path
 runs in ordinary CI. Use `make test-cli-e2e-docker` for the CLI suite; its old

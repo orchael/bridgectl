@@ -9,6 +9,7 @@ on:
         required: true
         options:
           - step-ca
+          - provider-runtime-user
           - telemetry-s3
           - unprotected-provider
       s3_bucket:
@@ -34,12 +35,6 @@ jobs:
     timeout-minutes: 45
     env:
       BRIDGECTL_TEST_ENV: github-hosted
-      BRIDGECTL_TELEMETRY_S3_BUCKET: ${{ inputs.s3_bucket }}
-      AWS_REGION: ${{ inputs.aws_region }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.BRIDGECTL_TEST_AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.BRIDGECTL_TEST_AWS_SECRET_ACCESS_KEY }}
-      OPENAI_API_KEY: ${{ secrets.BRIDGECTL_TEST_OPENAI_API_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.BRIDGECTL_TEST_CLAUDE_CODE_OAUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,8 +47,16 @@ jobs:
       - name: Step CA acceptance
         if: inputs.suite == 'step-ca'
         run: make test-step-ca-e2e
+      - name: Packaged provider runtime as non-root user
+        if: inputs.suite == 'provider-runtime-user'
+        run: make smoke-provider-runtime-user
       - name: S3 acceptance
         if: inputs.suite == 'telemetry-s3'
+        env:
+          BRIDGECTL_TELEMETRY_S3_BUCKET: ${{ inputs.s3_bucket }}
+          AWS_REGION: ${{ inputs.aws_region }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BRIDGECTL_TEST_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BRIDGECTL_TEST_AWS_SECRET_ACCESS_KEY }}
         run: |
           test -n "$BRIDGECTL_TELEMETRY_S3_BUCKET"
           test -n "$AWS_REGION"
@@ -62,10 +65,16 @@ jobs:
           make test-telemetry-s3-e2e
       - name: Require explicit provider test consent and DEV credentials
         if: inputs.suite == 'unprotected-provider'
+        env:
+          OPENAI_API_KEY: ${{ secrets.BRIDGECTL_TEST_OPENAI_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.BRIDGECTL_TEST_CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           test '${{ inputs.confirm_metered_provider_test }}' = 'true'
           test -n "$OPENAI_API_KEY"
           test -n "$CLAUDE_CODE_OAUTH_TOKEN"
       - name: Protected and unprotected provider acceptance
         if: inputs.suite == 'unprotected-provider'
+        env:
+          OPENAI_API_KEY: ${{ secrets.BRIDGECTL_TEST_OPENAI_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.BRIDGECTL_TEST_CLAUDE_CODE_OAUTH_TOKEN }}
         run: make test-e2e-unprotected

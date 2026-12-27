@@ -26,6 +26,12 @@ if ! grep -Fq 'local bridgectl server marker is present' "$fixture/refusal.log";
   echo 'test runner did not refuse before Docker' >&2
   exit 1
 fi
+mkdir -p "$fixture/host/home/other/.config/bridgectl"
+printf '%s\n' 54321 > "$fixture/host/home/other/.config/bridgectl/server.pid"
+if ! "$root/scripts/host-server-marker.sh" "$fixture/host"; then
+  echo "another user's server marker was missed" >&2
+  exit 1
+fi
 
 # The runtime also inspects the created container before starting tests.
 for flag in '--network none' '--ipc private' '--user 65534:65534' '--cap-drop ALL' '--read-only'; do
@@ -55,6 +61,10 @@ if ! grep -Fq 'GO_COVERAGE_THRESHOLD=${GO_COVERAGE_THRESHOLD:-75}' "$runner"; th
 fi
 if ! grep -Fq 'Docker must use the local default Unix endpoint' "$runner"; then
   echo 'runner must reject Docker context changes' >&2
+  exit 1
+fi
+if ! grep -Fq 'FROM node:24-bookworm AS node' "$root/scripts/Dockerfile.test-go"; then
+  echo 'isolated Go test image lacks the Node 24 test prerequisite' >&2
   exit 1
 fi
 if BRIDGECTL_TEST_ENV=github-hosted GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux BRIDGECTL_STATE_DIR="$fixture/.config/bridgectl" "$guard" >/dev/null 2>&1; then

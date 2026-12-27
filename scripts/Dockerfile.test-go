@@ -1,4 +1,11 @@
+FROM node:24-bookworm AS node
+
 FROM golang:1.26.2-bookworm
+
+# Existing Go tests exercise provider command discovery and require the
+# repository's Node 24 and Corepack tools, even with container networking off.
+COPY --from=node /usr/local/bin/ /usr/local/bin/
+COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
 
 WORKDIR /src
 COPY go.mod go.sum ./
