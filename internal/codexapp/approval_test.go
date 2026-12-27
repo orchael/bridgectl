@@ -183,7 +183,7 @@ func TestProxyStructuredApproval(t *testing.T) {
 				return
 			}
 			update := <-client.Updates
-			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network" || kind == "long-safe"
+			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network"
 			if update.Pending == nil || update.Evidence.Capability.StructuredApprovalSupported != capable {
 				t.Fatalf("bad capability: %+v", update)
 			}
@@ -241,7 +241,7 @@ func TestProxyStructuredApproval(t *testing.T) {
 			} else {
 				err = client.Decide(ctx, id, decision)
 			}
-			if !capable || kind == "resolved" || kind == "local" {
+			if (!capable && kind != "long-safe") || kind == "resolved" || kind == "local" {
 				if err == nil {
 					t.Fatal("unsupported/resolved accepted")
 				}

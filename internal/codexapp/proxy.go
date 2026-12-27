@@ -434,7 +434,9 @@ func (c *ResponseClient) publishInteractionLocked(updates chan bridge.Interactio
 		label := map[bridge.InteractionStateValue]string{bridge.InteractionWorking: "Working", bridge.InteractionIdle: "Idle", bridge.InteractionWaitingForInput: "Waiting for your answer", bridge.InteractionWaitingForApproval: "Waiting for approval", bridge.InteractionUnknown: "Interaction state unknown"}[interaction.State]
 		c.activity.Append("status", label, time.Now())
 	}
-	interaction.Evidence.Capability.StructuredApprovalSupported = interaction.State == bridge.InteractionWaitingForApproval && interaction.Pending != nil && (c.approval || c.exactApproval) && !c.submitted && len(c.requestID) > 0
+	// This legacy capability authorizes summary-only Decide. Exact-only
+	// requests advertise their decisions through GetPendingRequest instead.
+	interaction.Evidence.Capability.StructuredApprovalSupported = interaction.State == bridge.InteractionWaitingForApproval && interaction.Pending != nil && c.approval && !c.submitted && len(c.requestID) > 0
 	interaction.Evidence.Capability.RemoteResponseSupported = interaction.State == bridge.InteractionWaitingForInput && interaction.Pending != nil && c.questionID != "" && len(c.requestID) > 0 && !c.submitted
 	// Never block the TUI on Bridge consumption. A saturated watcher keeps
 	// the latest authoritative state instead of terminal traffic.
