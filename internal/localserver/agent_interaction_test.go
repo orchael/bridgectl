@@ -28,6 +28,10 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 		complete      bool
 	}{
 		{"multiline", base.Command, true},
+		{"199 bytes", strings.Repeat("x", 199), true},
+		{"200 bytes", strings.Repeat("x", 200), true},
+		{"201 bytes", strings.Repeat("x", 201), true},
+		{"utf8 beyond 200 bytes", strings.Repeat("界", 68), true},
 		{"secret", "TOKEN=example-secret\ncat file", false},
 		{"terminal escape", "printf hi\x1b[31m", false},
 		{"oversized", strings.Repeat("x", pendingDetailLimit+1), false},
@@ -42,6 +46,11 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 			var display struct {
 				Request struct {
 					Command   string   `json:"command"`
+					Cwd       string   `json:"workingDirectory"`
+					Scope     string   `json:"permissionScope"`
+					ID        string   `json:"requestId"`
+					Revision  string   `json:"revision"`
+					Digest    string   `json:"digest"`
 					Decisions []string `json:"availableDecisions"`
 				} `json:"request"`
 				Complete bool `json:"complete"`
@@ -49,8 +58,11 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 			if err := json.Unmarshal(raw, &display); err != nil {
 				t.Fatal(err)
 			}
-			if tc.complete && display.Request.Command != base.Command {
-				t.Fatalf("multiline command changed: %q", display.Request.Command)
+			if tc.complete && (display.Request.Command != tc.command || display.Request.Cwd != base.WorkingDirectory ||
+				display.Request.Scope != base.PermissionScope || display.Request.ID != base.RequestId ||
+				display.Request.Revision != "2" || display.Request.Digest != base.Digest ||
+				len(display.Request.Decisions) != 2) {
+				t.Fatalf("exact approval detail changed: %+v", display.Request)
 			}
 			if !tc.complete && (display.Complete || len(display.Request.Decisions) > 0 || strings.Contains(string(raw), "example-secret")) {
 				t.Fatalf("unsafe details were offered")

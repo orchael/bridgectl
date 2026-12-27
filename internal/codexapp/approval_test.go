@@ -32,13 +32,22 @@ func TestApprovalIdentityBindsCompleteRequest(t *testing.T) {
 	if second := approvalPending(env, changed); second == nil || second.ID == first.ID {
 		t.Fatalf("modified cwd retained approval identity: %+v", second)
 	}
+	changed = base
+	changed.Network = json.RawMessage(`{"host":"example.com","protocol":"https"}`)
+	env.Params = mustJSON(changed)
+	if second := approvalPending(env, changed); second == nil || second.ID == first.ID {
+		t.Fatalf("modified scope retained approval identity: %+v", second)
+	}
 }
 
 // MAR-66: decisions are bound to a specific RPC, never PTY input or an item
 // that may have more than one approval request during its lifetime.
 func TestProxyStructuredApproval(t *testing.T) {
-	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
+	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-safe-reject", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
 		t.Run(kind, func(t *testing.T) {
+			if kind == "long-safe" || kind == "long-safe-reject" {
+				t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			server := newFakeAppServer(t)
@@ -80,6 +89,11 @@ func TestProxyStructuredApproval(t *testing.T) {
 				p["additionalPermissions"] = map[string]any{"network": map[string]any{"enabled": true}}
 			case "long":
 				p["command"] = string(make([]byte, 600))
+			case "long-safe":
+				p["command"] = strings.Repeat("x", 201)
+				p["networkApprovalContext"] = map[string]any{"host": "example.com", "protocol": "https"}
+			case "long-safe-reject":
+				p["command"] = strings.Repeat("x", 201)
 			case "restricted":
 				p["availableDecisions"] = []string{"cancel"}
 			}
@@ -94,7 +108,7 @@ func TestProxyStructuredApproval(t *testing.T) {
 				return
 			}
 			update := <-client.Updates
-			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network"
+			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network" || kind == "long-safe" || kind == "long-safe-reject"
 			if update.Pending == nil || update.Evidence.Capability.StructuredApprovalSupported != capable {
 				t.Fatalf("bad capability: %+v", update)
 			}
@@ -131,7 +145,27 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if kind == "cancel" {
 				decision = "cancel"
 			}
-			err = client.Decide(ctx, id, decision)
+			var exactDetail *bridge.AgentPendingRequest
+			if kind == "long-safe" || kind == "long-safe-reject" {
+				if err := client.Decide(ctx, id, decision); err == nil {
+					t.Fatal("legacy decision accepted truncated command")
+				}
+				detail := client.GetPendingRequest()
+				exactDetail = detail
+				if detail == nil || detail.Command != p["command"] || detail.WorkingDirectory != p["cwd"] || detail.PermissionScope == "" {
+					t.Fatalf("long exact request incomplete: %+v", detail)
+				}
+				exactDecision := "approve_once"
+				if kind == "long-safe" && !strings.Contains(detail.PermissionScope, "example.com") {
+					t.Fatalf("network scope missing from exact detail: %+v", detail)
+				}
+				if kind == "long-safe-reject" {
+					exactDecision, decision = "reject", "cancel"
+				}
+				err = client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, exactDecision)
+			} else {
+				err = client.Decide(ctx, id, decision)
+			}
 			if !capable || kind == "resolved" || kind == "local" {
 				if err == nil {
 					t.Fatal("unsupported/resolved accepted")
@@ -144,6 +178,11 @@ func TestProxyStructuredApproval(t *testing.T) {
 			got := serverReadEnvelope(t, upstream)
 			if string(got.ID) != "42" || string(got.Result) != `{"decision":"`+decision+`"}` {
 				t.Fatalf("wrong decision: %+v", got)
+			}
+			if exactDetail != nil {
+				if err := client.DecideExact(ctx, exactDetail.ID, exactDetail.Revision, exactDetail.Digest, "approve_once"); err == nil {
+					t.Fatal("exact approval replay accepted")
+				}
 			}
 			if err := client.Decide(ctx, id, decision); err == nil {
 				t.Fatal("duplicate accepted")
@@ -263,6 +302,94 @@ func TestApprovalSummaryAlwaysNamesTheCommand(t *testing.T) {
 	other := approvalPending(envelope{ID: json.RawMessage(`8`), Method: methodItemFileChangeApproval}, commandApprovalParams{ThreadID: "t", TurnID: "u", ItemID: "i"})
 	if other == nil || other.Summary != "Approval required in Codex" {
 		t.Fatalf("file change summary: %+v", other)
+	}
+}
+
+func TestNativeApprovalBeyondSummaryLimit(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{"199 bytes", strings.Repeat("x", 199)},
+		{"200 bytes", strings.Repeat("x", 200)},
+		{"201 bytes", strings.Repeat("x", 201)},
+		{"utf8 beyond 200 bytes", strings.Repeat("界", 68)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: tc.command}
+			env := envelope{ID: json.RawMessage(`7`), Method: methodItemCommandExecApproval, Params: mustJSON(p)}
+			if !approvalSupported(env, p) {
+				t.Fatal("complete native approval was disabled by summary length")
+			}
+			pending := approvalPending(env, p)
+			if pending == nil || len(pending.Summary) > summaryCap || !utf8.ValidString(pending.Summary) {
+				t.Fatalf("invalid bounded summary: %+v", pending)
+			}
+			client := &ResponseClient{sessionID: "session", activeTaskID: "task", activePromptID: "prompt", turnID: "turn", approval: true, state: observerState{pending: pending}}
+			client.captureApprovalLocked(env, p)
+			detail := client.GetPendingRequest()
+			if detail == nil || detail.Command != tc.command || detail.WorkingDirectory != p.Cwd || detail.PermissionScope == "" ||
+				len(detail.AvailableDecisions) != 2 || detail.AvailableDecisions[0] != "approve_once" || detail.AvailableDecisions[1] != "reject" ||
+				detail.ID != pending.ID || detail.Revision != 1 || detail.Digest != requestDigest(env) {
+				t.Fatalf("incomplete native request: %+v", detail)
+			}
+		})
+	}
+}
+
+func TestNativeApprovalBeyondSummaryLimitDisabledByDefault(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "")
+	p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: strings.Repeat("x", 201)}
+	env := envelope{ID: json.RawMessage(`7`), Method: methodItemCommandExecApproval, Params: mustJSON(p)}
+	if approvalSupported(env, p) {
+		t.Fatal("long approval enabled without an explicit opt-in")
+	}
+	pending := approvalPending(env, p)
+	if pending == nil || !strings.HasPrefix(pending.Summary, "Approve in Codex:") {
+		t.Fatalf("missing informational summary: %+v", pending)
+	}
+	client := &ResponseClient{sessionID: "session", state: observerState{pending: pending}}
+	client.captureApprovalLocked(env, p)
+	detail := client.GetPendingRequest()
+	if detail == nil || len(detail.AvailableDecisions) != 0 {
+		t.Fatalf("default-off request offered a remote decision: %+v", detail)
+	}
+	if err := client.DecideExact(context.Background(), detail.ID, detail.Revision, detail.Digest, "approve_once"); err == nil {
+		t.Fatal("default-off exact approval was accepted")
+	}
+}
+
+func TestNativeApprovalIncompleteOrHiddenScopeIsNotActionable(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+	base := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: strings.Repeat("x", 201)}
+	for _, tc := range []struct {
+		name   string
+		change func(*commandApprovalParams, *envelope)
+	}{
+		{"missing command", func(p *commandApprovalParams, _ *envelope) { p.Command = "" }},
+		{"missing cwd", func(p *commandApprovalParams, _ *envelope) { p.Cwd = "" }},
+		{"invalid cwd", func(p *commandApprovalParams, _ *envelope) { p.Cwd = "/repo\x1b[31m" }},
+		{"hidden permission", func(p *commandApprovalParams, _ *envelope) { p.Permissions = json.RawMessage(`{"filesystem":"all"}`) }},
+		{"unknown network scope", func(p *commandApprovalParams, _ *envelope) {
+			p.Network = json.RawMessage(`{"host":"example.com","protocol":"https","other":"hidden"}`)
+		}},
+		{"malformed policy hint", func(p *commandApprovalParams, _ *envelope) { p.ProposedAmendment = json.RawMessage(`{`) }},
+		{"unknown provider field", func(_ *commandApprovalParams, env *envelope) {
+			env.Params = json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","cwd":"/repo","command":"echo ok","hiddenScope":"all"}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base
+			env := envelope{ID: json.RawMessage(`7`), Method: methodItemCommandExecApproval}
+			tc.change(&p, &env)
+			if env.Params == nil {
+				env.Params, _ = json.Marshal(p)
+			}
+			if approvalSupported(env, p) {
+				t.Fatal("incomplete or hidden-scope approval became actionable")
+			}
+		})
 	}
 }
 
