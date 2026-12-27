@@ -45,6 +45,9 @@ func TestApprovalIdentityBindsCompleteRequest(t *testing.T) {
 func TestProxyStructuredApproval(t *testing.T) {
 	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-safe-reject", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
 		t.Run(kind, func(t *testing.T) {
+			if kind == "long-safe" || kind == "long-safe-reject" {
+				t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			server := newFakeAppServer(t)
@@ -303,6 +306,7 @@ func TestApprovalSummaryAlwaysNamesTheCommand(t *testing.T) {
 }
 
 func TestNativeApprovalBeyondSummaryLimit(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
 	for _, tc := range []struct {
 		name    string
 		command string
@@ -334,7 +338,30 @@ func TestNativeApprovalBeyondSummaryLimit(t *testing.T) {
 	}
 }
 
+func TestNativeApprovalBeyondSummaryLimitDisabledByDefault(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "")
+	p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: strings.Repeat("x", 201)}
+	env := envelope{ID: json.RawMessage(`7`), Method: methodItemCommandExecApproval, Params: mustJSON(p)}
+	if approvalSupported(env, p) {
+		t.Fatal("long approval enabled without an explicit opt-in")
+	}
+	pending := approvalPending(env, p)
+	if pending == nil || !strings.HasPrefix(pending.Summary, "Approve in Codex:") {
+		t.Fatalf("missing informational summary: %+v", pending)
+	}
+	client := &ResponseClient{sessionID: "session", state: observerState{pending: pending}}
+	client.captureApprovalLocked(env, p)
+	detail := client.GetPendingRequest()
+	if detail == nil || len(detail.AvailableDecisions) != 0 {
+		t.Fatalf("default-off request offered a remote decision: %+v", detail)
+	}
+	if err := client.DecideExact(context.Background(), detail.ID, detail.Revision, detail.Digest, "approve_once"); err == nil {
+		t.Fatal("default-off exact approval was accepted")
+	}
+}
+
 func TestNativeApprovalIncompleteOrHiddenScopeIsNotActionable(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
 	base := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: strings.Repeat("x", 201)}
 	for _, tc := range []struct {
 		name   string

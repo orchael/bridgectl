@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -186,8 +187,13 @@ func approvalSupported(env envelope, p commandApprovalParams) bool {
 		bridge.ValidateResponse(p.Cwd) != nil || bridge.ValidateResponse(p.Command) != nil || !knownApprovalFields(env.Params) {
 		return false
 	}
-	// Summary truncation must not discard a complete native request. The
-	// full request is inspected through the separate pending-detail channel.
+	// Exact long-command review awaits a human-verified development cycle.
+	// An installed daemon keeps the original summary-bound approval behavior.
+	if len(approvalSummary(p)) > summaryCap && os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") != "1" {
+		return false
+	}
+	// With the development opt-in, summary truncation does not discard a
+	// complete native request. Its full detail uses a separate channel.
 	// A managed-network request is actionable only in its exact, displayed
 	// shape (the host and protocol are in the summary). Additional permission
 	// profiles are never actionable remotely.

@@ -137,11 +137,22 @@ directory (`Needs network access: git push origin x · in /path`). Whitespace is
 collapsed and control characters removed. Everything fits the 200-byte cap: the
 command is placed first so it survives truncation, and a long working directory
 is shortened from the left (`· in …/most/specific/dir`). It never uses the actionable
-"Run once in" wording, and `structured_approval_supported` stays false, so no
-remote decision is offered. File-change and permission-grant approvals, which
+"Run once in" wording. The legacy summary-only decision remains unavailable
+for these informational labels. File-change and permission-grant approvals, which
 carry no command, keep the generic label. This exposes no new data: actionable
 approval summaries and the legacy v1 path already include the full command.
 Covered by `TestApprovalSummaryAlwaysNamesTheCommand`.
+
+Long native command approvals have a separate exact-detail path behind the
+default-off `BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` development opt-in.
+The authenticated `GetAgentPendingRequest` result must show the complete
+command, working directory, permission scope, request ID, revision and digest
+before `DecideAgentApproval` can submit `approve_once` or `reject`. The exact
+path limits the permission scope to 16 KiB and rejects unknown provider fields,
+hidden additional permissions and malformed scope; an incomplete request offers
+no remote decision. Transport delivery is not provider acknowledgement. Keep
+the opt-in off on installed services until a human-reviewed live development
+cycle confirms the provider request and acknowledgement.
 
 Issue #361 hardens the public approval identity to include a SHA-256 digest
 of the complete provider request body and method, as well as the owning thread,
