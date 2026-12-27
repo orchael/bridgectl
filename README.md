@@ -828,7 +828,7 @@ container's private PID/network, non-root user, read-only root and absence of
 bind mounts before starting, and caps test memory and CPU. The tests have no
 host HOME, bridgectl state, credentials, Docker socket or live daemon access.
 The wrapper refuses to build when a local bridgectl server marker is present
-or less than 4 GiB host memory is available. Use the disposable CI job on a
+or less than 5 GiB host memory is available. Use the disposable CI job on a
 live supervision host; do not run `go test -race ./...` there. Record
 `bridgectl server status` and `bridgectl session list` before and after a local
 isolated run.

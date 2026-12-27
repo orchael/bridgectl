@@ -34,6 +34,12 @@ for flag in '--network none' '--ipc private' '--user 65534:65534' '--cap-drop AL
     exit 1
   fi
 done
+for flag in '--memory 4g' '--memory-swap 4g' 'size=3072m' '--env GOFLAGS=-p=2'; do
+  if ! grep -Fq -- "$flag" "$runner"; then
+    echo "missing bounded test resource: $flag" >&2
+    exit 1
+  fi
+done
 if grep -Eq -- '--(volume|mount|privileged|pid host|network host)' "$runner"; then
   echo 'runner contains a forbidden host-sharing flag' >&2
   exit 1

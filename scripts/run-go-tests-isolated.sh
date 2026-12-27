@@ -33,8 +33,8 @@ fi
 # A Docker build can consume host memory before the capped test container
 # starts. Refuse to build on a busy workstation rather than endanger a daemon.
 available_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
-if [[ ! "$available_kib" =~ ^[0-9]+$ ]] || (( available_kib < 4 * 1024 * 1024 )); then
-  echo 'refusing tests: less than 4 GiB host memory available for isolated build' >&2
+if [[ ! "$available_kib" =~ ^[0-9]+$ ]] || (( available_kib < 5 * 1024 * 1024 )); then
+  echo 'refusing tests: less than 5 GiB host memory available for isolated build' >&2
   exit 2
 fi
 
@@ -69,10 +69,11 @@ image="$(cat "$context/image.id")"
 container="$(docker create \
   --network none --ipc private --user 65534:65534 \
   --cap-drop ALL --security-opt no-new-privileges --read-only \
-  --pids-limit 256 --memory 2g --memory-swap 2g --cpus 2 \
-  --tmpfs /tmp:rw,nosuid,nodev,exec,size=1536m,mode=1777 \
+  --pids-limit 256 --memory 4g --memory-swap 4g --cpus 2 \
+  --tmpfs /tmp:rw,nosuid,nodev,exec,size=3072m,mode=1777 \
   --env BRIDGECTL_TEST_ENV=container --env HOME=/tmp/home \
   --env TMPDIR=/tmp --env GOCACHE=/tmp/go-build \
+  --env GOMAXPROCS=2 --env GOFLAGS=-p=2 \
   --env "GO_COVERAGE_THRESHOLD=${GO_COVERAGE_THRESHOLD:-75}" \
   --env GOPROXY=off --env GOSUMDB=off --env GOTOOLCHAIN=local \
   "$image" /bin/bash -c \
@@ -88,7 +89,7 @@ if [[ "$shape" != 'none||private|false|true|65534:65534' ]] ||
    [[ "$binds" != 'null|null' && "$binds" != '[]|[]' ]] ||
    [[ "$cap_drop" != '["ALL"]' ]] ||
    [[ "$security" != '["no-new-privileges"]' ]] ||
-   [[ "$limits" != '2147483648|2147483648|256|2000000000' ]]; then
+   [[ "$limits" != '4294967296|4294967296|256|2000000000' ]]; then
   echo 'refusing tests: Docker did not create the required private, unmounted container' >&2
   exit 2
 fi
