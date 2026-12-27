@@ -80,12 +80,16 @@ func TestSDNotifyTimesOutWhenUnixgramReceiverIsFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = listener.Close() }()
+	if err := listener.SetReadBuffer(1024); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("NOTIFY_SOCKET", socket)
 	// Never read from the receiver. The kernel's datagram queue must eventually
 	// fill; the next notification must respect sdNotify's write deadline.
-	for i := 0; i < 256; i++ {
+	message := strings.Repeat("x", 1024)
+	for i := 0; i < 4096; i++ {
 		started := time.Now()
-		err := sdNotify("WATCHDOG=1")
+		err := sdNotify(message)
 		if err == nil {
 			continue
 		}
@@ -94,7 +98,7 @@ func TestSDNotifyTimesOutWhenUnixgramReceiverIsFull(t *testing.T) {
 		}
 		return
 	}
-	t.Fatal("notification receiver did not fill within 256 datagrams")
+	t.Fatal("notification receiver did not fill within 4096 datagrams")
 }
 
 func TestSDWatchdogKeepsSchedulingWhenJournalStalls(t *testing.T) {
