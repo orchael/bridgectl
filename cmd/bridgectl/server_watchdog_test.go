@@ -66,6 +66,37 @@ func TestSDNotifyReportsSocketFailure(t *testing.T) {
 	}
 }
 
+func TestSDNotifyTimesOutWhenUnixgramReceiverIsFull(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("systemd Unix datagram sockets are unavailable on Windows")
+	}
+	socket := filepath.Join(t.TempDir(), "notify.sock")
+	addr, err := net.ResolveUnixAddr("unixgram", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.ListenUnixgram("unixgram", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	t.Setenv("NOTIFY_SOCKET", socket)
+	// Never read from the receiver. The kernel's datagram queue must eventually
+	// fill; the next notification must respect sdNotify's write deadline.
+	for i := 0; i < 256; i++ {
+		started := time.Now()
+		err := sdNotify("WATCHDOG=1")
+		if err == nil {
+			continue
+		}
+		if elapsed := time.Since(started); elapsed > 2*time.Second {
+			t.Fatalf("blocked notification took %s: %v", elapsed, err)
+		}
+		return
+	}
+	t.Fatal("notification receiver did not fill within 256 datagrams")
+}
+
 func TestSDWatchdogKeepsSchedulingWhenJournalStalls(t *testing.T) {
 	journal := &blockedJournal{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	logger := slog.New(slog.NewTextHandler(journal, nil))
