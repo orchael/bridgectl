@@ -751,9 +751,8 @@ func (c *Client) drainAllPending() []queuedNotification {
 // resending it afterward with a freshly assigned revision would let stale
 // state overwrite what the snapshot just established. A discarded terminal
 // (stopped/failed) notification's revision bookkeeping is forgotten here —
-// ActiveSnapshots excludes terminal sessions, so Bridge already infers the
-// session as stopped from its absence in the very snapshot just sent,
-// making the discarded event's own wire delivery redundant — without this,
+// ActiveSnapshots includes failed history and omits stopped history, so the
+// snapshot already reports the terminal state. Without this,
 // sendEvent (and its Forget call) would simply never run for that session,
 // leaking one entry in the revisions file for the rest of the daemon's
 // lifetime.
@@ -870,6 +869,17 @@ func (c *Client) sendSnapshot(ctx context.Context, conn *websocket.Conn) error {
 	if c.cfg.SnapshotFunc != nil {
 		snaps = c.cfg.SnapshotFunc()
 	}
+	// A failed session with no persisted wire revision has never been
+	// reported to Bridge. Keep failed history out of the bounded snapshot
+	// once its terminal event was acknowledged and its revision forgotten.
+	known := snaps[:0]
+	for _, s := range snaps {
+		if s.Status == StatusFailed && c.revisions.Current(s.SessionID) == 0 {
+			continue
+		}
+		known = append(known, s)
+	}
+	snaps = known
 	if len(snaps) > maxSnapshotSessions {
 		snaps = snaps[:maxSnapshotSessions]
 		c.cfg.Logger.Warn("bridgecontrol: active session count exceeds snapshot limit, truncating", "limit", maxSnapshotSessions)

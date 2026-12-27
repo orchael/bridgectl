@@ -53,7 +53,7 @@ Revisions are scoped to `session_id`, assigned lazily by the client **at send ti
 
 ## Initial snapshot and reconciliation
 
-Immediately after `hello_ack`, the client sends an authoritative `session_snapshot` built from `Supervisor.List("")`, filtered to non-terminal sessions (`bridgecontrol.ActiveSnapshots`). The same snapshot is sent again after every reconnect and whenever Bridge sends an `error` with `code: "revision_gap"` or `reconcile_required: true`. No event replay is attempted — reconciliation is always "ask the Supervisor what's true right now," never "replay what I remember."
+Immediately after `hello_ack`, the client sends an authoritative `session_snapshot` built from `Supervisor.List("")`, including live sessions and failed history (`bridgecontrol.ActiveSnapshots`). Stopped history is omitted. Including failed history prevents Bridge from inferring a daemon-orphaned session as stopped. The same snapshot is sent again after every reconnect and whenever Bridge sends an `error` with `code: "revision_gap"` or `reconcile_required: true`. No event replay is attempted — reconciliation is always "ask the Supervisor what's true right now," never "replay what I remember."
 
 Per-session fields sent: `session_id`, `provider`, `project_id`, `status`, `revision`, `occurred_at`. Never PTY output, environment variables, credentials, or filesystem contents.
 

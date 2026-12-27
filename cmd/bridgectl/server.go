@@ -71,10 +71,10 @@ func isLoopbackAddr(addr string) bool {
 //
 // systemd uses abstract Unix domain sockets whose path begins with '@'; the
 // kernel API requires the leading '@' to be replaced with a NUL byte.
-func sdNotify(state string) {
+func sdNotify(state string) error {
 	socket := os.Getenv("NOTIFY_SOCKET")
 	if socket == "" {
-		return
+		return nil
 	}
 	// Translate abstract socket notation: '@' prefix → '\0' prefix.
 	if len(socket) > 0 && socket[0] == '@' {
@@ -83,21 +83,56 @@ func sdNotify(state string) {
 	addr := &net.UnixAddr{Name: socket, Net: "unixgram"}
 	conn, err := net.DialUnix("unixgram", nil, addr)
 	if err != nil {
-		return
+		return err
 	}
 	defer func() { _ = conn.Close() }()
-	_, _ = conn.Write([]byte(state))
+	if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	_, err = conn.Write([]byte(state))
+	return err
 }
 
 // sdWatchdog sends periodic WATCHDOG=1 pings until done is closed.
 // WatchdogSec must be set in the systemd unit for these to be effective.
-func sdWatchdog(interval time.Duration, done <-chan struct{}) {
+func sdWatchdog(interval time.Duration, done <-chan struct{}, logger *slog.Logger, notify func(string) error) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	// Logging may itself block on a stalled journal. Never let it delay the
+	// goroutine responsible for the next watchdog notification.
+	type diagnostic struct {
+		elapsed time.Duration
+		err     error
+	}
+	diagnostics := make(chan diagnostic, 4)
+	go func() {
+		for d := range diagnostics {
+			if d.err != nil {
+				logger.Error("systemd watchdog notification failed", "error", d.err)
+			} else {
+				logger.Warn("systemd watchdog heartbeat delayed", "elapsed", d.elapsed, "interval", interval)
+			}
+		}
+	}()
+	defer close(diagnostics)
+	report := func(d diagnostic) {
+		select {
+		case diagnostics <- d:
+		default:
+		}
+	}
+	last := time.Now()
 	for {
 		select {
 		case <-ticker.C:
-			sdNotify("WATCHDOG=1")
+			now := time.Now()
+			if elapsed := now.Sub(last); elapsed > interval+interval/2 {
+				report(diagnostic{elapsed: elapsed})
+			}
+			last = now
+			if err := notify("WATCHDOG=1"); err != nil {
+				report(diagnostic{err: err})
+			}
 		case <-done:
 			return
 		}
@@ -249,9 +284,11 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 
 			// Notify systemd that the server is ready and start the watchdog
 			// heartbeat. Both are no-ops when not running under systemd.
-			sdNotify("READY=1\nSTATUS=listening")
+			if err := sdNotify("READY=1\nSTATUS=listening"); err != nil {
+				logger.Error("systemd readiness notification failed", "error", err)
+			}
 			watchdogDone := make(chan struct{})
-			go sdWatchdog(15*time.Second, watchdogDone)
+			go sdWatchdog(15*time.Second, watchdogDone, logger, sdNotify)
 
 			// Block until signal.
 			sigCh := make(chan os.Signal, 1)
