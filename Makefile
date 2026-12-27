@@ -352,9 +352,20 @@ test-e2e-unprotected:
 test-step-ca-e2e:
 	@./scripts/require-disposable-ci.sh
 	@set +e; \
-	docker compose -f e2e/step-ca/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-client; \
-	rc=$$?; \
-	docker compose -f e2e/step-ca/docker-compose.yml down -v; \
+	CF=e2e/step-ca/docker-compose.yml; \
+	rc=0; \
+	docker compose -f $$CF build && docker compose -f $$CF up -d || rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+		if CLIENT_ID=$$(docker compose -f $$CF ps -a -q test-client) && [ -n "$$CLIENT_ID" ]; then \
+			rc=$$(docker wait "$$CLIENT_ID") || rc=$$?; \
+			case "$$rc" in ''|*[!0-9]*) rc=1 ;; esac; \
+		else \
+			echo "ERROR: could not find test-client container" >&2; \
+			rc=1; \
+		fi; \
+	fi; \
+	docker compose -f $$CF logs --no-color test-client; \
+	docker compose -f $$CF down -v; \
 	exit $$rc
 
 test-remote-mtls:
