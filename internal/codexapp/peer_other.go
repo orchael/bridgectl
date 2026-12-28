@@ -2,8 +2,11 @@
 
 package codexapp
 
-import "net"
+import (
+	"context"
+	"net"
+)
 
-func preparePeer(string) func(net.Conn) peerProof {
-	return func(net.Conn) peerProof { return peerProof{reason: "executor_platform_unsupported"} }
+func preparePeer(context.Context, string) (func(net.Conn) peerProof, error) {
+	return func(net.Conn) peerProof { return peerProof{reason: "executor_platform_unsupported"} }, nil
 }

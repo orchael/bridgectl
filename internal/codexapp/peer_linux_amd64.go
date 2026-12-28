@@ -1,12 +1,14 @@
 package codexapp
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"net"
 	"os"
 	"strconv"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -16,17 +18,33 @@ import (
 // filename, UID-only, or "ready" fallback. See docs/pending-input-response.md.
 const codex174SHA = "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f"
 
-func preparePeer(path string) func(net.Conn) peerProof {
-	before, reason := endpointSnapshot(path)
+func preparePeer(ctx context.Context, path string) (func(net.Conn) peerProof, error) {
+	return preparePublishedPeer(ctx, func() (rendezvous, string) { return endpointSnapshot(path) })
+}
+
+// Direct startup can precede publication. Never upgrade a connection based
+// on an absent alias, even if it becomes dialable immediately afterwards.
+func preparePublishedPeer(ctx context.Context, snapshot func() (rendezvous, string)) (func(net.Conn) peerProof, error) {
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	before, reason := snapshot()
+	for reason == "executor_endpoint_pending" {
+		select {
+		case <-wait.Done():
+			return nil, wait.Err()
+		case <-time.After(50 * time.Millisecond):
+			before, reason = snapshot()
+		}
+	}
 	return func(conn net.Conn) peerProof {
 		if reason != "" {
 			return peerProof{reason: reason}
 		}
 		return verifyPeer(conn, before, func() bool {
-			now, why := endpointSnapshot(path)
+			now, why := snapshot()
 			return why == "" && before.matches(now)
 		})
-	}
+	}, nil
 }
 
 // Check the actual socket used for the upgrade, not a second probe connection.

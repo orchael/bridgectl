@@ -1,6 +1,7 @@
 package codexapp
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net"
@@ -30,7 +31,11 @@ func TestPrivateSocketCannotImpersonateCodex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	if proof := preparePeer(path)(conn); proof.live != nil {
+	verify, err := preparePeer(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proof := verify(conn); proof.live != nil {
 		t.Fatal("unsigned test peer was trusted")
 	}
 }
@@ -177,5 +182,45 @@ func TestIsolatedCodexConfigMatchesPeerPin(t *testing.T) {
 	}
 	if listen, err := config.HasExplicitServerListen(path); err != nil || listen {
 		t.Fatal("isolated configuration must omit the TCP listener")
+	}
+}
+
+func TestPeerWaitsForAliasBeforeDial(t *testing.T) {
+	root, path, target := fixtureRendezvous(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if verify, err := preparePublishedPeer(ctx, func() (rendezvous, string) {
+		return snapshotAt(root, path)
+	}); err != context.Canceled || verify != nil {
+		t.Fatal("missing alias ignored cancellation")
+	}
+	calls := 0
+	verify, err := preparePublishedPeer(t.Context(), func() (rendezvous, string) {
+		calls++
+		r, why := snapshotAt(root, path)
+		if calls == 1 {
+			if why != "executor_endpoint_pending" {
+				t.Fatal("expected unpublished alias")
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return r, why
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("pre-dial snapshots %d: %v", calls, err)
+	}
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	proof := verify(conn)
+	if calls < 3 || proof.live != nil || (proof.reason != "executor_version_unverified" && proof.reason != "executor_pidfd_unavailable") {
+		t.Fatalf("missing fresh peer check: %s", proof.reason)
 	}
 }

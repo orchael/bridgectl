@@ -41,8 +41,11 @@ func snapshotAt(root, path string) (rendezvous, string) {
 	}
 	target := protectedAddress(root, path)
 	r := rendezvous{address: target}
-	for i, node := range []string{parent, filepath.Dir(target), path, target} {
+	for i, node := range []string{parent, path, filepath.Dir(target), target} {
 		info, err := os.Lstat(node)
+		if i == 1 && os.IsNotExist(err) {
+			return rendezvous{}, "executor_endpoint_pending"
+		}
 		if err != nil {
 			return rendezvous{}, "executor_endpoint_unavailable"
 		}
@@ -51,11 +54,11 @@ func snapshotAt(root, path string) (rendezvous, string) {
 			return rendezvous{}, "executor_endpoint_owner"
 		}
 		switch i {
-		case 0, 1:
+		case 0, 2:
 			if !info.IsDir() || info.Mode().Perm() != 0700 {
 				return rendezvous{}, "executor_directory_invalid"
 			}
-		case 2:
+		case 1:
 			if info.Mode().Type() != os.ModeSymlink {
 				return rendezvous{}, "executor_alias_invalid"
 			}
@@ -82,7 +85,7 @@ func (r rendezvous) matches(next rendezvous) bool {
 		}
 		// Detect inode recycling or metadata changes on the link and socket.
 		// Unrelated sessions may legitimately change directory timestamps.
-		if i >= 2 {
+		if i == 1 || i == 3 {
 			a, ok := old.Sys().(*syscall.Stat_t)
 			b, valid := next.nodes[i].Sys().(*syscall.Stat_t)
 			if !ok || !valid || a.Ctim != b.Ctim {

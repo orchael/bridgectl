@@ -31,7 +31,11 @@ func dialOwner(ctx context.Context, endpoint string) (*websocket.Conn, peerProof
 	}
 	var verify func(net.Conn) peerProof
 	if os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" {
-		verify = preparePeer(path)
+		var err error
+		verify, err = preparePeer(ctx, path)
+		if err != nil {
+			return nil, peerProof{}, err
+		}
 	}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", path)
