@@ -188,7 +188,12 @@ func approvalKind(method string) bridge.PendingRequestKind {
 	}
 }
 func approvalSupported(env envelope, p commandApprovalParams) bool {
-	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" || strings.TrimSpace(p.Cwd) == "" || bridge.ValidateResponse(p.Command) != nil || !knownApprovalFields(env.Params) || !safeProviderMetadata(p) || !validCommandActions(p.CommandActions) || !validProposedAmendment(p.ProposedAmendment) {
+	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" || strings.TrimSpace(p.Cwd) == "" || bridge.ValidateResponse(p.Command) != nil || !knownApprovalFields(env.Params) {
+		return false
+	}
+	// Preserve the legacy summary path's stricter network metadata boundary.
+	if !nullOrAbsent(p.NetworkAmendments) || providerMetadataReason(p) != "" ||
+		!validCommandActions(p.CommandActions) || !validProposedAmendment(p.ProposedAmendment) {
 		return false
 	}
 	summary := approvalSummary(p)
@@ -249,8 +254,8 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if decoder.Decode(&parsed) != nil || decoder.Decode(new(any)) != io.EOF {
 		return "unknown_request_field"
 	}
-	if !safeProviderMetadata(parsed) {
-		return "unknown_scope"
+	if reason := providerMetadataReason(parsed); reason != "" {
+		return reason
 	}
 	if bridge.ValidateResponse(p.Command) != nil {
 		return "invalid_command"
@@ -258,11 +263,17 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if bridge.ValidateResponse(p.Cwd) != nil || !filepath.IsAbs(p.Cwd) || strings.ContainsAny(p.Cwd, "\n\t") {
 		return "invalid_working_directory"
 	}
-	if _, ok := parseNetworkContext(p.Network); !ok || (len(p.Permissions) > 0 && string(p.Permissions) != "null") {
-		return "unknown_scope"
+	if _, ok := parseNetworkContext(p.Network); !ok {
+		return "invalid_network_context"
 	}
-	if !validCommandActions(p.CommandActions) || !validProposedAmendment(p.ProposedAmendment) {
-		return "unknown_scope"
+	if !nullOrAbsent(p.Permissions) {
+		return "additional_permissions"
+	}
+	if !validCommandActions(p.CommandActions) {
+		return "invalid_command_actions"
+	}
+	if !validProposedAmendment(p.ProposedAmendment) {
+		return "invalid_exec_amendment"
 	}
 	scope := approvalScope(p)
 	if len(scope) > 8192 {
@@ -324,20 +335,50 @@ func nullOrAbsent(raw json.RawMessage) bool {
 	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
-func safeProviderMetadata(p commandApprovalParams) bool {
-	if !nullOrAbsent(p.ApprovalID) || !nullOrAbsent(p.EnvironmentID) || !nullOrAbsent(p.NetworkAmendments) {
-		return false
+// Codex 0.174 CommandExecutionRequestApprovalParams. Only fixed codes may
+// cross the review boundary. Never include callback IDs or provider values.
+func providerMetadataReason(p commandApprovalParams) string {
+	if !nullOrAbsent(p.ApprovalID) {
+		var id string
+		if json.Unmarshal(p.ApprovalID, &id) != nil {
+			return "invalid_approval_id"
+		}
+		return "approval_id_present"
 	}
-	if len(p.Kind) > 0 && string(bytes.TrimSpace(p.Kind)) != `"command"` {
-		return false
+	if !nullOrAbsent(p.EnvironmentID) {
+		var id string
+		if json.Unmarshal(p.EnvironmentID, &id) != nil {
+			return "invalid_environment_id"
+		}
+		return "environment_id_present"
+	}
+	if len(p.Kind) > 0 {
+		var kind string
+		if nullOrAbsent(p.Kind) || json.Unmarshal(p.Kind, &kind) != nil {
+			return "invalid_approval_kind"
+		}
+		if kind != "command" {
+			return "unsupported_approval_kind"
+		}
 	}
 	if len(p.StartedAtMs) > 0 {
 		var started int64
 		if json.Unmarshal(p.StartedAtMs, &started) != nil || started <= 0 {
-			return false
+			return "invalid_started_at_ms"
 		}
 	}
-	return true
+	// The optional list describes future allow/deny rules. An empty array
+	// proposes no changes. Reject every entry, including null or malformed ones.
+	if !nullOrAbsent(p.NetworkAmendments) {
+		var amendments []json.RawMessage
+		if json.Unmarshal(p.NetworkAmendments, &amendments) != nil || amendments == nil {
+			return "invalid_network_amendments"
+		}
+		if len(amendments) != 0 {
+			return "network_amendments_present"
+		}
+	}
+	return ""
 }
 
 // Codex reports parsed actions for display only. Validate the documented
@@ -398,8 +439,17 @@ func validProposedAmendment(raw json.RawMessage) bool {
 	if nullOrAbsent(raw) {
 		return true
 	}
-	var amendment []string
-	return json.Unmarshal(raw, &amendment) == nil && amendment != nil
+	// Decoding null into a Go string silently leaves its zero value.
+	var amendment []*string
+	if json.Unmarshal(raw, &amendment) != nil || amendment == nil {
+		return false
+	}
+	for _, arg := range amendment {
+		if arg == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func approvalScope(p commandApprovalParams) string {

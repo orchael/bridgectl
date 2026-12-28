@@ -82,7 +82,7 @@ func TestPendingApprovalCarriesSafeAdapterRejectionReason(t *testing.T) {
 		change     func(*commandApprovalParams)
 	}{
 		{"oversized command", "detail_oversized", func(p *commandApprovalParams) { p.Command = strings.Repeat("x", 8193) }},
-		{"unknown scope", "unknown_scope", func(p *commandApprovalParams) { p.Permissions = json.RawMessage(`{"filesystem":"all"}`) }},
+		{"additional permissions", "additional_permissions", func(p *commandApprovalParams) { p.Permissions = json.RawMessage(`{"filesystem":"all"}`) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: "printf BLUE",

@@ -51,7 +51,7 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 		{name: "known empty scope", change: func(p *commandApprovalParams) { p.CommandActions = json.RawMessage(`[]`) }},
 		{name: "whitespace empty actions", change: func(p *commandApprovalParams) { p.CommandActions = json.RawMessage(`[ ]`) }},
 		{name: "newline empty amendment", change: func(p *commandApprovalParams) { p.ProposedAmendment = json.RawMessage("[\n]") }},
-		{name: "unknown command action", reason: "unknown_scope", change: func(p *commandApprovalParams) {
+		{name: "unknown command action", reason: "invalid_command_actions", change: func(p *commandApprovalParams) {
 			p.CommandActions = json.RawMessage(`["synthetic action"]`)
 		}},
 		{name: "escaped secret in action", reason: "redacted_detail", change: func(p *commandApprovalParams) {
@@ -69,7 +69,7 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 		{name: "escaped nested secret in proposal", reason: "redacted_detail", change: func(p *commandApprovalParams) {
 			p.ProposedAmendment = json.RawMessage(`["{\"password\":\"example-secret\"}"]`)
 		}},
-		{name: "invalid policy proposal", reason: "unknown_scope", change: func(p *commandApprovalParams) {
+		{name: "invalid policy proposal", reason: "invalid_exec_amendment", change: func(p *commandApprovalParams) {
 			p.ProposedAmendment = json.RawMessage(`[{"permission":"all"}]`)
 		}},
 		{name: "documented decisions without extension", change: func(p *commandApprovalParams) { p.AvailableDecisions = nil }},
@@ -89,10 +89,10 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 		{name: "oversized command", reason: "detail_oversized", change: func(p *commandApprovalParams) { p.Command = strings.Repeat("x", 8193) }},
 		{name: "invalid command", reason: "invalid_command", change: func(p *commandApprovalParams) { p.Command += "\x00" }},
 		{name: "relative working directory", reason: "invalid_working_directory", change: func(p *commandApprovalParams) { p.Cwd = "relative/repo" }},
-		{name: "unknown network", reason: "unknown_scope", change: func(p *commandApprovalParams) {
+		{name: "unknown network", reason: "invalid_network_context", change: func(p *commandApprovalParams) {
 			p.Network = json.RawMessage(`{"host":"github.com","protocol":"https","extra":true}`)
 		}},
-		{name: "additional permissions", reason: "unknown_scope", change: func(p *commandApprovalParams) { p.Permissions = json.RawMessage(`{"network":"all"}`) }},
+		{name: "additional permissions", reason: "additional_permissions", change: func(p *commandApprovalParams) { p.Permissions = json.RawMessage(`{"network":"all"}`) }},
 		{name: "unknown field", reason: "unknown_request_field", raw: `{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","cwd":"/repo","futureScope":"all"}`},
 		{name: "duplicate field", reason: "malformed_request", raw: `{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","command":"printf y","cwd":"/repo"}`},
 		{name: "mixed-case command collision", reason: "unknown_request_field", raw: `{"threadId":"thread","turnId":"turn","itemId":"item","command":"printf x","Command":"printf y","cwd":"/repo"}`},
@@ -191,6 +191,72 @@ func TestCodex174LongCommandApprovalShape(t *testing.T) {
 			env.Params = modified
 			if got := exactApprovalReason(env, parsed); got == "" {
 				t.Fatal("unsupported request became actionable")
+			}
+		})
+	}
+}
+
+func TestEmptyNetworkProposalsExactOnly(t *testing.T) {
+	p := commandApprovalParams{ThreadID: "t", TurnID: "u", ItemID: "i", Command: "printf ok", Cwd: "/repo",
+		NetworkAmendments: json.RawMessage("[]")}
+	env := envelope{ID: mustJSON(42), Method: methodItemCommandExecApproval, Params: mustJSON(p)}
+	if approvalSupported(env, p) || exactApprovalReason(env, p) != "" {
+		t.Fatal("empty network proposals should be accepted only for exact review")
+	}
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "")
+	p.Command = "printf " + strings.Repeat("x", 269)
+	env.Params = mustJSON(p)
+	if exactApprovalReason(env, p) != "experimental_disabled" {
+		t.Fatal("empty proposals bypassed the long command gate")
+	}
+}
+
+func TestCodex174ScopeDiagnostics(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+	command := "printf " + strings.Repeat("x", 269)
+	for _, tc := range []struct{ key, value, want string }{
+		{"proposedNetworkPolicyAmendments", "[]", ""},
+		{"proposedNetworkPolicyAmendments", "[ ]", ""},
+		{"proposedNetworkPolicyAmendments", "null", ""},
+		{"proposedNetworkPolicyAmendments", "[null]", "network_amendments_present"},
+		{"proposedNetworkPolicyAmendments", `[{"host":"example.org","action":"deny"}]`, "network_amendments_present"},
+		{"proposedNetworkPolicyAmendments", "{}", "invalid_network_amendments"},
+		{"kind", `"command"`, ""},
+		{"kind", `"writeStdin"`, "unsupported_approval_kind"},
+		{"kind", `"humanCommand"`, "unsupported_approval_kind"},
+		{"kind", `"private-marker"`, "unsupported_approval_kind"},
+		{"kind", "null", "invalid_approval_kind"},
+		{"approvalId", `"private-marker"`, "approval_id_present"},
+		{"approvalId", "42", "invalid_approval_id"},
+		{"environmentId", `"local"`, "environment_id_present"},
+		{"environmentId", "{}", "invalid_environment_id"},
+		{"startedAtMs", "null", "invalid_started_at_ms"},
+		{"startedAtMs", `"123"`, "invalid_started_at_ms"},
+		{"startedAtMs", "0", "invalid_started_at_ms"},
+		{"startedAtMs", "1.5", "invalid_started_at_ms"},
+		{"commandActions", `[{"type":"unknown","command":"printf","extra":null}]`, "invalid_command_actions"},
+		{"proposedExecpolicyAmendment", `["printf",null]`, "invalid_exec_amendment"},
+		{"additionalPermissions", "{}", "additional_permissions"},
+		{"networkApprovalContext", "{}", "invalid_network_context"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			fields := map[string]any{
+				"command": command, "cwd": "/repo", "threadId": "t", "turnId": "u", "itemId": "i",
+				"startedAtMs": int64(1798416000000), "proposedNetworkPolicyAmendments": []any{},
+				"commandActions":              []map[string]string{{"type": "unknown", "command": command}},
+				"proposedExecpolicyAmendment": []string{"printf", "synthetic"},
+			}
+			fields[tc.key] = json.RawMessage(tc.value)
+			env := envelope{ID: mustJSON(42), Method: methodItemCommandExecApproval, Params: mustJSON(fields)}
+			var p commandApprovalParams
+			if err := json.Unmarshal(env.Params, &p); err != nil {
+				t.Fatal(err)
+			}
+			if got := exactApprovalReason(env, p); got != tc.want {
+				t.Fatalf("reason = %q, want %q", got, tc.want)
+			}
+			if approvalSupported(env, p) {
+				t.Fatal("long command became summary actionable")
 			}
 		})
 	}

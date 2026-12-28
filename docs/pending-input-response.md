@@ -119,6 +119,16 @@ and alternate execution environments. Documented parsed command actions and
 proposed execpolicy amendments are validated and displayed as scope metadata;
 plain `accept` never applies the proposed persistent policy. Unknown action or
 amendment shapes remain unavailable remotely.
+
+Codex 0.174.0's generated `CommandExecutionRequestApprovalParams` schema
+defines `proposedNetworkPolicyAmendments` as an optional nullable array.
+Only the exact path also accepts an empty array. Every entry blocks remote
+approval, including a proposed deny rule. Non-null `approvalId` or
+`environmentId` still blocks approval. An omitted `kind` defaults to
+`command`. Other kinds, including `writeStdin` and `humanCommand`, stay
+local. The current schema requires integer `startedAtMs`. Older requests
+may omit it. A supplied timestamp must be a positive int64.
+
 The authenticated `get_agent_pending_request` read
 returns the full multiline command, cwd, scope, request ID, revision and
 digest. Bridge marks the display `complete=false` if it must redact a field
@@ -128,7 +138,8 @@ that check before sending a decision. The human must review the entire
 
 The host never infers permission from length or a short label. It emits
 non-sensitive reason codes such as `provider_decision_unavailable`,
-`unknown_scope`, `redacted_detail`, `detail_oversized`, and
+`environment_id_present`, `invalid_started_at_ms`, `invalid_command_actions`,
+`network_amendments_present`, `redacted_detail`, `detail_oversized`, and
 `malformed_request`. Incomplete reads expose `reasonCode` and no decisions.
 Older Bridge clients that only use a summary cannot approve long requests;
 they remain local-approval only. A live Codex/Bridge end-to-end test of the
