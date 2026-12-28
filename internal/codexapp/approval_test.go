@@ -288,9 +288,10 @@ func TestProxyStructuredApproval(t *testing.T) {
 				p["proposedExecpolicyAmendment"] = []string{"printf", "synthetic"}
 			case "long-reject-implicit", "long-reject-cancel", "long-reject-decline":
 				p["command"] = strings.Repeat("printf 'synthetic'\n", 180)
-				if kind == "long-reject-cancel" {
+				switch kind {
+				case "long-reject-cancel":
 					p["availableDecisions"] = []string{"accept", "cancel"}
-				} else if kind == "long-reject-decline" {
+				case "long-reject-decline":
 					p["availableDecisions"] = []string{"accept", "decline"}
 				}
 			case "long-redacted":
