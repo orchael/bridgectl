@@ -38,6 +38,12 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	p.Command = clean(p.Command)
 	p.WorkingDirectory = clean(p.WorkingDirectory)
 	p.PermissionScope = clean(p.PermissionScope)
+	if !scopeStringsClean(p.PermissionScope, clean) {
+		// A decoded scope value needs redaction. Omit the entire scope so no
+		// escaped credential survives and no approval decision is offered.
+		p.PermissionScope = ""
+		redacted = true
+	}
 	if p.Type == string(bridge.PendingRequestInput) && p.Justification != "" {
 		// Question context is a JSON string containing provider-supplied text.
 		// Decode before sanitizing so escaped quotes and controls cannot hide.
@@ -120,6 +126,39 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 		ReasonCode string          `json:"reasonCode"`
 	}{raw, complete, redacted, reasonCode})
 	return data, complete, err
+}
+
+func scopeStringsClean(scope string, clean func(string) string) bool {
+	trimmed := strings.TrimSpace(scope)
+	if !json.Valid([]byte(trimmed)) {
+		// Other providers also use plain scope labels such as single_command.
+		return !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") && !strings.HasPrefix(trimmed, `"`)
+	}
+	var value any
+	if json.Unmarshal([]byte(trimmed), &value) != nil {
+		return false
+	}
+	var check func(any) bool
+	check = func(value any) bool {
+		switch v := value.(type) {
+		case string:
+			return clean(v) == v
+		case []any:
+			for _, item := range v {
+				if !check(item) {
+					return false
+				}
+			}
+		case map[string]any:
+			for key, item := range v {
+				if clean(key) != key || !check(item) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return check(value)
 }
 
 func stringMapControl(value string) string {

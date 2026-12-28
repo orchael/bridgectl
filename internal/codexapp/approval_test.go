@@ -54,8 +54,17 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 		{name: "unknown command action", reason: "unknown_scope", change: func(p *commandApprovalParams) {
 			p.CommandActions = json.RawMessage(`["synthetic action"]`)
 		}},
+		{name: "escaped secret in action", reason: "redacted_detail", change: func(p *commandApprovalParams) {
+			p.CommandActions = json.RawMessage(`[{"type":"unknown","command":"\u0054OKEN=example-secret"}]`)
+		}},
+		{name: "escaped control in action", reason: "redacted_detail", change: func(p *commandApprovalParams) {
+			p.CommandActions = json.RawMessage(`[{"type":"unknown","command":"printf\u001b[31m"}]`)
+		}},
 		{name: "documented policy proposal", change: func(p *commandApprovalParams) {
 			p.ProposedAmendment = json.RawMessage(`["printf", "synthetic"]`)
+		}},
+		{name: "escaped secret in proposal", reason: "redacted_detail", change: func(p *commandApprovalParams) {
+			p.ProposedAmendment = json.RawMessage(`["\u0054OKEN=example-secret"]`)
 		}},
 		{name: "invalid policy proposal", reason: "unknown_scope", change: func(p *commandApprovalParams) {
 			p.ProposedAmendment = json.RawMessage(`[{"permission":"all"}]`)

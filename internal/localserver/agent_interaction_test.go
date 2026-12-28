@@ -93,6 +93,29 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 	}
 }
 
+func TestPendingDisplayRejectsEscapedScopeDetails(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope string
+	}{
+		{"escaped secret value", `{"commandActions":[{"type":"unknown","command":"\u0054OKEN=example-secret"}]}`},
+		{"escaped secret key", `{"\u0054OKEN=example-secret":"value"}`},
+		{"escaped control", `{"commandActions":[{"type":"unknown","command":"printf\u001b[31m"}]}`},
+		{"malformed object", `{"commandActions":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &bridgev1.AgentPendingRequest{RequestId: "request-1", Revision: 1, Digest: strings.Repeat("a", 64), Type: "approval",
+				Command: "printf safe", WorkingDirectory: "/workspace", PermissionScope: tc.scope,
+				AvailableDecisions: []string{"approve_once", "reject"}}
+			raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: request})
+			if err != nil || complete || !strings.Contains(string(raw), `"redacted":true`) ||
+				!strings.Contains(string(raw), `"reasonCode":"redacted_detail"`) || strings.Contains(string(raw), "example-secret") ||
+				strings.Contains(string(raw), `"approve_once"`) {
+				t.Fatalf("escaped scope became actionable: %s %v %v", raw, complete, err)
+			}
+		})
+	}
+}
+
 func TestPendingQuestionContextRedaction(t *testing.T) {
 	for _, tc := range []struct {
 		name, header, description string

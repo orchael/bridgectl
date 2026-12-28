@@ -268,7 +268,7 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if len(scope) > 8192 {
 		return "detail_oversized"
 	}
-	if !exactDisplayText(p.Command) || !exactDisplayText(p.Cwd) || !exactDisplayText(p.Reason) || !exactDisplayText(scope) {
+	if !exactDisplayText(p.Command) || !exactDisplayText(p.Cwd) || !exactDisplayText(p.Reason) || !exactDisplayText(scope) || !exactScopeStrings(scope) {
 		return "redacted_detail"
 	}
 	accept, reject := false, false
@@ -406,6 +406,36 @@ func approvalScope(p commandApprovalParams) string {
 	scope, _ := json.Marshal(map[string]json.RawMessage{"networkApprovalContext": p.Network, "additionalPermissions": p.Permissions,
 		"commandActions": p.CommandActions, "proposedExecpolicyAmendment": p.ProposedAmendment})
 	return string(scope)
+}
+
+// JSON escapes can hide text that the redactor would recognize after decode.
+// Check both keys and values before offering an exact decision.
+func exactScopeStrings(scope string) bool {
+	var value any
+	if json.Unmarshal([]byte(scope), &value) != nil {
+		return false
+	}
+	var check func(any) bool
+	check = func(value any) bool {
+		switch v := value.(type) {
+		case string:
+			return exactDisplayText(v)
+		case []any:
+			for _, item := range v {
+				if !check(item) {
+					return false
+				}
+			}
+		case map[string]any:
+			for key, item := range v {
+				if !exactDisplayText(key) || !check(item) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return check(value)
 }
 
 func exactDisplayText(value string) bool {
