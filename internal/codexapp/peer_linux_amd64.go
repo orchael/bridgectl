@@ -6,9 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -18,55 +16,76 @@ import (
 // filename, UID-only, or "ready" fallback. See docs/pending-input-response.md.
 const codex174SHA = "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f"
 
+func preparePeer(path string) func(net.Conn) peerProof {
+	before, reason := endpointSnapshot(path)
+	return func(conn net.Conn) peerProof {
+		if reason != "" {
+			return peerProof{reason: reason}
+		}
+		return verifyPeer(conn, before, func() bool {
+			now, why := endpointSnapshot(path)
+			return why == "" && before.matches(now)
+		})
+	}
+}
+
 // Check the actual socket used for the upgrade, not a second probe connection.
 // SO_PEERPIDFD refers to that socket's peer even if its numeric PID is reused.
-func localPeer(conn net.Conn, path string) peerProof {
+func verifyPeer(conn net.Conn, before rendezvous, unchanged func() bool) peerProof {
 	sock, ok := conn.(*net.UnixConn)
-	if !ok || filepath.Base(path) != "app.sock" || sock.RemoteAddr().String() != path {
-		return peerProof{}
+	if !ok || sock == nil || sock.RemoteAddr() == nil {
+		return peerProof{reason: "executor_transport_invalid"}
 	}
-	dir, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 {
-		return peerProof{}
+	if sock.RemoteAddr().String() != before.address {
+		return peerProof{reason: "executor_address_mismatch"}
 	}
-	owner, ok := dir.Sys().(*syscall.Stat_t)
-	if !ok || int(owner.Uid) != os.Geteuid() {
-		return peerProof{}
+	if !unchanged() {
+		return peerProof{reason: "executor_endpoint_changed"}
 	}
 	raw, err := sock.SyscallConn()
 	if err != nil {
-		return peerProof{}
+		return peerProof{reason: "executor_socket_control"}
 	}
 	var pid int
 	fd := -1
+	failure := "executor_socket_control"
 	err = raw.Control(func(s uintptr) {
 		cred, e := unix.GetsockoptUcred(int(s), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		if e != nil || cred.Pid <= 0 || int(cred.Uid) != os.Geteuid() {
+		if e != nil || cred == nil || cred.Pid <= 0 {
+			failure = "executor_peer_credentials"
 			return
 		}
+		if int(cred.Uid) != os.Geteuid() {
+			failure = "executor_peer_uid"
+			return
+		}
+		failure = "executor_pidfd_unavailable"
 		if peer, e := unix.GetsockoptInt(int(s), unix.SOL_SOCKET, unix.SO_PEERPIDFD); e == nil {
 			fd = peer
 			pid = int(cred.Pid)
 		}
 	})
 	if fd < 0 {
-		return peerProof{reason: "executor_identity_unavailable"}
+		return peerProof{reason: failure}
 	}
 	defer func() { _ = unix.Close(fd) }()
 	if err != nil {
-		return peerProof{}
+		return peerProof{reason: "executor_socket_control"}
 	}
 	proc := "/proc/" + strconv.Itoa(pid)
 	for _, kind := range []string{"pid", "user", "mnt"} {
 		here, e := os.Stat("/proc/self/ns/" + kind)
 		there, e2 := os.Stat(proc + "/ns/" + kind)
-		if e != nil || e2 != nil || !os.SameFile(here, there) {
+		if e != nil || e2 != nil {
+			return peerProof{reason: "executor_namespace_unreadable"}
+		}
+		if !os.SameFile(here, there) {
 			return peerProof{reason: "executor_namespace_mismatch"}
 		}
 	}
 	exe, err := os.Open(proc + "/exe")
 	if err != nil {
-		return peerProof{reason: "executor_identity_unavailable"}
+		return peerProof{reason: "executor_exe_unreadable"}
 	}
 	defer func() { _ = exe.Close() }()
 	info, err := exe.Stat()
@@ -80,6 +99,9 @@ func localPeer(conn net.Conn, path string) peerProof {
 	// Take a fresh peer pidfd from this same socket on each subsequent check.
 	// Checking readiness after procfs lookups also rules out exit/PID reuse.
 	live := func() bool {
+		if !unchanged() {
+			return false
+		}
 		current, e := os.Stat(proc + "/exe")
 		if e != nil || !os.SameFile(info, current) {
 			return false
@@ -98,7 +120,7 @@ func localPeer(conn net.Conn, path string) peerProof {
 	}
 	n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
 	if err != nil || n != 0 || !live() {
-		return peerProof{}
+		return peerProof{reason: "executor_peer_stale"}
 	}
 	return peerProof{live: live}
 }

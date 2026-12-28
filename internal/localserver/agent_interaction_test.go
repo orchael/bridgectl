@@ -76,6 +76,10 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 		"approval_id_present", "invalid_approval_id", "environment_id_present", "invalid_environment_id",
 		"invalid_approval_kind", "unsupported_approval_kind", "invalid_started_at_ms",
 		"environment_missing", "environment_not_local", "executor_identity_unavailable", "executor_namespace_mismatch", "executor_version_unverified", "executor_turn_unverified",
+		"executor_directory_invalid", "executor_address_mismatch", "executor_endpoint_unavailable", "executor_endpoint_owner",
+		"executor_alias_invalid", "executor_socket_invalid", "executor_platform_unsupported", "executor_transport_invalid",
+		"executor_endpoint_changed", "executor_socket_control", "executor_peer_credentials", "executor_peer_uid",
+		"executor_pidfd_unavailable", "executor_exe_unreadable", "executor_namespace_unreadable", "executor_peer_stale",
 		"invalid_network_amendments", "network_amendments_present", "invalid_network_context",
 		"additional_permissions", "invalid_command_actions", "invalid_exec_amendment"} {
 		copy := proto.CloneOf(missing)

@@ -4,4 +4,6 @@ package codexapp
 
 import "net"
 
-func localPeer(net.Conn, string) peerProof { return peerProof{} }
+func preparePeer(string) func(net.Conn) peerProof {
+	return func(net.Conn) peerProof { return peerProof{reason: "executor_platform_unsupported"} }
+}

@@ -126,8 +126,8 @@ amendment shapes remain unavailable remotely.
 Codex 0.174.0's generated `CommandExecutionRequestApprovalParams` schema
 defines `proposedNetworkPolicyAmendments` as an optional nullable array.
 Only the exact path also accepts an empty array. Every entry blocks remote
-approval, including a proposed deny rule. Non-null `approvalId` or
-`environmentId` still blocks approval. An omitted `kind` defaults to
+approval, including a proposed deny rule. A non-null `approvalId` blocks approval.
+A supplied environment must pass the executor checks below. An omitted `kind` defaults to
 `command`. Other kinds, including `writeStdin` and `humanCommand`, stay
 local. The current schema requires integer `startedAtMs`. Older requests
 may omit it. A supplied timestamp must be a positive int64.
@@ -143,7 +143,16 @@ and [command approval](https://github.com/openai/codex/blob/2d42293d1d32079068f1
 A ready status, matching path, thread settings or user agent cannot prove locality.
 
 Both direct and relay paths inspect the private upstream Unix socket used for
-the WebSocket upgrade. The peer must match the daemon UID and PID, mount and
+the WebSocket upgrade. Codex publishes an [absolute rendezvous link](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/app-server-transport/src/transport/unix_socket.rs#L325-L368)
+to a socket in its [protected directory](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/uds/src/daemon_directory.rs#L12-L38).
+Linux reports the bound address of that socket. Derive it independently
+from the effective UID and SHA-256 of the canonical session directory
+joined with `app.sock`. Require the exact link and bound address, owner-only
+directories (0700), and a single-link socket (0600). Check ownership and
+file identity across the dial and again on liveness checks. Diagnostics
+expose fixed failure categories only.
+
+The peer must match the daemon UID and PID, mount and
 user namespaces. Linux SO_PEERPIDFD must be available. The executable pin is
 the uncompressed SHA-256 recorded in the [0.174.0 release](https://github.com/openai/codex/releases/tag/rust-v0.174.0)
 `codex-x86_64-unknown-linux-musl.sigstore` Rekor entry. Independently check

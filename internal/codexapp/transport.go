@@ -29,6 +29,10 @@ func dialOwner(ctx context.Context, endpoint string) (*websocket.Conn, peerProof
 	if path == "" || path[0] != '/' {
 		return nil, peerProof{}, fmt.Errorf("codex app-server requires an absolute Unix socket path")
 	}
+	var verify func(net.Conn) peerProof
+	if os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" {
+		verify = preparePeer(path)
+	}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", path)
 	}}
@@ -37,8 +41,8 @@ func dialOwner(ctx context.Context, endpoint string) (*websocket.Conn, peerProof
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { upgraded = info.Conn }})
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	conn, _, err := websocket.Dial(ctx, "ws://codex-session/", &websocket.DialOptions{HTTPClient: client})
-	if err != nil || os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") != "1" {
+	if err != nil || verify == nil {
 		return conn, peerProof{}, err
 	}
-	return conn, localPeer(upgraded, path), nil
+	return conn, verify(upgraded), nil
 }
