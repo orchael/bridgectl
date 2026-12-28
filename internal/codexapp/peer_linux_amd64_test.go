@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/orchael/bridgectl/internal/config"
 )
 
 // Even a private, same-UID socket with the expected name isn't provider proof.
@@ -159,5 +161,21 @@ func TestCodexRendezvousRejectsUntrustedPaths(t *testing.T) {
 				t.Fatal("accepted unsafe path")
 			}
 		})
+	}
+}
+
+func TestIsolatedCodexConfigMatchesPeerPin(t *testing.T) {
+	const path = "testdata/bridge-codex174.yaml"
+	cfg, err := config.LoadWithEnv(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Providers["codex"]
+	if len(cfg.Providers) != 1 || len(p.Args) != 0 || len(p.Fallbacks) != 0 ||
+		p.Binary != "/opt/bridge-fixture/codex/0.174.0/"+codex174SHA+"/codex" {
+		t.Fatal("isolated configuration must select only the pinned native executable")
+	}
+	if listen, err := config.HasExplicitServerListen(path); err != nil || listen {
+		t.Fatal("isolated configuration must omit the TCP listener")
 	}
 }

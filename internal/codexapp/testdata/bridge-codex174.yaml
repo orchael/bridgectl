@@ -1,0 +1,9 @@
+# Disposable Linux amd64 fixture only. No listener override, wrapper, or fallback.
+providers:
+  codex:
+    binary: "/opt/bridge-fixture/codex/0.174.0/3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f/codex"
+    startup_timeout: "60s"
+    startup_probe: "output"
+    prompt_pattern: "(?m)(>\\s*$|›)"
+allowed_paths:
+  - "/work/fixture"

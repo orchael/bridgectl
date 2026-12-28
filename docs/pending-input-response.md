@@ -159,6 +159,19 @@ the uncompressed SHA-256 recorded in the [0.174.0 release](https://github.com/op
 the bundle digest `9911ebf167543796fe2cc6e97b87efc84217174f4c8b1c15021a83781ea88ebf`
 and review the executor contract before changing the pin.
 
+The default repo DEV configuration uses the package dependency (0.175.0),
+which intentionally fails this experimental 0.174.0 pin. For an isolated
+Linux amd64 verification environment only, use
+[`bridge-codex174.yaml`](../internal/codexapp/testdata/bridge-codex174.yaml)
+as the private state directory's `bridge.yaml`. Use a disposable container
+with fresh HOME and BRIDGECTL_STATE_DIR, no host PID namespace, sockets,
+credentials or state, and a scratch project at `/work/fixture`. Provision
+the independently verified uncompressed release executable read-only at
+the exact versioned, digest-qualified path in the fixture. No package
+wrapper or fallback is configured. The verifier still checks the bytes
+of the connected peer. The hosted configuration test checks the path and
+pin without installing or launching a provider.
+
 A successful correlated turn/start reply on the current owner connection
 must bind the session, thread, task, prompt and turn generation. Long reviews
 deny missing selections. A verified request displays a fixed executor
