@@ -32,6 +32,9 @@ const dialTimeout = 10 * time.Second
 // Pending responses are JSON-RPC answers to an outstanding request. Instruct is
 // a separate explicit operation; no remote operation writes terminal bytes.
 type ResponseClient struct {
+	peer                peerProof
+	acknowledged        *ownerTurn
+	binding             *reviewBinding
 	sessionID           string
 	eventSink           func(bridge.AgentEvent) error
 	journalFailed       bool

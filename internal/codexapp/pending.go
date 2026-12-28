@@ -18,6 +18,7 @@ func (c *ResponseClient) captureQuestionLocked(env envelope, p toolRequestUserIn
 	if c.state.pending == nil || len(p.Questions) != 1 || p.Questions[0].IsSecret || c.questionID == "" {
 		return
 	}
+	c.binding = nil
 	c.questionSupport = true
 	q := p.Questions[0]
 	detail := &bridge.AgentPendingRequest{ID: c.state.pending.ID, Revision: 1, Digest: requestDigest(env), Type: bridge.PendingRequestInput,
@@ -60,6 +61,9 @@ func (c *ResponseClient) captureApprovalLocked(env envelope, p commandApprovalPa
 	if len(scope) <= 16384 {
 		detail.PermissionScope = scope
 	}
+	if c.exactApproval && !nullOrAbsent(p.EnvironmentID) {
+		c.bindLocalLocked(detail, p)
+	}
 	if c.exactApproval && len(scope) <= 16384 {
 		detail.AvailableDecisions = []string{"approve_once", "reject"}
 	}
@@ -71,7 +75,7 @@ func (c *ResponseClient) captureApprovalLocked(env envelope, p commandApprovalPa
 func (c *ResponseClient) GetPendingRequest() *bridge.AgentPendingRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.submitted || c.state.pending == nil || c.pendingDetail == nil || c.state.pending.ID != c.pendingDetail.ID {
+	if c.closed || c.submitted || c.state.pending == nil || c.pendingDetail == nil || c.state.pending.ID != c.pendingDetail.ID || !c.bindingCurrentLocked() {
 		return nil
 	}
 	copy := *c.pendingDetail
@@ -86,7 +90,7 @@ func (c *ResponseClient) DecideExact(ctx context.Context, requestID string, revi
 	detail := c.pendingDetail
 	rejectDecision := c.rejectDecision
 	valid := c.exactApproval && detail != nil && detail.Type == bridge.PendingRequestApproval && detail.ID == requestID && detail.Revision == revision && detail.Digest == digest
-	if !valid {
+	if !valid || !c.bindingCurrentLocked() {
 		return bridge.ErrStaleAgentRequest
 	}
 	switch decision {

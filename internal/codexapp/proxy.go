@@ -59,7 +59,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 		}
 		defer func() { _ = tui.CloseNow() }()
 		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, err := DialAppServer(dialCtx, upstream)
+		conn, peer, err := dialOwner(dialCtx, upstream)
 		cancel()
 		if err != nil {
 			slog.Warn("codexapp relay upstream dial failed", "error", err)
@@ -76,6 +76,8 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 				return
 			}
 			client.conn = nil
+			client.peer = peerProof{}
+			client.acknowledged = nil
 			client.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
 			client.closed = true
 			client.turnID = ""
@@ -87,6 +89,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 			client.state.pending = nil
 			client.requestID = nil
 			client.questionID = ""
+			client.binding = nil
 			client.pendingDetail = nil
 			client.approval = false
 			client.exactApproval = false
@@ -193,6 +196,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 								resultErr = bridge.ErrProviderDeliveryUnknown
 							} else {
 								acknowledgedTurnID = result.Turn.ID
+								client.recordTurnLocked(pending, acknowledgedTurnID)
 								if client.activePromptID == "" {
 									client.activeTaskID, client.activePromptID = client.pendingTaskID, client.pendingPromptID
 								}
@@ -251,6 +255,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 							client.interruptRequestID = ""
 							client.requestID = nil
 							client.questionID = ""
+							client.binding = nil
 							client.pendingDetail = nil
 							client.approval = false
 							client.exactApproval = false
@@ -272,6 +277,8 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 						} else if result.Thread.Status.Type == threadStatusIdle {
 							client.turnID = ""
 						}
+						client.acknowledged = nil
+						client.peer = peer
 						client.conn = conn
 						client.closed = false
 						if client.everConnected {
@@ -334,6 +341,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 					var p toolRequestUserInputParams
 					if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == client.state.threadID && string(client.requestID) != string(env.ID) {
 						client.questionID = ""
+						client.binding = nil
 						client.pendingDetail = nil
 						client.approval = false
 						client.exactApproval = false
@@ -361,7 +369,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 						client.requestID = append(json.RawMessage(nil), env.ID...)
 						client.questionID = ""
 						client.approval = approvalSupported(env, p)
-						client.approvalReason = exactApprovalReason(env, p)
+						client.approvalReason = client.reviewReasonLocked(env, p)
 						client.exactApproval = client.approvalReason == ""
 						client.remoteDecision = ""
 						client.remoteSubmitted = false
@@ -389,6 +397,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 							}
 						}
 						client.questionID = ""
+						client.binding = nil
 						client.pendingDetail = nil
 						client.approval = false
 						client.exactApproval = false

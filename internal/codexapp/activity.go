@@ -52,8 +52,15 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		if p.Turn.ID != "" && slices.Contains(c.completedTurns, p.Turn.ID) {
 			return false
 		}
+		if c.acknowledged != nil && c.acknowledged.turn != p.Turn.ID {
+			c.acknowledged = nil
+		}
 		c.turnID = p.Turn.ID
-		c.activeTaskID, c.activePromptID = c.pendingTaskID, c.pendingPromptID
+		if c.acknowledged != nil {
+			c.activeTaskID, c.activePromptID = c.acknowledged.task, c.acknowledged.prompt
+		} else {
+			c.activeTaskID, c.activePromptID = c.pendingTaskID, c.pendingPromptID
+		}
 		c.pendingTaskID, c.pendingPromptID = "", ""
 		c.promptInFlight = false
 		c.promptRequestID = ""
@@ -107,6 +114,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 			c.emitEventLocked(bridge.AgentEvent{Source: "observation", Type: "agent.error", TurnID: p.Turn.ID, Payload: map[string]string{"code": "unknown_turn_status"}})
 		}
 		c.retireTurnRPCsLocked(c.turnGeneration)
+		c.acknowledged = nil
 		c.turnGeneration++
 		c.lastCompletedTurnID = p.Turn.ID
 		if p.Turn.ID != "" {
@@ -320,6 +328,7 @@ func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID s
 		return "", bridge.ErrProviderDeliveryUnknown
 	}
 	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, taskID: taskID, promptID: promptID, generation: c.turnGeneration, ch: ch}
+	c.acknowledged = nil
 	c.promptInFlight = true
 	c.promptRequestID = string(id)
 	c.pendingTaskID, c.pendingPromptID = taskID, promptID

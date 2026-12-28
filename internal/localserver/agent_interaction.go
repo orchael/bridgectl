@@ -75,6 +75,7 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 		"invalid_working_directory", "unknown_scope", "redacted_detail", "provider_decision_unavailable",
 		"approval_id_present", "invalid_approval_id", "environment_id_present", "invalid_environment_id",
 		"invalid_approval_kind", "unsupported_approval_kind", "invalid_started_at_ms",
+		"environment_missing", "environment_not_local", "executor_identity_unavailable", "executor_namespace_mismatch", "executor_version_unverified", "executor_turn_unverified",
 		"invalid_network_amendments", "network_amendments_present", "invalid_network_context",
 		"additional_permissions", "invalid_command_actions", "invalid_exec_amendment":
 	default:

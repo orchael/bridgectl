@@ -226,6 +226,10 @@ func approvalSupported(env envelope, p commandApprovalParams) bool {
 // path is usable only when the provider's complete, unredacted request fits
 // Bridge's structured display and offers a one-time decision explicitly.
 func exactApprovalReason(env envelope, p commandApprovalParams) string {
+	return exactReviewReason(env, p, nil)
+}
+
+func exactReviewReason(env envelope, p commandApprovalParams, owner *ownerTurn) string {
 	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" {
 		return "unsupported_request"
 	}
@@ -253,6 +257,12 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if decoder.Decode(&parsed) != nil || decoder.Decode(new(any)) != io.EOF {
 		return "unknown_request_field"
 	}
+	if owner != nil {
+		if string(parsed.EnvironmentID) != `"local"` || parsed.ThreadID != owner.thread || parsed.TurnID != owner.turn {
+			return "executor_turn_unverified"
+		}
+		parsed.EnvironmentID = nil // validated above, all other metadata must still pass
+	}
 	if reason := providerMetadataReason(parsed); reason != "" {
 		return reason
 	}
@@ -275,7 +285,10 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 		return "invalid_exec_amendment"
 	}
 	scope := approvalScope(p)
-	if len(scope) > 8192 {
+	if owner != nil {
+		scope = localScope(p)
+	}
+	if scope == "" || len(scope) > 8192 {
 		return "detail_oversized"
 	}
 	if !exactDisplayText(p.Command) || !exactDisplayText(p.Cwd) || !exactDisplayText(p.Reason) || !exactDisplayText(scope) || !exactScopeStrings(scope) {

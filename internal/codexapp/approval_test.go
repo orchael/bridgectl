@@ -389,6 +389,15 @@ func TestProxyStructuredApproval(t *testing.T) {
 			case "restricted":
 				p["availableDecisions"] = []string{"cancel"}
 			}
+			if kind == "long-safe" || kind == "long-no-decisions" || exactReject {
+				// The fake TCP server cannot supply Linux peer credentials.
+				// Install only the synthetic evidence inside this test.
+				client.mu.Lock()
+				fixtureOwner(client)
+				client.mu.Unlock()
+				p["environmentId"] = "local"
+				p["startedAtMs"] = int64(1798416000000)
+			}
 			forward(envelope{ID: json.RawMessage(`42`), Method: methodItemCommandExecApproval, Params: mustJSON(p)})
 			if kind == "foreign" {
 				client.mu.Lock()

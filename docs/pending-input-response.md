@@ -132,6 +132,35 @@ approval, including a proposed deny rule. Non-null `approvalId` or
 local. The current schema requires integer `startedAtMs`. Older requests
 may omit it. A supplied timestamp must be a positive int64.
 
+#### Verified local executor for experimental exact review
+
+The experimental path accepts a local designation only from a verified
+Linux amd64 app-server peer. Codex 0.174.0 reserves the built-in local
+executor, rejects remote registrations under that designation, and copies
+the prepared command's environment into its approval. See the pinned
+[environment manager](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/exec-server/src/environment.rs#L302-L345)
+and [command approval](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/tools/handlers/unified_exec/preparation.rs#L133-L149).
+A ready status, matching path, thread settings or user agent cannot prove locality.
+
+Both direct and relay paths inspect the private upstream Unix socket used for
+the WebSocket upgrade. The peer must match the daemon UID and PID, mount and
+user namespaces. Linux SO_PEERPIDFD must be available. The executable pin is
+the uncompressed SHA-256 recorded in the [0.174.0 release](https://github.com/openai/codex/releases/tag/rust-v0.174.0)
+`codex-x86_64-unknown-linux-musl.sigstore` Rekor entry. Independently check
+the bundle digest `9911ebf167543796fe2cc6e97b87efc84217174f4c8b1c15021a83781ea88ebf`
+and review the executor contract before changing the pin.
+
+A successful correlated turn/start reply on the current owner connection
+must bind the session, thread, task, prompt and turn generation. Long reviews
+deny missing selections. A verified request displays a fixed executor
+classification instead of provider identifiers. Its digest covers the raw
+request digest, classification and scope, correlation fields and a fresh
+nonce. Reads and decisions recheck the live peer, executable, turn, approval
+state and captured detail. Reconnects require a new correlated turn.
+No summary-only permission is added. Unsupported decision variants stay
+blocked. This assumes a trusted OS and private launch directory, without
+host compromise or injection into the provider process.
+
 The authenticated `get_agent_pending_request` read
 returns the full multiline command, cwd, scope, request ID, revision and
 digest. Bridge marks the display `complete=false` if it must redact a field
