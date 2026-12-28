@@ -242,7 +242,7 @@ func TestExactApprovalByteBoundaryAndDefaultGate(t *testing.T) {
 // MAR-66: decisions are bound to a specific RPC, never PTY input or an item
 // that may have more than one approval request during its lifetime.
 func TestProxyStructuredApproval(t *testing.T) {
-	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-no-decisions", "long-reject-implicit", "long-reject-cancel", "long-reject-decline", "long-redacted", "long-unknown-scope", "long-oversized", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
+	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-no-decisions", "long-reject-implicit", "long-reject-cancel", "long-reject-decline", "long-reject-both-cancel-last", "long-reject-both-decline-last", "long-redacted", "long-unknown-scope", "long-oversized", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
 		t.Run(kind, func(t *testing.T) {
 			exactReject := strings.HasPrefix(kind, "long-reject-")
 			if kind == "long-safe" || kind == "long-no-decisions" || exactReject {
@@ -298,13 +298,17 @@ func TestProxyStructuredApproval(t *testing.T) {
 				p["kind"] = "command"
 				p["commandActions"] = []map[string]string{{"type": "unknown", "command": p["command"].(string)}}
 				p["proposedExecpolicyAmendment"] = []string{"printf", "synthetic"}
-			case "long-reject-implicit", "long-reject-cancel", "long-reject-decline":
+			case "long-reject-implicit", "long-reject-cancel", "long-reject-decline", "long-reject-both-cancel-last", "long-reject-both-decline-last":
 				p["command"] = strings.Repeat("printf 'synthetic'\n", 180)
 				switch kind {
 				case "long-reject-cancel":
 					p["availableDecisions"] = []string{"accept", "cancel"}
 				case "long-reject-decline":
 					p["availableDecisions"] = []string{"accept", "decline"}
+				case "long-reject-both-cancel-last":
+					p["availableDecisions"] = []string{"accept", "decline", "cancel"}
+				case "long-reject-both-decline-last":
+					p["availableDecisions"] = []string{"accept", "cancel", "decline"}
 				}
 			case "long-redacted":
 				p["command"] = strings.Repeat("printf 'synthetic'\n", 180) + "TOKEN=example-secret"
