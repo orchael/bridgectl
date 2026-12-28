@@ -18,6 +18,10 @@ import (
 )
 
 type commandApprovalParams struct {
+	ApprovalID         json.RawMessage   `json:"approvalId"`
+	EnvironmentID      json.RawMessage   `json:"environmentId"`
+	Kind               json.RawMessage   `json:"kind"`
+	StartedAtMs        json.RawMessage   `json:"startedAtMs"`
 	ThreadID           string            `json:"threadId"`
 	TurnID             string            `json:"turnId"`
 	ItemID             string            `json:"itemId"`
@@ -29,6 +33,7 @@ type commandApprovalParams struct {
 	AvailableDecisions []json.RawMessage `json:"availableDecisions"`
 	Network            json.RawMessage   `json:"networkApprovalContext"`
 	Permissions        json.RawMessage   `json:"additionalPermissions"`
+	NetworkAmendments  json.RawMessage   `json:"proposedNetworkPolicyAmendments"`
 }
 
 func approvalSummary(p commandApprovalParams) string {
@@ -183,7 +188,7 @@ func approvalKind(method string) bridge.PendingRequestKind {
 	}
 }
 func approvalSupported(env envelope, p commandApprovalParams) bool {
-	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" || strings.TrimSpace(p.Cwd) == "" || bridge.ValidateResponse(p.Command) != nil || !knownApprovalFields(env.Params) {
+	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" || strings.TrimSpace(p.Cwd) == "" || bridge.ValidateResponse(p.Command) != nil || !knownApprovalFields(env.Params) || !safeProviderMetadata(p) || !validCommandActions(p.CommandActions) || !validProposedAmendment(p.ProposedAmendment) {
 		return false
 	}
 	summary := approvalSummary(p)
@@ -233,7 +238,7 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	for key := range fields {
 		switch key {
 		case "threadId", "turnId", "itemId", "command", "cwd", "reason", "commandActions", "proposedExecpolicyAmendment",
-			"availableDecisions", "networkApprovalContext", "additionalPermissions":
+			"availableDecisions", "networkApprovalContext", "additionalPermissions", "approvalId", "environmentId", "kind", "startedAtMs", "proposedNetworkPolicyAmendments":
 		default:
 			return "unknown_request_field"
 		}
@@ -244,6 +249,9 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if decoder.Decode(&parsed) != nil || decoder.Decode(new(any)) != io.EOF {
 		return "unknown_request_field"
 	}
+	if !safeProviderMetadata(parsed) {
+		return "unknown_scope"
+	}
 	if bridge.ValidateResponse(p.Command) != nil {
 		return "invalid_command"
 	}
@@ -253,15 +261,8 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if _, ok := parseNetworkContext(p.Network); !ok || (len(p.Permissions) > 0 && string(p.Permissions) != "null") {
 		return "unknown_scope"
 	}
-	for _, raw := range []json.RawMessage{p.CommandActions, p.ProposedAmendment} {
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-			continue
-		}
-		var actions []json.RawMessage
-		if trimmed[0] != '[' || json.Unmarshal(trimmed, &actions) != nil || len(actions) != 0 {
-			return "unknown_scope"
-		}
+	if !validCommandActions(p.CommandActions) || !validProposedAmendment(p.ProposedAmendment) {
+		return "unknown_scope"
 	}
 	scope := approvalScope(p)
 	if len(scope) > 8192 {
@@ -283,7 +284,7 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 			return "provider_decision_unavailable"
 		}
 	}
-	if !accept || !reject {
+	if p.AvailableDecisions != nil && (!accept || !reject) {
 		return "provider_decision_unavailable"
 	}
 	// A complete long request remains local until an isolated development
@@ -310,12 +311,95 @@ func knownApprovalFields(raw json.RawMessage) bool {
 	for key := range fields {
 		switch key {
 		case "threadId", "turnId", "itemId", "command", "cwd", "reason", "commandActions", "proposedExecpolicyAmendment",
-			"availableDecisions", "networkApprovalContext", "additionalPermissions":
+			"availableDecisions", "networkApprovalContext", "additionalPermissions", "approvalId", "environmentId", "kind", "startedAtMs", "proposedNetworkPolicyAmendments":
 		default:
 			return false
 		}
 	}
 	return true
+}
+
+func nullOrAbsent(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+}
+
+func safeProviderMetadata(p commandApprovalParams) bool {
+	if !nullOrAbsent(p.ApprovalID) || !nullOrAbsent(p.EnvironmentID) || !nullOrAbsent(p.NetworkAmendments) {
+		return false
+	}
+	if len(p.Kind) > 0 && string(bytes.TrimSpace(p.Kind)) != `"command"` {
+		return false
+	}
+	if len(p.StartedAtMs) > 0 {
+		var started int64
+		if json.Unmarshal(p.StartedAtMs, &started) != nil || started <= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Codex reports parsed actions for display only. Validate the documented
+// variants so an unfamiliar extension cannot silently alter the review scope.
+func validCommandActions(raw json.RawMessage) bool {
+	if nullOrAbsent(raw) {
+		return true
+	}
+	var actions []map[string]json.RawMessage
+	if json.Unmarshal(raw, &actions) != nil || actions == nil {
+		return false
+	}
+	for _, action := range actions {
+		var kind, command string
+		if json.Unmarshal(action["type"], &kind) != nil || json.Unmarshal(action["command"], &command) != nil || command == "" {
+			return false
+		}
+		allowed := map[string]bool{"type": true, "command": true}
+		switch kind {
+		case "unknown":
+		case "read":
+			allowed["name"] = true
+			allowed["path"] = true
+			var name, path string
+			if json.Unmarshal(action["name"], &name) != nil || json.Unmarshal(action["path"], &path) != nil || name == "" || path == "" {
+				return false
+			}
+		case "listFiles", "search":
+			allowed["path"] = true
+			if path, present := action["path"]; present && string(path) != "null" {
+				var value string
+				if json.Unmarshal(path, &value) != nil {
+					return false
+				}
+			}
+			if kind == "search" {
+				allowed["query"] = true
+				if query, present := action["query"]; present && string(query) != "null" {
+					var value string
+					if json.Unmarshal(query, &value) != nil {
+						return false
+					}
+				}
+			}
+		default:
+			return false
+		}
+		for key := range action {
+			if !allowed[key] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validProposedAmendment(raw json.RawMessage) bool {
+	if nullOrAbsent(raw) {
+		return true
+	}
+	var amendment []string
+	return json.Unmarshal(raw, &amendment) == nil && amendment != nil
 }
 
 func approvalScope(p commandApprovalParams) string {

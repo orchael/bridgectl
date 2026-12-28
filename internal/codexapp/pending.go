@@ -41,8 +41,13 @@ func (c *ResponseClient) captureApprovalLocked(env envelope, p commandApprovalPa
 		Command: p.Command, WorkingDirectory: p.Cwd, CreatedAt: time.Now().UTC()}
 	detail.Justification = p.Reason
 	detail.ReasonCode = c.approvalReason
-	c.rejectDecision = "cancel"
+	// The v0.174 command-approval response contract permits decline even when
+	// the request omits the older availableDecisions extension.
+	c.rejectDecision = "decline"
 	for _, raw := range p.AvailableDecisions {
+		if string(raw) == `"cancel"` {
+			c.rejectDecision = "cancel"
+		}
 		if string(raw) == `"decline"` {
 			c.rejectDecision = "decline"
 		}

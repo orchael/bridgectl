@@ -54,10 +54,13 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 		{name: "unknown command action", reason: "unknown_scope", change: func(p *commandApprovalParams) {
 			p.CommandActions = json.RawMessage(`["synthetic action"]`)
 		}},
-		{name: "unknown policy amendment", reason: "unknown_scope", change: func(p *commandApprovalParams) {
-			p.ProposedAmendment = json.RawMessage(`["synthetic policy hint"]`)
+		{name: "documented policy proposal", change: func(p *commandApprovalParams) {
+			p.ProposedAmendment = json.RawMessage(`["printf", "synthetic"]`)
 		}},
-		{name: "no offered decision", reason: "provider_decision_unavailable", change: func(p *commandApprovalParams) { p.AvailableDecisions = nil }},
+		{name: "invalid policy proposal", reason: "unknown_scope", change: func(p *commandApprovalParams) {
+			p.ProposedAmendment = json.RawMessage(`[{"permission":"all"}]`)
+		}},
+		{name: "documented decisions without extension", change: func(p *commandApprovalParams) { p.AvailableDecisions = nil }},
 		{name: "persistent only", reason: "provider_decision_unavailable", change: func(p *commandApprovalParams) {
 			p.AvailableDecisions = []json.RawMessage{json.RawMessage(`"acceptForSession"`)}
 		}},
@@ -119,6 +122,68 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 	}
 }
 
+// Codex v0.174.0 sends timing and action metadata, and omits the older
+// availableDecisions extension. The proposed amendment is only a suggestion
+// for a separate persistent decision; approve_once sends plain "accept".
+func TestCodex174LongCommandApprovalShape(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+	command := "printf '" + strings.Repeat("read-only-marker", 18) + "'"
+	raw := mustJSON(map[string]any{
+		"threadId": "thread", "turnId": "turn", "itemId": "item", "command": command, "cwd": "/workspace",
+		"startedAtMs": int64(1798416000000), "kind": "command", "approvalId": nil, "environmentId": nil,
+		"commandActions":              []map[string]string{{"type": "unknown", "command": command}},
+		"proposedExecpolicyAmendment": []string{"printf", "read-only-marker"},
+		"networkApprovalContext":      nil, "additionalPermissions": nil, "proposedNetworkPolicyAmendments": nil,
+	})
+	var p commandApprovalParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	env := envelope{ID: json.RawMessage(`42`), Method: methodItemCommandExecApproval, Params: raw}
+	if got := exactApprovalReason(env, p); got != "" {
+		t.Fatalf("documented command approval rejected: %s", got)
+	}
+	client := &ResponseClient{sessionID: "session", state: observerState{pending: approvalPending(env, p)}}
+	client.exactApproval = true
+	client.captureApprovalLocked(env, p)
+	detail := client.GetPendingRequest()
+	if detail == nil || detail.Command != command || detail.WorkingDirectory != "/workspace" ||
+		len(detail.AvailableDecisions) != 2 || !strings.Contains(detail.PermissionScope, "proposedExecpolicyAmendment") ||
+		!strings.Contains(detail.PermissionScope, "commandActions") || client.rejectDecision != "decline" {
+		t.Fatalf("incomplete documented approval review: %+v", detail)
+	}
+	for _, tc := range []struct {
+		name, key string
+		value     any
+	}{
+		{"stdin callback", "kind", "writeStdin"},
+		{"human checkpoint", "kind", "humanCommand"},
+		{"distinct callback", "approvalId", "callback"},
+		{"other environment", "environmentId", "remote"},
+		{"network amendment", "proposedNetworkPolicyAmendments", []map[string]string{{"host": "example.com", "action": "allow"}}},
+		{"unknown action", "commandActions", []map[string]string{{"type": "future", "command": command}}},
+		{"invalid timestamp", "startedAtMs", "yesterday"},
+		{"unknown extension", "futurePermission", "all"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var changed map[string]any
+			if err := json.Unmarshal(raw, &changed); err != nil {
+				t.Fatal(err)
+			}
+			changed[tc.key] = tc.value
+			modified := mustJSON(changed)
+			var parsed commandApprovalParams
+			if err := json.Unmarshal(modified, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			env.Params = modified
+			if got := exactApprovalReason(env, parsed); got == "" {
+				t.Fatal("unsupported request became actionable")
+			}
+		})
+	}
+}
+
 func TestExactApprovalByteBoundaryAndDefaultGate(t *testing.T) {
 	for _, tc := range []struct{ name, command string }{
 		{"199 bytes", strings.Repeat("x", 199)},
@@ -167,7 +232,7 @@ func TestExactApprovalByteBoundaryAndDefaultGate(t *testing.T) {
 func TestProxyStructuredApproval(t *testing.T) {
 	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-no-decisions", "long-redacted", "long-unknown-scope", "long-oversized", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
 		t.Run(kind, func(t *testing.T) {
-			if kind == "long-safe" {
+			if kind == "long-safe" || kind == "long-no-decisions" {
 				t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -259,7 +324,7 @@ func TestProxyStructuredApproval(t *testing.T) {
 					t.Fatal("stale revision accepted")
 				}
 			}
-			if kind == "long-no-decisions" || kind == "long-redacted" || kind == "long-unknown-scope" || kind == "long-oversized" {
+			if kind == "long-redacted" || kind == "long-unknown-scope" || kind == "long-oversized" {
 				detail := client.GetPendingRequest()
 				if detail == nil || len(detail.AvailableDecisions) != 0 {
 					t.Fatalf("rejected exact request offered decisions: %+v", detail)
@@ -308,13 +373,13 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if kind == "cancel" {
 				decision = "cancel"
 			}
-			if kind == "long-safe" {
+			if kind == "long-safe" || kind == "long-no-decisions" {
 				detail := client.GetPendingRequest()
 				err = client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, "approve_once")
 			} else {
 				err = client.Decide(ctx, id, decision)
 			}
-			if (!capable && kind != "long-safe") || kind == "resolved" || kind == "local" {
+			if (!capable && kind != "long-safe" && kind != "long-no-decisions") || kind == "resolved" || kind == "local" {
 				if err == nil {
 					t.Fatal("unsupported/resolved accepted")
 				}
@@ -330,7 +395,7 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if err := client.Decide(ctx, id, decision); err == nil {
 				t.Fatal("duplicate accepted")
 			}
-			if kind == "long-safe" {
+			if kind == "long-safe" || kind == "long-no-decisions" {
 				detail := client.GetPendingRequest()
 				if detail != nil {
 					t.Fatal("answered request still available for exact replay")
