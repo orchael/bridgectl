@@ -18,10 +18,10 @@ import (
 )
 
 type commandApprovalParams struct {
-	ApprovalID         json.RawMessage   `json:"approvalId"`
-	EnvironmentID      json.RawMessage   `json:"environmentId"`
-	Kind               json.RawMessage   `json:"kind"`
-	StartedAtMs        json.RawMessage   `json:"startedAtMs"`
+	ApprovalID         json.RawMessage   `json:"approvalId,omitempty"`
+	EnvironmentID      json.RawMessage   `json:"environmentId,omitempty"`
+	Kind               json.RawMessage   `json:"kind,omitempty"`
+	StartedAtMs        json.RawMessage   `json:"startedAtMs,omitempty"`
 	ThreadID           string            `json:"threadId"`
 	TurnID             string            `json:"turnId"`
 	ItemID             string            `json:"itemId"`
@@ -33,7 +33,7 @@ type commandApprovalParams struct {
 	AvailableDecisions []json.RawMessage `json:"availableDecisions"`
 	Network            json.RawMessage   `json:"networkApprovalContext"`
 	Permissions        json.RawMessage   `json:"additionalPermissions"`
-	NetworkAmendments  json.RawMessage   `json:"proposedNetworkPolicyAmendments"`
+	NetworkAmendments  json.RawMessage   `json:"proposedNetworkPolicyAmendments,omitempty"`
 }
 
 func approvalSummary(p commandApprovalParams) string {
