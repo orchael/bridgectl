@@ -100,9 +100,13 @@ and the Supervisor required provider acknowledgement, idle and one dispatch.
 The 200-byte pending summary is a label for legacy clients, not a review
 surface. A command whose full summary exceeds that cap remains unavailable to
 the legacy `DecideApproval` path. A separate exact path may offer
-`approve_once` and `reject` only when Codex supplies those decisions, the
-original command and absolute working directory are complete, and the complete scope
-is bounded and unchanged by redaction. Its request ID hashes the provider
+`approve_once` and `reject` only when the request has a supported command
+shape and the provider response contract permits one-time `accept` and
+`decline`/`cancel`. Codex v0.174.0 does not list choices in the request; if an
+older request includes `availableDecisions`, the adapter checks that it offers
+both a one-time accept and a rejection. The path also requires the complete
+original command and absolute working directory. The complete scope must be
+bounded and unchanged by redaction. Its request ID hashes the provider
 frame; revision and digest are checked again against the live frame before
 the one-time response. Provider acknowledgement remains separate from
 delivery. No policy amendment or persistent decision is sent.
@@ -110,8 +114,11 @@ delivery. No policy amendment or persistent decision is sent.
 The exact path accepts up to 8 KiB of command, 2 KiB of working directory
 and justification, 8 KiB of serialized scope, and 24 KiB of provider params.
 It rejects duplicate or unknown provider fields, malformed input, additional
-permission profiles, unknown managed-network shapes, and nonempty command
-action or policy amendment arrays whose semantics this adapter cannot verify.
+permission profiles, unknown managed-network shapes, non-command callback kinds,
+and alternate execution environments. Documented parsed command actions and
+proposed execpolicy amendments are validated and displayed as scope metadata;
+plain `accept` never applies the proposed persistent policy. Unknown action or
+amendment shapes remain unavailable remotely.
 The authenticated `get_agent_pending_request` read
 returns the full multiline command, cwd, scope, request ID, revision and
 digest. Bridge marks the display `complete=false` if it must redact a field

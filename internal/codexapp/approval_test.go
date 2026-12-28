@@ -230,9 +230,10 @@ func TestExactApprovalByteBoundaryAndDefaultGate(t *testing.T) {
 // MAR-66: decisions are bound to a specific RPC, never PTY input or an item
 // that may have more than one approval request during its lifetime.
 func TestProxyStructuredApproval(t *testing.T) {
-	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-no-decisions", "long-redacted", "long-unknown-scope", "long-oversized", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
+	for _, kind := range []string{"accept", "cancel", "foreign", "resolved", "network", "network-extra", "network-badhost", "permissions", "long", "long-safe", "long-no-decisions", "long-reject-implicit", "long-reject-cancel", "long-reject-decline", "long-redacted", "long-unknown-scope", "long-oversized", "restricted", "local", "racing", "racing-after-resolve", "racing-after-next"} {
 		t.Run(kind, func(t *testing.T) {
-			if kind == "long-safe" || kind == "long-no-decisions" {
+			exactReject := strings.HasPrefix(kind, "long-reject-")
+			if kind == "long-safe" || kind == "long-no-decisions" || exactReject {
 				t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -243,7 +244,7 @@ func TestProxyStructuredApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 			events := make(chan bridge.AgentEvent, 16)
-			if kind == "accept" {
+			if kind == "accept" || exactReject {
 				client.SetEventSink(func(event bridge.AgentEvent) error { events <- event; return nil })
 			}
 			tui, _, err := websocket.Dial(ctx, endpoint, nil)
@@ -281,6 +282,17 @@ func TestProxyStructuredApproval(t *testing.T) {
 				p["availableDecisions"] = []string{"accept", "cancel"}
 			case "long-no-decisions":
 				p["command"] = strings.Repeat("printf 'synthetic'\n", 180)
+				p["startedAtMs"] = int64(1798416000000)
+				p["kind"] = "command"
+				p["commandActions"] = []map[string]string{{"type": "unknown", "command": p["command"].(string)}}
+				p["proposedExecpolicyAmendment"] = []string{"printf", "synthetic"}
+			case "long-reject-implicit", "long-reject-cancel", "long-reject-decline":
+				p["command"] = strings.Repeat("printf 'synthetic'\n", 180)
+				if kind == "long-reject-cancel" {
+					p["availableDecisions"] = []string{"accept", "cancel"}
+				} else if kind == "long-reject-decline" {
+					p["availableDecisions"] = []string{"accept", "decline"}
+				}
 			case "long-redacted":
 				p["command"] = strings.Repeat("printf 'synthetic'\n", 180) + "TOKEN=example-secret"
 				p["availableDecisions"] = []string{"accept", "cancel"}
@@ -309,7 +321,7 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if update.Pending == nil || update.Evidence.Capability.StructuredApprovalSupported != capable {
 				t.Fatalf("bad capability: %+v", update)
 			}
-			if kind == "long-safe" {
+			if kind == "long-safe" || kind == "long-no-decisions" || exactReject {
 				detail := client.GetPendingRequest()
 				if len(update.Pending.Summary) > summaryCap || detail == nil || detail.Command != p["command"] || detail.WorkingDirectory != "/tmp" || detail.PermissionScope == "" || len(detail.AvailableDecisions) != 2 {
 					t.Fatalf("incomplete exact review: pending=%+v detail=%+v", update.Pending, detail)
@@ -373,13 +385,20 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if kind == "cancel" {
 				decision = "cancel"
 			}
-			if kind == "long-safe" || kind == "long-no-decisions" {
+			if exactReject {
+				decision = "decline"
+				if kind == "long-reject-cancel" {
+					decision = "cancel"
+				}
+				detail := client.GetPendingRequest()
+				err = client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, "reject")
+			} else if kind == "long-safe" || kind == "long-no-decisions" {
 				detail := client.GetPendingRequest()
 				err = client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, "approve_once")
 			} else {
 				err = client.Decide(ctx, id, decision)
 			}
-			if (!capable && kind != "long-safe" && kind != "long-no-decisions") || kind == "resolved" || kind == "local" {
+			if (!capable && kind != "long-safe" && kind != "long-no-decisions" && !exactReject) || kind == "resolved" || kind == "local" {
 				if err == nil {
 					t.Fatal("unsupported/resolved accepted")
 				}
@@ -395,11 +414,28 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if err := client.Decide(ctx, id, decision); err == nil {
 				t.Fatal("duplicate accepted")
 			}
-			if kind == "long-safe" || kind == "long-no-decisions" {
+			if kind == "long-safe" || kind == "long-no-decisions" || exactReject {
 				detail := client.GetPendingRequest()
 				if detail != nil {
 					t.Fatal("answered request still available for exact replay")
 				}
+			}
+			if exactReject {
+				forward(notif("serverRequest/resolved", map[string]any{"threadId": "owner", "requestId": 42}))
+				ack, rejected := false, false
+				for len(events) > 0 {
+					event := <-events
+					if event.RequestID == id && event.Type == "response.acknowledged" {
+						ack = true
+					}
+					if event.RequestID == id && event.Type == "approval.rejected" {
+						rejected = true
+					}
+				}
+				if !ack || !rejected {
+					t.Fatalf("missing provider rejection events: acknowledged=%t rejected=%t", ack, rejected)
+				}
+				return
 			}
 			if kind == "racing-after-resolve" {
 				// Codex resolves the request (clearing the current pending one)

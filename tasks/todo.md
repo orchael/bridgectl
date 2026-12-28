@@ -967,7 +967,8 @@ policy runtime worktree and all Crew #56 work.
 - [x] Reproduce the 200-byte legacy summary limit with synthetic multiline commands.
 - [x] Keep summary-only decisions unavailable for long commands while exposing a
   complete bounded request through authenticated, session-scoped exact review.
-- [x] Require explicit provider one-time decisions, complete known scope, exact
+- [x] Require the provider's one-time command response contract (or explicit
+  `availableDecisions` when present), complete known scope, exact
   ID/revision/digest binding, and fail-closed stale/replay behavior.
 - [x] Add deterministic positive, negative, malformed, redacted, oversized,
   unknown-scope and legacy compatibility tests with safe reason codes.
