@@ -102,9 +102,12 @@ surface. A command whose full summary exceeds that cap remains unavailable to
 the legacy `DecideApproval` path. A separate exact path may offer
 `approve_once` and `reject` only when the request has a supported command
 shape and the provider response contract permits one-time `accept` and
-`decline`/`cancel`. Codex v0.174.0 does not list choices in the request; if an
-older request includes `availableDecisions`, the adapter checks that it offers
-both a one-time accept and a rejection. The path also requires the complete
+`decline`/`cancel`. Codex v0.174.0 permits an absent or null
+`availableDecisions` list. In that case exact review uses the response
+contract's `accept` and `decline`. An explicit list must offer `accept`
+and at least one rejection. Exact rejection prefers `decline` regardless
+of list order. It uses `cancel` only when that is the only offered
+rejection, which interrupts the turn. The path also requires the complete
 original command and absolute working directory. The complete scope must be
 bounded and unchanged by redaction. Its request ID hashes the provider
 frame; revision and digest are checked again against the live frame before
