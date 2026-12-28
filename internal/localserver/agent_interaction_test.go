@@ -99,6 +99,7 @@ func TestPendingDisplayRejectsEscapedScopeDetails(t *testing.T) {
 	}{
 		{"escaped secret value", `{"commandActions":[{"type":"unknown","command":"\u0054OKEN=example-secret"}]}`},
 		{"escaped secret key", `{"\u0054OKEN=example-secret":"value"}`},
+		{"escaped nested secret", `{"proposedExecpolicyAmendment":["{\"password\":\"example-secret\"}"]}`},
 		{"escaped control", `{"commandActions":[{"type":"unknown","command":"printf\u001b[31m"}]}`},
 		{"malformed object", `{"commandActions":`},
 	} {

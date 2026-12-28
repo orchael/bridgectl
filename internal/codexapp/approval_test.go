@@ -66,6 +66,9 @@ func TestExactApprovalReviewBoundaryAndReasons(t *testing.T) {
 		{name: "escaped secret in proposal", reason: "redacted_detail", change: func(p *commandApprovalParams) {
 			p.ProposedAmendment = json.RawMessage(`["\u0054OKEN=example-secret"]`)
 		}},
+		{name: "escaped nested secret in proposal", reason: "redacted_detail", change: func(p *commandApprovalParams) {
+			p.ProposedAmendment = json.RawMessage(`["{\"password\":\"example-secret\"}"]`)
+		}},
 		{name: "invalid policy proposal", reason: "unknown_scope", change: func(p *commandApprovalParams) {
 			p.ProposedAmendment = json.RawMessage(`[{"permission":"all"}]`)
 		}},
@@ -395,16 +398,17 @@ func TestProxyStructuredApproval(t *testing.T) {
 			if kind == "cancel" {
 				decision = "cancel"
 			}
+			var exactDetail *bridge.AgentPendingRequest
 			if exactReject {
 				decision = "decline"
 				if kind == "long-reject-cancel" {
 					decision = "cancel"
 				}
-				detail := client.GetPendingRequest()
-				err = client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, "reject")
+				exactDetail = client.GetPendingRequest()
+				err = client.DecideExact(ctx, exactDetail.ID, exactDetail.Revision, exactDetail.Digest, "reject")
 			} else if kind == "long-safe" || kind == "long-no-decisions" {
-				detail := client.GetPendingRequest()
-				err = client.DecideExact(ctx, detail.ID, detail.Revision, detail.Digest, "approve_once")
+				exactDetail = client.GetPendingRequest()
+				err = client.DecideExact(ctx, exactDetail.ID, exactDetail.Revision, exactDetail.Digest, "approve_once")
 			} else {
 				err = client.Decide(ctx, id, decision)
 			}
@@ -429,6 +433,13 @@ func TestProxyStructuredApproval(t *testing.T) {
 				if detail != nil {
 					t.Fatal("answered request still available for exact replay")
 				}
+				exactDecision := "approve_once"
+				if exactReject {
+					exactDecision = "reject"
+				}
+				if err := client.DecideExact(ctx, exactDetail.ID, exactDetail.Revision, exactDetail.Digest, exactDecision); err == nil {
+					t.Fatal("exact request replay accepted")
+				}
 			}
 			if exactReject {
 				forward(notif("serverRequest/resolved", map[string]any{"threadId": "owner", "requestId": 42}))
@@ -444,6 +455,12 @@ func TestProxyStructuredApproval(t *testing.T) {
 				}
 				if !ack || !rejected {
 					t.Fatalf("missing provider rejection events: acknowledged=%t rejected=%t", ack, rejected)
+				}
+				quiet, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+				_, duplicate, err := upstream.Read(quiet)
+				stop()
+				if err == nil {
+					t.Fatalf("replayed rejection reached provider: %s", duplicate)
 				}
 				return
 			}
@@ -480,6 +497,14 @@ func TestProxyStructuredApproval(t *testing.T) {
 			update = <-client.Updates
 			if update.State != bridge.InteractionWorking || update.Pending != nil {
 				t.Fatal("provider did not clear pending")
+			}
+			if exactDetail != nil {
+				quiet, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+				_, duplicate, err := upstream.Read(quiet)
+				stop()
+				if err == nil {
+					t.Fatalf("replayed approval reached provider: %s", duplicate)
+				}
 			}
 		})
 	}
