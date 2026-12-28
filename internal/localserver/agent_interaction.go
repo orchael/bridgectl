@@ -139,7 +139,7 @@ func scopeStringsClean(scope string, clean func(string) string) bool {
 		return !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") && !strings.HasPrefix(trimmed, `"`)
 	}
 	var value any
-	if json.Unmarshal([]byte(trimmed), &value) != nil {
+	if !bridge.ValidReviewJSON([]byte(trimmed)) || json.Unmarshal([]byte(trimmed), &value) != nil {
 		return false
 	}
 	var check func(any) bool

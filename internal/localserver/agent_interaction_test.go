@@ -105,17 +105,22 @@ func TestPendingDisplayRejectsEscapedScopeDetails(t *testing.T) {
 		{"escaped secret key", `{"\u0054OKEN=example-secret":"value"}`},
 		{"escaped nested secret", `{"proposedExecpolicyAmendment":["{\"password\":\"example-secret\"}"]}`},
 		{"escaped control", `{"commandActions":[{"type":"unknown","command":"printf\u001b[31m"}]}`},
+		{"duplicate action key", `{"commandActions":[{"type":"unknown","command":"\u0054OKEN=example-secret","command":"printf safe"}]}`},
+		{"duplicate escaped key", `{"outer":[{"a":1,"\u0061":2}]}`},
 		{"malformed object", `{"commandActions":`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := &bridgev1.AgentPendingRequest{RequestId: "request-1", Revision: 1, Digest: strings.Repeat("a", 64), Type: "approval",
 				Command: "printf safe", WorkingDirectory: "/workspace", PermissionScope: tc.scope,
 				AvailableDecisions: []string{"approve_once", "reject"}}
-			raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: request})
-			if err != nil || complete || !strings.Contains(string(raw), `"redacted":true`) ||
-				!strings.Contains(string(raw), `"reasonCode":"redacted_detail"`) || strings.Contains(string(raw), "example-secret") ||
-				strings.Contains(string(raw), `"approve_once"`) {
-				t.Fatalf("escaped scope became actionable: %s %v %v", raw, complete, err)
+			for _, reason := range []string{"", "malformed_request"} {
+				request.ReasonCode = reason
+				raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: request})
+				if err != nil || complete || !strings.Contains(string(raw), `"redacted":true`) || !strings.Contains(string(raw), `"permissionScope":""`) ||
+					!strings.Contains(string(raw), `"reasonCode":"redacted_detail"`) || strings.Contains(string(raw), "example-secret") ||
+					strings.Contains(string(raw), `"approve_once"`) {
+					t.Fatalf("unsafe scope was not omitted for reason %q (complete=%v, err=%v)", reason, complete, err)
+				}
 			}
 		})
 	}

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -233,7 +232,7 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 	if len(env.Params) > 24*1024 || len(p.Command) > 8192 || len(p.Cwd) > 2048 || len(p.Reason) > 2048 {
 		return "detail_oversized"
 	}
-	if !uniqueJSON(env.Params) {
+	if !bridge.ValidReviewJSON(env.Params) {
 		return "malformed_request"
 	}
 	var fields map[string]json.RawMessage
@@ -312,7 +311,7 @@ func knownApprovalFields(raw json.RawMessage) bool {
 	if len(raw) == 0 { // Unit-level classifiers also accept parsed params.
 		return true
 	}
-	if !uniqueJSON(raw) {
+	if !bridge.ValidReviewJSON(raw) {
 		return false
 	}
 	var fields map[string]json.RawMessage
@@ -498,59 +497,4 @@ func exactDisplayText(value string) bool {
 		}
 	}
 	return true
-}
-
-// JSON's last-key-wins decoding could make the displayed scope differ from
-// provider bytes. Reject duplicate keys at every nesting level.
-func uniqueJSON(raw []byte) bool {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if uniqueJSONValue(decoder, 0) != nil {
-		return false
-	}
-	return decoder.Decode(new(any)) == io.EOF
-}
-
-func uniqueJSONValue(decoder *json.Decoder, depth int) error {
-	if depth > 64 {
-		return errors.New("JSON nesting exceeds review bound")
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		seen := map[string]struct{}{}
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return errors.New("invalid JSON key")
-			}
-			if _, exists := seen[key]; exists {
-				return errors.New("duplicate JSON key")
-			}
-			seen[key] = struct{}{}
-			if err := uniqueJSONValue(decoder, depth+1); err != nil {
-				return err
-			}
-		}
-	case '[':
-		for decoder.More() {
-			if err := uniqueJSONValue(decoder, depth+1); err != nil {
-				return err
-			}
-		}
-	default:
-		return errors.New("invalid JSON delimiter")
-	}
-	_, err = decoder.Token()
-	return err
 }

@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -79,4 +81,60 @@ func AgentQuestionContext(header string, descriptions []string) string {
 		ChoiceDescriptions []string `json:"choiceDescriptions,omitempty"`
 	}{header, descriptions})
 	return string(raw)
+}
+
+// ValidReviewJSON requires a single bounded-depth value with unique object
+// keys throughout. Last-key-wins decoding can hide earlier sensitive values
+// when the original JSON is retained for display.
+func ValidReviewJSON(raw []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if uniqueJSONValue(decoder, 0) != nil {
+		return false
+	}
+	return decoder.Decode(new(any)) == io.EOF
+}
+
+func uniqueJSONValue(decoder *json.Decoder, depth int) error {
+	if depth > 64 {
+		return errors.New("JSON nesting exceeds review bound")
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]struct{}{}
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return errors.New("invalid JSON key")
+			}
+			if _, exists := seen[key]; exists {
+				return errors.New("duplicate JSON key")
+			}
+			seen[key] = struct{}{}
+			if err := uniqueJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for decoder.More() {
+			if err := uniqueJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return errors.New("invalid JSON delimiter")
+	}
+	_, err = decoder.Token()
+	return err
 }
