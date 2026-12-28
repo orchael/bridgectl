@@ -54,6 +54,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		}
 		if c.acknowledged != nil && c.acknowledged.turn != p.Turn.ID {
 			c.acknowledged = nil
+			c.deferred = nil
 		}
 		c.turnID = p.Turn.ID
 		if c.acknowledged != nil {
@@ -115,6 +116,7 @@ func (c *ResponseClient) observeActivityLocked(env envelope) bool {
 		}
 		c.retireTurnRPCsLocked(c.turnGeneration)
 		c.acknowledged = nil
+		c.deferred = nil
 		c.turnGeneration++
 		c.lastCompletedTurnID = p.Turn.ID
 		if p.Turn.ID != "" {
@@ -329,6 +331,7 @@ func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID s
 	}
 	c.instructionResults[string(id)] = rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, taskID: taskID, promptID: promptID, generation: c.turnGeneration, ch: ch}
 	c.acknowledged = nil
+	c.deferred = nil
 	c.promptInFlight = true
 	c.promptRequestID = string(id)
 	c.pendingTaskID, c.pendingPromptID = taskID, promptID

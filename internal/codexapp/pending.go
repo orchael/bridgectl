@@ -19,6 +19,7 @@ func (c *ResponseClient) captureQuestionLocked(env envelope, p toolRequestUserIn
 		return
 	}
 	c.binding = nil
+	c.deferred = nil
 	c.questionSupport = true
 	q := p.Questions[0]
 	detail := &bridge.AgentPendingRequest{ID: c.state.pending.ID, Revision: 1, Digest: requestDigest(env), Type: bridge.PendingRequestInput,
@@ -78,6 +79,7 @@ func (c *ResponseClient) GetPendingRequest() *bridge.AgentPendingRequest {
 	if c.closed || c.submitted || c.state.pending == nil || c.pendingDetail == nil || c.state.pending.ID != c.pendingDetail.ID || !c.bindingCurrentLocked() {
 		return nil
 	}
+	c.refreshReviewLocked()
 	copy := *c.pendingDetail
 	copy.Choices = append([]string(nil), copy.Choices...)
 	copy.AvailableDecisions = append([]string(nil), copy.AvailableDecisions...)

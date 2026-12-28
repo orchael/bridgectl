@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -294,7 +295,7 @@ func exactReviewReason(env envelope, p commandApprovalParams, owner *ownerTurn) 
 	if !exactDisplayText(p.Command) || !exactDisplayText(p.Cwd) || !exactDisplayText(p.Reason) || !exactDisplayText(scope) || !exactScopeStrings(scope) {
 		return "redacted_detail"
 	}
-	accept, reject := false, false
+	accept, reject, proposal := false, false, false
 	for _, raw := range p.AvailableDecisions {
 		switch string(raw) {
 		case `"accept"`:
@@ -304,7 +305,12 @@ func exactReviewReason(env envelope, p commandApprovalParams, owner *ownerTurn) 
 		case `"acceptForSession"`:
 			// Offered by Codex, but never exposed as a remote decision.
 		default:
-			return "provider_decision_unavailable"
+			// The pinned provider offers a persistent option alongside
+			// accept/cancel. Validate its full shape, but never offer or send it.
+			if owner == nil || proposal || !matchingProposal(raw, p.ProposedAmendment) {
+				return "provider_decision_unavailable"
+			}
+			proposal = true
 		}
 	}
 	if p.AvailableDecisions != nil && (!accept || !reject) {
@@ -445,6 +451,20 @@ func validCommandActions(raw json.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+func matchingProposal(raw, expected json.RawMessage) bool {
+	var outer, inner map[string]json.RawMessage
+	if json.Unmarshal(raw, &outer) != nil || len(outer) != 1 ||
+		json.Unmarshal(outer["acceptWithExecpolicyAmendment"], &inner) != nil || len(inner) != 1 {
+		return false
+	}
+	args := inner["execpolicy_amendment"]
+	if !validProposedAmendment(args) || nullOrAbsent(args) || nullOrAbsent(expected) {
+		return false
+	}
+	var actual, want []string
+	return json.Unmarshal(args, &actual) == nil && json.Unmarshal(expected, &want) == nil && len(want) > 0 && slices.Equal(actual, want)
 }
 
 func validProposedAmendment(raw json.RawMessage) bool {

@@ -49,6 +49,7 @@ func (c *ResponseClient) currentOwnerLocked(t *ownerTurn) bool {
 
 func (c *ResponseClient) reviewReasonLocked(env envelope, p commandApprovalParams) string {
 	c.binding = nil
+	c.deferred = nil
 	reason := exactApprovalReason(env, p)
 	if nullOrAbsent(p.EnvironmentID) {
 		if reason == "" && (len(approvalSummary(p)) > summaryCap || c.peer.live != nil) {
@@ -74,6 +75,7 @@ func (c *ResponseClient) reviewReasonLocked(env envelope, p commandApprovalParam
 		return "executor_identity_unavailable"
 	}
 	if !c.currentOwnerLocked(c.acknowledged) || p.ThreadID != c.state.threadID || p.TurnID != c.turnID {
+		c.deferReviewLocked(env, p)
 		return "executor_turn_unverified"
 	}
 	if len(p.StartedAtMs) == 0 || !nullOrAbsent(p.Network) || !nullOrAbsent(p.Permissions) {
@@ -109,4 +111,56 @@ func (c *ResponseClient) bindingCurrentLocked() bool {
 	return hasFlag(c.state.status.ActiveFlags, activeFlagWaitingOnApproval) && c.currentOwnerLocked(b.turn) && d != nil && d.SessionID == c.sessionID && d.TurnID == c.turnID && d.TaskID == c.activeTaskID && d.PromptID == c.activePromptID &&
 		d.ID == b.id && d.Revision == 1 && d.Digest == b.digest && d.PermissionScope == b.scope && d.Command == b.command && d.WorkingDirectory == b.cwd &&
 		d.Justification == b.reason && c.rejectDecision == b.reject && string(c.requestID) == b.rpc && d.ReasonCode == "" && c.exactApproval
+}
+
+// Keep at most one validated, size-bounded command frame in memory while
+// awaiting the corresponding turn/start result. Never dispatch on refresh.
+type deferredReview struct {
+	frame    envelope
+	expected ownerTurn
+}
+
+func (c *ResponseClient) deferReviewLocked(env envelope, p commandApprovalParams) {
+	if c.conn == nil || c.closed || c.submitted || c.state.pending == nil || p.ThreadID != c.state.threadID || len(env.ID) > 256 || len(env.Params) > 24*1024 {
+		return
+	}
+	var expected ownerTurn
+	if c.acknowledged != nil {
+		expected = *c.acknowledged
+	} else {
+		for _, r := range c.instructionResults {
+			if r.method != "turn/start" || r.owner != c.conn || r.threadID != p.ThreadID || r.generation != c.turnGeneration || r.taskID == "" || r.promptID == "" {
+				continue
+			}
+			if expected.owner != nil {
+				return
+			}
+			expected = ownerTurn{c.conn, c.sessionID, p.ThreadID, p.TurnID, r.taskID, r.promptID, c.turnGeneration}
+		}
+	}
+	if expected.owner == nil || expected.turn != p.TurnID {
+		return
+	}
+	// Don't retain an unbounded envelope result, error or backing buffer.
+	c.deferred = &deferredReview{envelope{Method: env.Method, ID: slices.Clone(env.ID), Params: slices.Clone(env.Params)}, expected}
+}
+
+func (c *ResponseClient) refreshReviewLocked() {
+	r, d := c.deferred, c.pendingDetail
+	if r == nil || d == nil || c.state.pending == nil || c.submitted || c.closed || c.acknowledged == nil ||
+		*c.acknowledged != r.expected || !c.currentOwnerLocked(c.acknowledged) || !hasFlag(c.state.status.ActiveFlags, activeFlagWaitingOnApproval) ||
+		d.ReasonCode != "executor_turn_unverified" || d.Digest != requestDigest(r.frame) || string(c.requestID) != string(r.frame.ID) {
+		return
+	}
+	var p commandApprovalParams
+	if json.Unmarshal(r.frame.Params, &p) != nil {
+		return
+	}
+	pending := approvalPending(r.frame, p)
+	if pending == nil || pending.ID != d.ID || pending.ID != c.state.pending.ID || d.Command != p.Command || d.WorkingDirectory != p.Cwd || d.Justification != p.Reason || d.PermissionScope != approvalScope(p) {
+		return
+	}
+	c.approvalReason = c.reviewReasonLocked(r.frame, p)
+	c.exactApproval = c.approvalReason == ""
+	c.captureApprovalLocked(r.frame, p)
 }

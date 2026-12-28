@@ -157,8 +157,11 @@ classification instead of provider identifiers. Its digest covers the raw
 request digest, classification and scope, correlation fields and a fresh
 nonce. Reads and decisions recheck the live peer, executable, turn, approval
 state and captured detail. Reconnects require a new correlated turn.
-No summary-only permission is added. Unsupported decision variants stay
-blocked. This assumes a trusted OS and private launch directory, without
+If the approval arrives first, a read may recheck one bounded pending frame
+after the matching acknowledgement. The prior incomplete digest cannot
+authorize the refreshed review. A structured execpolicy option must match
+the displayed proposal exactly and is never offered or sent. Unknown or
+mismatched options block review. No summary-only permission is added. This assumes a trusted OS and private launch directory, without
 host compromise or injection into the provider process.
 
 The authenticated `get_agent_pending_request` read

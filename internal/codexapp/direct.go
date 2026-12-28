@@ -67,6 +67,7 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		c.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
 		c.closed, c.conn, c.turnID = true, nil, ""
 		c.binding, c.acknowledged = nil, nil
+		c.deferred = nil
 		c.peer = peerProof{}
 		c.pendingDetail, c.state.pending = nil, nil
 		c.state.status = threadStatusPayload{Type: threadStatusNotLoaded}
@@ -218,6 +219,7 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 				}
 			}
 			c.binding = nil
+			c.deferred = nil
 			c.questionID, c.pendingDetail, c.approval, c.exactApproval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, false, "", "", nil, true
 		}
 	}

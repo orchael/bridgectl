@@ -78,6 +78,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 			client.conn = nil
 			client.peer = peerProof{}
 			client.acknowledged = nil
+			client.deferred = nil
 			client.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
 			client.closed = true
 			client.turnID = ""
@@ -90,6 +91,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 			client.requestID = nil
 			client.questionID = ""
 			client.binding = nil
+			client.deferred = nil
 			client.pendingDetail = nil
 			client.approval = false
 			client.exactApproval = false
@@ -256,6 +258,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 							client.requestID = nil
 							client.questionID = ""
 							client.binding = nil
+							client.deferred = nil
 							client.pendingDetail = nil
 							client.approval = false
 							client.exactApproval = false
@@ -278,6 +281,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 							client.turnID = ""
 						}
 						client.acknowledged = nil
+						client.deferred = nil
 						client.peer = peer
 						client.conn = conn
 						client.closed = false
@@ -342,6 +346,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 					if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == client.state.threadID && string(client.requestID) != string(env.ID) {
 						client.questionID = ""
 						client.binding = nil
+						client.deferred = nil
 						client.pendingDetail = nil
 						client.approval = false
 						client.exactApproval = false
@@ -398,6 +403,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 						}
 						client.questionID = ""
 						client.binding = nil
+						client.deferred = nil
 						client.pendingDetail = nil
 						client.approval = false
 						client.exactApproval = false

@@ -158,3 +158,77 @@ func TestPeerTurnMustBeCorrelated(t *testing.T) {
 		t.Fatal("non-current turn established owner")
 	}
 }
+
+func fixtureAwaitTurn(c *ResponseClient) {
+	c.acknowledged = nil
+	c.instructionResults = map[string]rpcResult{`"bridgectl-synthetic"`: {method: "turn/start", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, taskID: "task", promptID: "prompt"}}
+}
+func fixtureTurnReply() envelope {
+	return envelope{ID: mustJSON("bridgectl-synthetic"), Result: json.RawMessage(`{"turn":{"id":"turn"}}`)}
+}
+
+func TestDirectApprovalBeforeAck(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+	for _, name := range []string{"matching", "changed scope", "other turn", "different generation", "replaced owner", "submitted"} {
+		t.Run(name, func(t *testing.T) {
+			c, p := fixtureEnvironment()
+			fixtureAwaitTurn(c)
+			fixtureCapture(c, p)
+			early := c.GetPendingRequest()
+			if early == nil || early.ReasonCode != "executor_turn_unverified" || len(early.AvailableDecisions) != 0 {
+				t.Fatal("early review actionable")
+			}
+			reply := fixtureTurnReply()
+			switch name {
+			case "changed scope":
+				c.pendingDetail.PermissionScope = "{}"
+			case "other turn":
+				reply.Result = json.RawMessage(`{"turn":{"id":"other"}}`)
+			case "different generation":
+				c.turnGeneration++
+			case "replaced owner":
+				c.conn = new(websocket.Conn)
+			case "submitted":
+				c.submitted = true
+			}
+			c.directRPCResultLocked(reply, make(chan bridge.Interaction, 3))
+			d := c.GetPendingRequest()
+			if name == "matching" {
+				if d == nil || len(d.AvailableDecisions) != 2 || d.Digest == early.Digest || d.ID != early.ID || c.GetPendingRequest().Digest != d.Digest {
+					t.Fatal("late acknowledgement did not bind stable review")
+				}
+			} else if d != nil && len(d.AvailableDecisions) > 0 {
+				t.Fatal("stale approval revived")
+			}
+		})
+	}
+}
+
+func TestBoundPolicyOptionIsDisplayOnly(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "1")
+	for name, raw := range map[string]string{
+		"matching": `{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["printf","x"]}}`,
+		"changed":  `{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["printf","other"]}}`,
+		"extra":    `{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["printf","x"],"hidden":true}}`,
+		"network":  `{"applyNetworkPolicyAmendment":{}}`,
+		"null":     `{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":[null]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, p := fixtureEnvironment()
+			p.ProposedAmendment = json.RawMessage(`["printf","x"]`)
+			p.AvailableDecisions = []json.RawMessage{mustJSON("accept"), json.RawMessage(raw), mustJSON("cancel")}
+			fixtureCapture(c, p)
+			d := c.GetPendingRequest()
+			if d == nil {
+				t.Fatal("missing detail")
+			}
+			if name == "matching" {
+				if strings.Join(d.AvailableDecisions, ",") != "approve_once,reject" {
+					t.Fatal("wrong decision list")
+				}
+			} else if len(d.AvailableDecisions) != 0 || d.ReasonCode != "provider_decision_unavailable" {
+				t.Fatal("invalid policy option")
+			}
+		})
+	}
+}

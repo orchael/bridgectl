@@ -394,6 +394,11 @@ func TestProxyStructuredApproval(t *testing.T) {
 				// Install only the synthetic evidence inside this test.
 				client.mu.Lock()
 				fixtureOwner(client)
+				if kind == "long-safe" {
+					fixtureAwaitTurn(client)
+					p["proposedExecpolicyAmendment"] = []string{"printf", "synthetic"}
+					p["availableDecisions"] = []any{"accept", map[string]any{"acceptWithExecpolicyAmendment": map[string]any{"execpolicy_amendment": p["proposedExecpolicyAmendment"]}}, "cancel"}
+				}
 				client.mu.Unlock()
 				p["environmentId"] = "local"
 				p["startedAtMs"] = int64(1798416000000)
@@ -412,6 +417,13 @@ func TestProxyStructuredApproval(t *testing.T) {
 			capable := kind == "accept" || kind == "cancel" || kind == "resolved" || kind == "local" || kind == "racing" || kind == "racing-after-resolve" || kind == "racing-after-next" || kind == "network"
 			if update.Pending == nil || update.Evidence.Capability.StructuredApprovalSupported != capable {
 				t.Fatalf("bad capability: %+v", update)
+			}
+			if kind == "long-safe" {
+				if early := client.GetPendingRequest(); early == nil || early.ReasonCode != "executor_turn_unverified" || len(early.AvailableDecisions) != 0 {
+					t.Fatal("approval available before turn acknowledgement")
+				}
+				serverSend(t, upstream, fixtureTurnReply())
+				forward(notif("test/barrier", map[string]string{}))
 			}
 			if kind == "long-safe" || kind == "long-no-decisions" || exactReject {
 				detail := client.GetPendingRequest()
