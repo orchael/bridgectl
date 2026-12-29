@@ -122,6 +122,14 @@ func TestConsoleProviderIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			foreign := p
+			foreign.ThreadID = "unrelated"
+			for _, method := range []string{methodItemCommandExecApproval, methodItemToolRequestUserInput, "mcpServer/elicitation/request"} {
+				c.directPendingLocked(envelope{Method: method, ID: mustJSON(55), Params: mustJSON(foreign)})
+				if current, e := c.LocalReview("session"); e != nil || current != r {
+					t.Fatal("foreign thread erased review")
+				}
+			}
 			var events []bridge.AgentEvent
 			c.eventSink = func(e bridge.AgentEvent) error { events = append(events, e); return nil }
 			results := make(chan error, 2)
@@ -223,5 +231,24 @@ func TestConsoleReviewLateReceipt(t *testing.T) {
 				t.Fatal("late receipt cleared replacement")
 			}
 		}
+	}
+}
+
+func TestConsoleReviewForeignThread(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "")
+	c, p := fixtureEnvironment()
+	fixtureCapture(c, p)
+	before, err := c.LocalReview("session")
+	if err != nil || before.Parameters == "" {
+		t.Fatal("missing initial review")
+	}
+	p.ThreadID = "foreign"
+	frame := envelope{Method: methodItemCommandExecApproval, ID: mustJSON(43), Params: mustJSON(p)}
+	if !c.foreignRequestLocked(frame) {
+		t.Fatal("foreign request passed reader filter")
+	}
+	c.directPendingLocked(frame)
+	if after, e := c.LocalReview("session"); e != nil || after != before {
+		t.Fatal("foreign request replaced review")
 	}
 }

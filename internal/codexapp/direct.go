@@ -99,13 +99,14 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 			c.mu.Unlock()
 			continue
 		}
+		if c.foreignRequestLocked(env) {
+			c.mu.Unlock()
+			continue
+		}
 		turnChanged := c.observeActivityLocked(env)
 		interaction, emit := handleMessage(&c.state, env, slog.Default())
 		if !emit && turnChanged && c.state.status.Type != "" {
 			interaction, emit = statusToInteraction(&c.state, c.state.status), true
-		}
-		if len(env.ID) > 0 && env.Method != "" {
-			c.localReview = nil
 		}
 		if env.Method == "serverRequest/resolved" && !bridge.ValidReviewJSON(data) {
 			c.localReview = nil
@@ -198,7 +199,22 @@ func (c *ResponseClient) directRPCResultLocked(env envelope, updates chan bridge
 	}
 }
 
+// Filter before both the interaction observer and pending-request mutation.
+// Only an unambiguous, explicit foreign thread can be ignored safely.
+func (c *ResponseClient) foreignRequestLocked(env envelope) bool {
+	if env.Method == "" || len(env.ID) == 0 {
+		return false
+	}
+	var identity struct {
+		ThreadID string `json:"threadId"`
+	}
+	return json.Unmarshal(env.Params, &identity) == nil && identity.ThreadID != "" && identity.ThreadID != c.state.threadID && bridge.ValidReviewJSON(env.Params)
+}
+
 func (c *ResponseClient) directPendingLocked(env envelope) {
+	if c.foreignRequestLocked(env) {
+		return
+	}
 	if len(env.ID) > 0 && env.Method != "" {
 		// New requests never inherit an earlier submission, even for a tool
 		// without a response adapter. Outstanding receipts are independent.
