@@ -135,6 +135,10 @@ make install-dev-wrapper
 export PATH="$HOME/.local/bin:$PATH"
 bridgectl-dev --version
 bridgectl-dev login --no-browser         # follow the DEV authorization link
+# Sign in to Codex in the isolated provider home, not the installed profile.
+dev_home="$PWD/.dev/launcher/home"
+env -i PATH="$PATH" TERM="${TERM:-dumb}" HOME="$dev_home" \
+    XDG_CONFIG_HOME="$dev_home/.config" CODEX_HOME="$dev_home/.codex" codex login
 bridgectl-dev server start --direct      # foreground, from the checkout
 # In another terminal with the same PATH:
 bridgectl-dev server status
@@ -156,7 +160,7 @@ Use trusted builds only. Path checks cannot authenticate binary contents.
 
 The launcher reuses the DEV template from `make dev-login` with a separate
 ignored `.dev/launcher/` profile to keep existing Make sessions independent.
-It seeds `state/bridge.yaml` before first use, targets `https://bridge.orchael.dev`
+It serializes profile preparation, seeds `state/bridge.yaml` before first use, targets `https://bridge.orchael.dev`
 and uses a private home, config and socket. Keep this profile private. Sign in
 to providers separately using the DEV home instead of importing credentials.
 Only PATH, terminal and locale settings pass through, plus an explicit
