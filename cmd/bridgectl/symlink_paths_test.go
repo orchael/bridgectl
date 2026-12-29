@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +57,52 @@ func TestBrewOwnsBinary(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := brewOwnsBinary(tt.prefix, tt.binary); got != tt.want {
 				t.Fatalf("brewOwnsBinary(%q, %q) = %v, want %v", tt.prefix, tt.binary, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPackageManagerForBinary(t *testing.T) {
+	prefix, _ := symlinkedDir(t)
+	cask := filepath.Join(prefix, "Caskroom", "bridgectl", "2.0.0", "bridgectl")
+	tests := []struct {
+		name, script, binary, want string
+		wantErr                    []string
+	}{
+		{
+			name:   "cask binary while brew list fails",
+			script: "[ \"$1\" = --prefix ] || exit 1\necho '" + prefix + "'\n",
+			binary: cask,
+			want:   "brew",
+		},
+		{
+			name:    "failed prefix probe is reported",
+			script:  "echo 'brew is broken' >&2\nexit 1\n",
+			binary:  cask,
+			wantErr: []string{"brew --prefix", "exit status 1", "brew is broken"},
+		},
+		{
+			name:    "binary outside the Caskroom",
+			script:  "echo '" + prefix + "'\n",
+			binary:  filepath.Join(prefix, "bin", "bridgectl"),
+			wantErr: []string{"not managed by apt or Homebrew"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "brew"), []byte("#!/bin/sh\n"+tt.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			got, err := packageManagerForBinary(context.Background(), tt.binary)
+			if got != tt.want || (err != nil) != (len(tt.wantErr) > 0) {
+				t.Fatalf("packageManagerForBinary = %q, %v; want %q", got, err, tt.want)
+			}
+			for _, text := range tt.wantErr {
+				if !strings.Contains(err.Error(), text) {
+					t.Errorf("error %q does not mention %q", err, text)
+				}
 			}
 		})
 	}

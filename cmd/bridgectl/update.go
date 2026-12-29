@@ -110,6 +110,12 @@ func installedPackageManager(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return packageManagerForBinary(ctx, resolved)
+}
+
+// packageManagerForBinary reports which package manager owns the
+// symlink-resolved binary.
+func packageManagerForBinary(ctx context.Context, resolved string) (string, error) {
 	if _, err := exec.LookPath("dpkg-query"); err == nil {
 		out, err := updateOutput(ctx, "dpkg-query", "-S", resolved)
 		if err == nil && aptOwnsBinary(out) {
@@ -117,12 +123,18 @@ func installedPackageManager(ctx context.Context) (string, error) {
 		}
 	}
 	if _, err := exec.LookPath("brew"); err == nil {
-		out, err := updateOutput(ctx, "brew", "list", "--cask", "--versions", "bridgectl")
-		if err == nil && strings.HasPrefix(out, "bridgectl ") {
-			prefix, err := updateOutput(ctx, "brew", "--prefix")
-			if err == nil && brewOwnsBinary(prefix, resolved) {
-				return "brew", nil
+		// The Caskroom path alone proves ownership. `brew list` is slower, and
+		// its failures would misreport a cask install as unmanaged.
+		prefix, err := updateOutput(ctx, "brew", "--prefix")
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+				err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exitErr.Stderr))
 			}
+			return "", fmt.Errorf("check whether Homebrew manages %s: brew --prefix: %w", resolved, err)
+		}
+		if brewOwnsBinary(prefix, resolved) {
+			return "brew", nil
 		}
 	}
 	return "", fmt.Errorf("this bridgectl binary is not managed by apt or Homebrew: %s", resolved)
@@ -345,7 +357,7 @@ func updateSelfWithManager(cmd *cobra.Command, manager, requested string) error 
 			if err := checkLaunchAgentSupportsVersion(target); err != nil {
 				return err
 			}
-			if err := installVersionedBrewCask(cmd, target); err != nil {
+			if err := keepLaunchAgentPlist(func() error { return installVersionedBrewCask(cmd, target) }); err != nil {
 				return err
 			}
 			if err := refreshLaunchAgentAfterBrew(cmd); err != nil {
@@ -367,7 +379,10 @@ func updateSelfWithManager(cmd *cobra.Command, manager, requested string) error 
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Homebrew reports bridgectl %s is current (tap version %s).\n", installed, available)
 			return nil
 		}
-		if _, err := runUpdateCommand(ctx, cmd, "brew", "upgrade", "--cask", "orchael/bridgectl/bridgectl"); err != nil {
+		if err := keepLaunchAgentPlist(func() error {
+			_, err := runUpdateCommand(ctx, cmd, "brew", "upgrade", "--cask", "orchael/bridgectl/bridgectl")
+			return err
+		}); err != nil {
 			return err
 		}
 		if err := refreshLaunchAgentAfterBrew(cmd); err != nil {
@@ -467,6 +482,41 @@ func checkLaunchAgentSupportsVersion(target string) error {
 		return nil
 	}
 	return fmt.Errorf("bridgectl %s cannot run the installed launch agent, which starts the server with --direct (added in %s). Choose %s or newer, or remove the agent first with bridgectl server uninstall-agent", target, launchAgentDirectMinVersion, launchAgentDirectMinVersion)
+}
+
+// keepLaunchAgentPlist runs a Homebrew install and puts the launch agent plist
+// back if the install removed it. The cask's `uninstall launchctl:` step also
+// runs on upgrade, and it deletes the plist as well as booting the agent out.
+// The plist is restored even when the install fails, so the user's settings
+// survive.
+func keepLaunchAgentPlist(install func() error) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	plistPath := launchAgentPlistPath(home)
+	info, err := os.Lstat(plistPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return install()
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("launch agent plist is not a regular file: %s", plistPath)
+	}
+	plist, err := os.ReadFile(plistPath)
+	if err != nil {
+		return err
+	}
+	installErr := install()
+	if _, err := os.Lstat(plistPath); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(installErr, err)
+	}
+	if err := os.WriteFile(plistPath, plist, info.Mode().Perm()); err != nil {
+		return errors.Join(installErr, fmt.Errorf("restore launch agent plist: %w", err))
+	}
+	return installErr
 }
 
 func refreshLaunchAgentAfterBrew(cmd *cobra.Command) error {
