@@ -309,11 +309,6 @@ func TestCompletionStreamRetention(t *testing.T) {
 	if replayed.Sequence != ref.Sequence {
 		t.Fatal("pinned identity forgotten")
 	}
-	changed := e
-	changed.Payload = map[string]string{"status": "completed", "result": "changed"}
-	if _, err := s.AppendAgentEvent(changed); !errors.Is(err, ErrAgentEventConflict) {
-		t.Fatal("changed pinned payload accepted", err)
-	}
 	result, err := stream.Result(ctx, ref)
 	if err != nil || result.Status != "completed" || result.Gap || result.TaskID != e.TaskID || result.PromptID != e.PromptID || result.TurnID != e.TurnID || result.Text != "" || result.LastSequence != normal.LastSequence {
 		t.Fatal("lost result after rollover", err)
@@ -508,7 +503,7 @@ func (p *commitBarrier) Current(ctx context.Context, b CompletionBinding, g uint
 }
 
 func TestCompletionWaitFences(t *testing.T) {
-	for _, action := range []string{"reconnect", "revoke", "close"} {
+	for _, action := range []string{"reconnect", "revoke", "close", "unsignaled revoke"} {
 		t.Run(action, func(t *testing.T) {
 			s, p, e := commitFixture(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -527,6 +522,18 @@ func TestCompletionWaitFences(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 			switch action {
+			case "unsignaled revoke":
+				// Model the interval after publication but before OnCommit.
+				err = s.db.Update(func(tx *bolt.Tx) error {
+					bucket := tx.Bucket(commitBucket)
+					r, err := readCommit(bucket)
+					if err != nil {
+						return err
+					}
+					r.Revoked = true
+					return saveCommit(bucket, r)
+				})
+				defer s.commits.notify()
 			case "reconnect":
 				attachCommit(t, s, p, 2)
 			case "revoke":
@@ -648,6 +655,48 @@ func TestCompletionPromptRejection(t *testing.T) {
 				}
 				if err := stream.Acknowledge(ctx, ref, CompletionHandoff); !errors.Is(err, ErrCompletionGap) {
 					t.Fatal("rejected ACK", err)
+				}
+			}
+		})
+	}
+}
+
+func TestCompletionConflictingReplay(t *testing.T) {
+	for _, kind := range []string{"ordinary", "evicted", "changed payload"} {
+		t.Run(kind, func(t *testing.T) {
+			s, p, e := commitFixture(t)
+			path := s.db.Path()
+			stream := attachCommit(t, s, p, 1)
+			first := appendCommit(t, s, e)
+			ref := CompletionReference{e.SessionID, e.EventID, first.Sequence}
+			if kind != "ordinary" {
+				for range agentEventRetention {
+					appendCommit(t, s, AgentEvent{SessionID: e.SessionID, Provider: "codex", Source: "provider", Type: "assistant.message"})
+				}
+			}
+			if kind == "changed payload" {
+				e.Payload = map[string]string{"status": "completed", "result": "changed"}
+			} else {
+				e.Type = "turn.failed"
+				e.Payload = nil
+			}
+			if _, err := s.AppendAgentEvent(e); !errors.Is(err, ErrAgentEventConflict) {
+				t.Fatal("conflict", err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openCommitDB(t, path)
+			stream = attachCommit(t, s, p, 2)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, wait := stream.Wait(ctx)
+			_, proof := stream.Proof(ctx, ref, 0)
+			_, result := stream.Result(ctx, ref)
+			ack := stream.Acknowledge(ctx, ref, CompletionHandoff)
+			for _, err := range []error{wait, proof, result, ack} {
+				if !errors.Is(err, ErrCompletionGap) {
+					t.Fatal("conflicting replay did not fence access", err)
 				}
 			}
 		})

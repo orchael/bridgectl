@@ -227,9 +227,16 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 	event.Payload = identity.Payload
 	digest := sha256.Sum256(canonical)
 	idKey := []byte(event.SessionID + "/" + event.EventID)
-	var ledgerConflict bool
+	var committedConflict error
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		events, ids, metas := tx.Bucket(agentEventsBucket), tx.Bucket(agentEventIDsBucket), tx.Bucket(agentEventMetaBucket)
+		// Check the pin first so eviction cannot change conflict handling.
+		if matched, conflict, err := s.restorePinnedIdentity(tx, &event, digest); matched || err != nil {
+			if conflict {
+				committedConflict = ErrAgentEventConflict
+			}
+			return err
+		}
 		if previous := ids.Get(idKey); previous != nil {
 			var ref struct {
 				Sequence uint64 `json:"sequence"`
@@ -251,9 +258,6 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 			}
 			event = old
 			return nil
-		}
-		if duplicate, err := restorePinnedIdentity(tx, &event, digest); err != nil || duplicate {
-			return err
 		}
 		var meta eventMeta
 		if raw := metas.Get([]byte(event.SessionID)); raw != nil && json.Unmarshal(raw, &meta) != nil {
@@ -309,15 +313,15 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 			if errors.Is(err, ErrPromptConflict) && invalidated {
 				// Preserve the prior ledger outcome, but commit the contradictory
 				// journal evidence and its gap before reporting the conflict.
-				ledgerConflict = true
+				committedConflict = ErrPromptConflict
 				return nil
 			}
 			return err
 		}
 		return nil
 	})
-	if err == nil && ledgerConflict {
-		err = ErrPromptConflict
+	if err == nil {
+		err = committedConflict
 	}
 	return event, err
 }

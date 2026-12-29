@@ -279,21 +279,26 @@ func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
 
 // The ordinary ID index rolls off with the normal journal. Keep exactly
 // one identity through the grant lifetime without storing its payload.
-func restorePinnedIdentity(tx *bolt.Tx, e *AgentEvent, digest [32]byte) (bool, error) {
+func (store *BoltSessionStore) restorePinnedIdentity(tx *bolt.Tx, e *AgentEvent, digest [32]byte) (matched, conflict bool, err error) {
 	bucket := tx.Bucket(commitBucket)
 	if bucket == nil {
-		return false, nil
+		return false, false, nil
 	}
 	r, err := readCommit(bucket)
 	if err != nil || r.Ref.Sequence == 0 || r.Ref.Session != e.SessionID || r.Ref.Event != e.EventID ||
 		time.Now().Unix() >= r.Binding.ExpiresUnix {
-		return false, nil
+		return false, false, nil
 	}
 	if r.Digest != digest {
-		return false, ErrAgentEventConflict
+		if !r.Gap && !r.Revoked && r.Phase != CompletionAccepted {
+			r.Gap = true
+			tx.OnCommit(store.commits.notify)
+			return true, true, saveCommit(bucket, r)
+		}
+		return true, true, nil
 	}
 	e.Sequence, e.Timestamp = r.Ref.Sequence, r.Occurred
-	return true, nil
+	return true, false, nil
 }
 
 // Called inside the journal's write transaction. OnCommit can only signal
@@ -388,12 +393,25 @@ func (s *CompletionStream) Wait(ctx context.Context) (CompletionReference, error
 			if !s.current(ctx) {
 				return CompletionReference{}, ErrCompletionDenied
 			}
-			select {
-			case <-changed:
-				continue // generation, gap, receipt, revocation or close during validation
-			default:
-				return ref, nil
+			// Bolt publishes state before OnCommit signals. The channel
+			// wakes sleeping readers but cannot fence this return.
+			err = s.store.db.View(func(tx *bolt.Tx) error {
+				r, err := s.state(tx)
+				if err != nil {
+					return err
+				}
+				if r.Phase != "" {
+					return ErrCompletionHandedOff
+				}
+				if r.Ref != ref {
+					return ErrCompletionGap
+				}
+				return nil
+			})
+			if err != nil {
+				return CompletionReference{}, err
 			}
+			return ref, nil
 		}
 		select {
 		case <-changed:
