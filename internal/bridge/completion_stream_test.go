@@ -176,7 +176,7 @@ func TestCompletionStreamCommitBoundary(t *testing.T) {
 	if err := s.db.Update(func(tx *bolt.Tx) error {
 		e.Sequence = 1
 		e.Timestamp = time.Now()
-		if err := s.recordCompletion(tx, e); err != nil {
+		if err := s.recordCompletion(tx, e, [32]byte{}); err != nil {
 			return err
 		}
 		return rollback
@@ -303,6 +303,19 @@ func TestCompletionStreamRetention(t *testing.T) {
 	if err != nil || !normal.Gap || normal.OldestSequence != 2 {
 		t.Fatal("ordinary retention changed", err)
 	}
+	replayed := appendCommit(t, s, e)
+	if replayed.Sequence != ref.Sequence {
+		t.Fatal("pinned identity forgotten")
+	}
+	changed := e
+	changed.Payload = map[string]string{"status": "completed", "result": "changed"}
+	if _, err := s.AppendAgentEvent(changed); !errors.Is(err, ErrAgentEventConflict) {
+		t.Fatal("changed pinned payload accepted", err)
+	}
+	result, err := stream.Result(ctx, ref)
+	if err != nil || result.Status != "completed" || result.Gap || result.TaskID != e.TaskID || result.PromptID != e.PromptID || result.TurnID != e.TurnID || result.Text != "" || result.LastSequence != normal.LastSequence {
+		t.Fatal("lost result after rollover", err)
+	}
 	var cursor uint64
 	for cursor < normal.LastSequence {
 		page, err := stream.Proof(ctx, ref, cursor)
@@ -327,4 +340,204 @@ func TestCompletionStreamRetention(t *testing.T) {
 		t.Fatal("overflow hidden", err)
 	}
 	appendCommit(t, s, noise)
+}
+
+func TestCompletionStreamStartAndExpiry(t *testing.T) {
+	ctx := t.Context()
+	s, p, e := commitFixture(t)
+	for _, seconds := range []int64{-1, 7200} {
+		other := *p
+		other.binding.ExpiresUnix = time.Now().Unix() + seconds
+		if _, err := s.OpenCompletionStream(ctx, other.binding, 1, &other); err == nil {
+			t.Fatal("unbounded scope")
+		}
+	}
+	started := e
+	started.EventID = uuid.NewString()
+	started.Type = "turn.started"
+	started.Payload = nil
+	appendCommit(t, s, started)
+	p.binding.After = 2
+	if _, err := s.OpenCompletionStream(ctx, p.binding, 1, p); !errors.Is(err, ErrCompletionGap) {
+		t.Fatal("cursor ahead of journal", err)
+	}
+	p.binding.After = 0
+	stream := attachCommit(t, s, p, 1)
+	appendCommit(t, s, e)
+	ref, err := stream.Wait(ctx)
+	if err != nil || ref.Sequence != 2 {
+		t.Fatal("wrong history boundary", err)
+	}
+	proof, err := stream.Proof(ctx, ref, 0)
+	if err != nil || len(proof.Events) != 2 || proof.Events[0].Type != "turn.started" {
+		t.Fatal("missing history", err)
+	}
+	// Model an expired persisted grant without sleeping or changing a host clock.
+	if err := s.db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(commitBucket)
+		r, err := readCommit(bucket)
+		if err != nil {
+			return err
+		}
+		r.Binding.ExpiresUnix = time.Now().Unix() - 1
+		return saveCommit(bucket, r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Result(ctx, ref); err == nil {
+		t.Fatal("expired proof")
+	}
+	started.EventID = uuid.NewString()
+	appendCommit(t, s, started)
+	if err := s.db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket(commitBucket) != nil {
+			return errors.New("expired pin retained")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompletionStreamConflict(t *testing.T) {
+	s, p, e := commitFixture(t)
+	stream := attachCommit(t, s, p, 1)
+	appendCommit(t, s, e)
+	e.EventID = uuid.NewString()
+	appendCommit(t, s, e)
+	if _, err := stream.Wait(t.Context()); !errors.Is(err, ErrCompletionGap) {
+		t.Fatal("second terminal accepted", err)
+	}
+}
+
+func TestCompletionConflictSurvivesReopen(t *testing.T) {
+	for _, kind := range []string{"turn.failed", "turn.interrupted"} {
+		t.Run(kind, func(t *testing.T) {
+			s, p, e := commitFixture(t)
+			path := s.db.Path()
+			stream := attachCommit(t, s, p, 1)
+			appendCommit(t, s, e)
+			ref, err := stream.Wait(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Type = kind
+			e.EventID = uuid.NewString()
+			e.Payload = nil
+			if _, err := s.AppendAgentEvent(e); !errors.Is(err, ErrPromptConflict) {
+				t.Fatal("ledger conflict not reported", err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openCommitDB(t, path)
+			stream = attachCommit(t, s, p, 2)
+			if _, err := stream.Wait(t.Context()); !errors.Is(err, ErrCompletionGap) {
+				t.Fatal("replayed conflicting completion", err)
+			}
+			if _, err := stream.Proof(t.Context(), ref, 0); !errors.Is(err, ErrCompletionGap) {
+				t.Fatal("exposed conflicting proof", err)
+			}
+			page, err := s.LoadAgentEvents(e.SessionID, 0, 2)
+			if err != nil || len(page.Events) != 2 || page.Events[1].Type != kind {
+				t.Fatal("lost conflict evidence", err)
+			}
+			prompt, err := s.GetAgentPrompt(e.SessionID, e.PromptID)
+			if err != nil || prompt.Status != "completed" {
+				t.Fatal("prompt overwritten", err)
+			}
+		})
+	}
+}
+
+func TestCompletionAcceptedRetryAfterEviction(t *testing.T) {
+	s, p, e := commitFixture(t)
+	stream := attachCommit(t, s, p, 1)
+	first := appendCommit(t, s, e)
+	ref, err := stream.Wait(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []CompletionPhase{CompletionHandoff, CompletionAccepted} {
+		if err := stream.Acknowledge(t.Context(), ref, phase); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range agentEventRetention {
+		appendCommit(t, s, AgentEvent{SessionID: e.SessionID, Provider: "codex", Source: "provider", Type: "assistant.message"})
+	}
+	path := s.db.Path()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openCommitDB(t, path)
+	if retry := appendCommit(t, s, e); retry.Sequence != first.Sequence || !retry.Timestamp.Equal(first.Timestamp) {
+		t.Fatal("accepted identity lost")
+	}
+	if _, err := attachCommit(t, s, p, 2).Wait(t.Context()); !errors.Is(err, ErrCompletionHandedOff) {
+		t.Fatal("accepted reference replayed", err)
+	}
+}
+
+type commitBarrier struct {
+	*syntheticCommitPeer
+	entered, release chan struct{}
+	calls            int
+}
+
+func (p *commitBarrier) Current(ctx context.Context, b CompletionBinding, g uint64) bool {
+	p.calls++
+	// Two checks during Open. Stop Wait after it has read the reference.
+	if p.calls == 4 {
+		close(p.entered)
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return p.syntheticCommitPeer.Current(ctx, b, g)
+}
+
+func TestCompletionWaitFences(t *testing.T) {
+	for _, action := range []string{"reconnect", "revoke", "close"} {
+		t.Run(action, func(t *testing.T) {
+			s, p, e := commitFixture(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			peer := &commitBarrier{syntheticCommitPeer: p, entered: make(chan struct{}), release: make(chan struct{})}
+			stream, err := s.OpenCompletionStream(ctx, p.binding, 1, peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			appendCommit(t, s, e)
+			result := make(chan error, 1)
+			go func() { _, err := stream.Wait(ctx); result <- err }()
+			select {
+			case <-peer.entered:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			switch action {
+			case "reconnect":
+				attachCommit(t, s, p, 2)
+			case "revoke":
+				err = stream.Revoke()
+			case "close":
+				err = s.Close()
+			}
+			close(peer.release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-result:
+				if err == nil || ctx.Err() != nil {
+					t.Fatal("stale delivery or missing wake", err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
 }

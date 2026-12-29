@@ -227,6 +227,7 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 	event.Payload = identity.Payload
 	digest := sha256.Sum256(canonical)
 	idKey := []byte(event.SessionID + "/" + event.EventID)
+	var ledgerConflict bool
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		events, ids, metas := tx.Bucket(agentEventsBucket), tx.Bucket(agentEventIDsBucket), tx.Bucket(agentEventMetaBucket)
 		if previous := ids.Get(idKey); previous != nil {
@@ -250,6 +251,9 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 			}
 			event = old
 			return nil
+		}
+		if duplicate, err := restorePinnedIdentity(tx, &event, digest); err != nil || duplicate {
+			return err
 		}
 		var meta eventMeta
 		if raw := metas.Get([]byte(event.SessionID)); raw != nil && json.Unmarshal(raw, &meta) != nil {
@@ -293,17 +297,27 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 		if err := metas.Put([]byte(event.SessionID), encoded); err != nil {
 			return err
 		}
-		if err := s.recordCompletion(tx, event); err != nil {
+		if err := s.recordCompletion(tx, event, digest); err != nil {
 			return err
 		}
 		if outcome := agentPromptOutcome(event); outcome != "" {
 			if outcome == "delivery_unknown" {
 				return markAgentPromptUnknownTx(tx, event.SessionID, event.PromptID, event.Payload["code"])
 			}
-			return completeAgentPromptTx(tx, event.SessionID, event.PromptID, outcome, event.TurnID, true)
+			err := completeAgentPromptTx(tx, event.SessionID, event.PromptID, outcome, event.TurnID, true)
+			if errors.Is(err, ErrPromptConflict) && conflictingCompletion(tx, event) {
+				// Preserve the prior ledger outcome, but commit the contradictory
+				// journal evidence and its gap before reporting the conflict.
+				ledgerConflict = true
+				return nil
+			}
+			return err
 		}
 		return nil
 	})
+	if err == nil && ledgerConflict {
+		err = ErrPromptConflict
+	}
 	return event, err
 }
 

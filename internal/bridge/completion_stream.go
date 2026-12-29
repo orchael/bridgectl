@@ -62,6 +62,8 @@ type completionState struct {
 	Generation   uint64
 	Last         uint64
 	Ref          CompletionReference
+	Digest       [32]byte
+	Occurred     time.Time
 	Phase        CompletionPhase
 	Gap, Revoked bool
 }
@@ -214,6 +216,13 @@ func (store *BoltSessionStore) OpenCompletionStream(ctx context.Context, b Compl
 	return s, nil
 }
 
+func (b CompletionBinding) matchesTerminal(e AgentEvent) bool {
+	return e.SessionID == b.Session && e.TurnID == b.Turn && e.Type == "turn.completed" &&
+		e.Provider == "codex" && e.Source == "provider" && e.Verification == "native_provider" &&
+		e.Payload["status"] == "completed" && e.TaskID == b.Task && e.PromptID == b.Prompt &&
+		commitUUID(e.EventID) && !e.Timestamp.IsZero()
+}
+
 // Keep only the proof projection, never text, commands, requests or answers.
 // A bounded independent pin keeps the ordinary journal's visibility unchanged.
 func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
@@ -223,7 +232,7 @@ func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
 		r.Gap = true
 		return nil
 	}
-	status := e.Payload["status"]
+	native := b.matchesTerminal(e)
 	e.Payload = nil
 	e.RequestID = ""
 	if e.TurnID == b.Turn {
@@ -233,8 +242,7 @@ func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
 			return nil
 		}
 		if e.Type == "turn.completed" {
-			if r.Ref.Sequence != 0 || e.Provider != "codex" || e.Source != "provider" || e.Verification != "native_provider" ||
-				status != "completed" || e.TaskID != b.Task || e.PromptID != b.Prompt || !commitUUID(e.EventID) || e.Timestamp.IsZero() {
+			if r.Ref.Sequence != 0 || !native {
 				r.Gap = true
 				return nil
 			}
@@ -258,9 +266,37 @@ func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
 	return proof.Put(chunkKey(b.Session, e.Sequence), data)
 }
 
+// The ordinary ID index rolls off with the normal journal. Keep exactly
+// one identity through the grant lifetime without storing its payload.
+func restorePinnedIdentity(tx *bolt.Tx, e *AgentEvent, digest [32]byte) (bool, error) {
+	bucket := tx.Bucket(commitBucket)
+	if bucket == nil {
+		return false, nil
+	}
+	r, err := readCommit(bucket)
+	if err != nil || r.Ref.Sequence == 0 || r.Ref.Session != e.SessionID || r.Ref.Event != e.EventID ||
+		time.Now().Unix() >= r.Binding.ExpiresUnix {
+		return false, nil
+	}
+	if r.Digest != digest {
+		return false, ErrAgentEventConflict
+	}
+	e.Sequence, e.Timestamp = r.Ref.Sequence, r.Occurred
+	return true, nil
+}
+
+func conflictingCompletion(tx *bolt.Tx, e AgentEvent) bool {
+	if e.Type != "turn.failed" && e.Type != "turn.interrupted" {
+		return false
+	}
+	r, err := readCommit(tx.Bucket(commitBucket))
+	return err == nil && r.Gap && r.Ref.Sequence != 0 && r.Binding.Session == e.SessionID &&
+		r.Binding.Turn == e.TurnID && r.Binding.Prompt == e.PromptID && r.Binding.Task == e.TaskID
+}
+
 // Called inside the journal's write transaction. OnCommit can only signal
 // after Bolt commits the event, prompt outcome and reference together.
-func (store *BoltSessionStore) recordCompletion(tx *bolt.Tx, e AgentEvent) error {
+func (store *BoltSessionStore) recordCompletion(tx *bolt.Tx, e AgentEvent, digest [32]byte) error {
 	bucket := tx.Bucket(commitBucket)
 	if bucket == nil {
 		return nil
@@ -280,6 +316,10 @@ func (store *BoltSessionStore) recordCompletion(tx *bolt.Tx, e AgentEvent) error
 	if err := r.record(bucket, e); err != nil {
 		return err
 	}
+	if r.Ref != before {
+		r.Digest = digest
+		r.Occurred = e.Timestamp
+	}
 	if r.Gap || r.Ref != before {
 		tx.OnCommit(store.commits.notify)
 	}
@@ -294,6 +334,24 @@ func (s *CompletionStream) state(tx *bolt.Tx) (completionState, error) {
 	if r.Gap {
 		return r, ErrCompletionGap
 	}
+	if r.Phase != CompletionAccepted {
+		var meta eventMeta
+		raw := tx.Bucket(agentEventMetaBucket).Get([]byte(s.binding.Session))
+		if (raw != nil && json.Unmarshal(raw, &meta) != nil) || meta.Last != r.Last {
+			return r, ErrCompletionGap
+		}
+		if r.Ref.Sequence != 0 {
+			proof := tx.Bucket(commitBucket).Bucket(commitProofKey)
+			var terminal AgentEvent
+			if proof == nil || json.Unmarshal(proof.Get(chunkKey(s.binding.Session, r.Ref.Sequence)), &terminal) != nil ||
+				r.Ref.Session != s.binding.Session || r.Ref.Sequence <= s.binding.After || r.Ref.Sequence > r.Last ||
+				terminal.Sequence != r.Ref.Sequence || terminal.EventID != r.Ref.Event || !terminal.Timestamp.Equal(r.Occurred) ||
+				!s.binding.matchesTerminal(terminal) {
+				return r, ErrCompletionGap
+			}
+		}
+	}
+
 	return r, nil
 }
 
@@ -327,7 +385,12 @@ func (s *CompletionStream) Wait(ctx context.Context) (CompletionReference, error
 			if !s.current(ctx) {
 				return CompletionReference{}, ErrCompletionDenied
 			}
-			return ref, nil
+			select {
+			case <-changed:
+				continue // generation, gap, receipt, revocation or close during validation
+			default:
+				return ref, nil
+			}
 		}
 		select {
 		case <-changed:
@@ -335,6 +398,56 @@ func (s *CompletionStream) Wait(ctx context.Context) (CompletionReference, error
 			return CompletionReference{}, ctx.Err()
 		}
 	}
+}
+
+// A receipt, disconnect or revocation can race the external authority
+// check. Revalidate durable state after that check without holding Bolt
+// locks while calling the adapter.
+func (s *CompletionStream) readable(ctx context.Context, ref CompletionReference) bool {
+	if !s.current(ctx) {
+		return false
+	}
+	return s.store.db.View(func(tx *bolt.Tx) error {
+		r, err := s.state(tx)
+		if err != nil || r.Ref != ref || r.Phase == CompletionAccepted {
+			return ErrCompletionDenied
+		}
+		return nil
+	}) == nil
+}
+
+// Result returns the correlation-only projection for the authorized
+// readback adapter. The receiver still has to verify every proof page.
+func (s *CompletionStream) Result(ctx context.Context, ref CompletionReference) (AgentTurnResult, error) {
+	if !s.current(ctx) || ref.Sequence == 0 {
+		return AgentTurnResult{}, ErrCompletionDenied
+	}
+	var result AgentTurnResult
+	err := s.store.db.View(func(tx *bolt.Tx) error {
+		r, err := s.state(tx)
+		if err != nil {
+			return err
+		}
+		if r.Phase == CompletionAccepted || r.Ref != ref {
+			return ErrCompletionDenied
+		}
+		var prompt AgentPrompt
+		b := s.binding
+		if json.Unmarshal(tx.Bucket(agentPromptsBucket).Get(promptKey(b.Session, b.Prompt)), &prompt) != nil ||
+			prompt.SessionID != b.Session || prompt.PromptID != b.Prompt || prompt.TaskID != b.Task ||
+			prompt.TurnID != b.Turn || prompt.Status != "completed" {
+			return ErrCompletionGap
+		}
+		result = AgentTurnResult{SessionID: b.Session, TurnID: b.Turn, TaskID: b.Task, PromptID: b.Prompt, Status: prompt.Status, LastSequence: r.Last}
+		return nil
+	})
+	if err != nil {
+		return AgentTurnResult{}, err
+	}
+	if !s.readable(ctx, ref) {
+		return AgentTurnResult{}, ErrCompletionDenied
+	}
+	return result, nil
 }
 
 // Proof provides the pinned metadata for authorized readback only. The
@@ -371,7 +484,7 @@ func (s *CompletionStream) Proof(ctx context.Context, ref CompletionReference, a
 	if err != nil {
 		return AgentEventPage{}, err
 	}
-	if !s.current(ctx) {
+	if !s.readable(ctx, ref) {
 		return AgentEventPage{}, ErrCompletionDenied
 	}
 	return page, nil
