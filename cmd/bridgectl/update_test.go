@@ -349,6 +349,72 @@ func TestReplaceLaunchAgentProgramPreservesOtherSettings(t *testing.T) {
 	}
 }
 
+// The cask's `uninstall launchctl:` step deletes the plist during an upgrade.
+func TestUpdateSelfBrewKeepsLaunchAgentPlist(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink and shell fixture")
+	}
+	for _, tc := range []struct {
+		name, upgradeExit, wantProgram string
+		wantErr                        bool
+	}{
+		{"upgrade succeeds", "0", "new", false},
+		{"upgrade fails", "1", "old", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			programs := map[string]string{
+				"old": "/old/Caskroom/bridgectl/1.5.0/bridgectl",
+				"new": filepath.Join(root, "Caskroom", "bridgectl", "1.6.0", "bridgectl"),
+			}
+			plistPath := launchAgentPlistPath(root)
+			for _, dir := range []string{filepath.Dir(programs["new"]), filepath.Join(root, "bin"), filepath.Dir(plistPath)} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(programs["new"], []byte("new binary"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(programs["new"], filepath.Join(root, "bin", "bridgectl")); err != nil {
+				t.Fatal(err)
+			}
+			plist := "<plist><dict><key>ProgramArguments</key><array><string>%s</string></array><key>PATH</key><string>/custom/bin</string></dict></plist>"
+			if err := os.WriteFile(plistPath, []byte(fmt.Sprintf(plist, programs["old"])), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := `#!/bin/sh
+case "$1" in
+  --prefix) echo '` + root + `' ;;
+  info) echo '{"casks":[{"version":"1.6.0","installed":"1.5.0"}]}' ;;
+  outdated) echo bridgectl; exit 1 ;;
+  upgrade) /bin/rm '` + plistPath + `'; exit ` + tc.upgradeExit + ` ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(root, "bin", "brew"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", filepath.Join(root, "bin"))
+			t.Setenv("HOME", root)
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			if err := updateSelfWithManager(cmd, "brew", ""); (err != nil) != tc.wantErr {
+				t.Fatalf("update error = %v, wantErr %t", err, tc.wantErr)
+			}
+			got, err := os.ReadFile(plistPath)
+			if err != nil {
+				t.Fatalf("launch agent plist was not kept: %v", err)
+			}
+			if want := fmt.Sprintf(plist, programs[tc.wantProgram]); string(got) != want {
+				t.Fatalf("plist = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestRefreshLaunchAgentAfterBrewUsesNewCaskPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink and shell fixture")
