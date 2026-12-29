@@ -52,7 +52,7 @@ printf '<%s>' "$0" "${BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS-unset}" "$@"
 STUB
 chmod 700 bin/bridgectl
 # Concurrent first launches must all succeed against the same new profile.
-# A seed has a transient second hard link until staging cleanup is complete.
+# All callers must see the same fully published private configuration.
 pids=()
 for i in {1..24}; do
     "$dest" login > "$tmp/first-$i" 2> "$tmp/first-$i.err" &
@@ -68,7 +68,71 @@ done
 [[ $(find "$state" -mindepth 1 -maxdepth 1 -type d | wc -l) == 0 ]]
 
 cmp config/bridge-repo-dev.yaml "$state/bridge.yaml"
+# Simulate abrupt termination immediately AFTER atomic publication, before
+# TemporaryDirectory cleanup or the lock's finally block. The next launcher
+# must accept the single-link config, not a permanently stranded hard link.
+rm "$state/bridge.yaml"
+set +e
+/usr/bin/python3 -I - "$repo/scripts/bridgectl-dev" <<'PYCRASH'
+import os
+import runpy
+import sys
+
+ns = runpy.run_path(sys.argv[1])
+prepare = ns["prepare"]
+g = prepare.__globals__
+original = g["publish_seed"]
+def crash(seed, config):
+    original(seed, config)
+    os._exit(23)
+g["publish_seed"] = crash
+prepare()
+PYCRASH
+rc=$?
+set -e
+[[ $rc == 23 && $(stat -c %h "$state/bridge.yaml") == 1 ]]
+[[ $("$dest" login) == "<$repo/bin/bridgectl><unset><login>" ]]
+cmp config/bridge-repo-dev.yaml "$state/bridge.yaml"
+
+# Force one entry to disappear exactly as lstat is called. This models the
+# concurrent daemon deletion without timing-dependent loops.
+/usr/bin/python3 -I - "$repo/scripts/bridgectl-dev" <<'PYVANISH'
+import runpy
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+ns = runpy.run_path(sys.argv[1])
+prepare = ns["prepare"]
+g = prepare.__globals__
+target = g["STATE"] / "vanishing-test-entry"
+target.write_text("temporary")
+original = Path.lstat
+def vanished(path, *args, **kwargs):
+    if path == target:
+        target.unlink()
+    return original(path, *args, **kwargs)
+with patch.object(Path, "lstat", vanished):
+    prepare()
+assert not target.exists()
+PYVANISH
+
 echo enrolled > "$state/bridge.yaml"
+# A concurrent creator must win without having its enrollment replaced.
+/usr/bin/python3 -I - "$repo/scripts/bridgectl-dev" <<'PYEXISTS'
+import runpy
+import sys
+
+ns = runpy.run_path(sys.argv[1])
+publish = ns["publish_seed"]
+g = publish.__globals__
+seed = g["STATE"] / "no-overwrite-test"
+seed.write_text("would overwrite")
+publish(seed, g["STATE"] / "bridge.yaml")
+assert seed.read_text() == "would overwrite"
+assert (g["STATE"] / "bridge.yaml").read_text() == "enrolled\n"
+seed.unlink()
+PYEXISTS
 echo "$state/server.sock" > "$state/server.addr"
 other="$tmp/another build"
 mkdir -p "$other"
