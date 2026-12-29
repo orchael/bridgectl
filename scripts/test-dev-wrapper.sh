@@ -51,7 +51,22 @@ echo ran >> "$PWD/../executed"
 printf '<%s>' "$0" "${BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS-unset}" "$@"
 STUB
 chmod 700 bin/bridgectl
-[[ $("$dest" login) == "<$repo/bin/bridgectl><unset><login>" ]]
+# Concurrent first launches must all succeed against the same new profile.
+# A seed has a transient second hard link until staging cleanup is complete.
+pids=()
+for i in {1..24}; do
+    "$dest" login > "$tmp/first-$i" 2> "$tmp/first-$i.err" &
+    pids+=("$!")
+done
+for pid in "${pids[@]}"; do
+    wait "$pid"
+done
+for i in {1..24}; do
+    [[ $(cat "$tmp/first-$i") == "<$repo/bin/bridgectl><unset><login>" ]]
+done
+[[ $(stat -c %h "$state/bridge.yaml") == 1 ]]
+[[ $(find "$state" -mindepth 1 -maxdepth 1 -type d | wc -l) == 0 ]]
+
 cmp config/bridge-repo-dev.yaml "$state/bridge.yaml"
 echo enrolled > "$state/bridge.yaml"
 echo "$state/server.sock" > "$state/server.addr"
@@ -71,6 +86,20 @@ reject env BRIDGECTL_DEV_BINARY="$other/bin/bridgectl" "$dest"
 rm "$other/bin/bridgectl"
 ln -s "$HOME/.local/bin/bridgectl" "$other/bin/bridgectl"
 reject env BRIDGECTL_DEV_BINARY="$other/bin/bridgectl" "$dest"
+# The stable profile lock must not point outside the isolated profile.
+lock="$repo/.dev/launcher/.prepare.lock"
+rm "$lock"
+ln -s "$prod/config.yaml" "$lock"
+reject "$dest" login
+rm "$lock"
+ln "$prod/config.yaml" "$lock"
+reject "$dest" login
+rm "$lock"
+touch "$lock"
+chmod 666 "$lock"
+reject "$dest" login
+rm "$lock"
+[[ $(cat "$prod/config.yaml") == sentinel ]]
 echo "$prod/server.sock" > "$state/server.addr"
 reject "$dest" server status
 rm "$state/server.addr" "$state/bridge.yaml"
