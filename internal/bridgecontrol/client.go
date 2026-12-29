@@ -41,6 +41,7 @@ var minIdleReadTimeout = 30 * time.Second
 // enrollment has no control endpoint/credential, per the "no Bridge
 // configuration means no control connection is attempted" invariant.
 type Config struct {
+	Completion                   CompletionHandler
 	AgentInteractionFunc         func(context.Context, string, json.RawMessage) (json.RawMessage, string)
 	AgentInteractionEvidenceFunc func(string, string, string, uint64, string, string, string) (json.RawMessage, string)
 	AgentPromptFunc              func(context.Context, json.RawMessage) (json.RawMessage, string)
@@ -431,10 +432,15 @@ func (c *Client) connectAndServe(parent context.Context) error {
 	conn.SetReadLimit(maxMessageBytes)
 	defer func() { _ = conn.CloseNow() }()
 
-	if err := c.sendHello(parent, conn); err != nil {
+	offer := completionOffer(resp.TLS, c.cfg.Completion)
+	if err := c.sendHello(parent, conn, offer); err != nil {
 		return err
 	}
 	ack, err := c.readHelloAck(parent, conn)
+	if err != nil {
+		return err
+	}
+	scope, key, err := selectedCompletion(resp.TLS, offer, ack)
 	if err != nil {
 		return err
 	}
@@ -453,10 +459,16 @@ func (c *Client) connectAndServe(parent context.Context) error {
 	if heartbeatInterval <= 0 {
 		heartbeatInterval = defaultHeartbeatEvery
 	}
-	return c.serve(parent, conn, heartbeatInterval)
+	var stream *completionStream
+	if key != nil {
+		stream = newCompletionStream(parent, conn, func() bool { return true })
+		defer stream.cancel()
+		go stream.run(c.cfg.Completion, scope, key)
+	}
+	return c.serve(parent, conn, heartbeatInterval, stream)
 }
 
-func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInterval time.Duration) error {
+func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInterval time.Duration, stream *completionStream) error {
 	readErrCh := make(chan error, 1)
 	// idleReadTimeout detects a silently dead connection (e.g. a network
 	// partition or a docker/NAT path black-holing packets) that never
@@ -471,7 +483,7 @@ func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInter
 	if idleReadTimeout < minIdleReadTimeout {
 		idleReadTimeout = minIdleReadTimeout
 	}
-	go c.readLoop(ctx, conn, idleReadTimeout, readErrCh)
+	go c.readLoop(ctx, conn, idleReadTimeout, readErrCh, stream)
 
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
@@ -519,7 +531,10 @@ func (c *Client) serve(ctx context.Context, conn *websocket.Conn, heartbeatInter
 // responding entirely (rather than closing cleanly) is still detected.
 const commandQueueCapacity = 16
 
-func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout time.Duration, errCh chan<- error) {
+func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout time.Duration, errCh chan<- error, stream *completionStream) {
+	if stream != nil {
+		defer stream.cancel()
+	}
 	terminals := &terminalManager{supervisor: c.cfg.TerminalSupervisor, ttl: 15 * time.Second}
 	defer terminals.close()
 	commandCtx, commandCancel := context.WithCancel(ctx)
@@ -548,8 +563,14 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 	commandWorker := startCommandWorker()
 	for {
 		rctx, cancel := context.WithTimeout(ctx, idleTimeout)
-		_, data, err := conn.Read(rctx)
+		typ, data, err := conn.Read(rctx)
 		cancel()
+		if err == nil && typ == websocket.MessageBinary {
+			if stream != nil && stream.offer(data) {
+				continue
+			}
+			err = errCompletionSelection
+		}
 		if err != nil {
 			select {
 			case errCh <- err:
@@ -692,6 +713,9 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, idleTimeout
 			_ = json.Unmarshal(env.Payload, &p)
 			c.cfg.Logger.Warn("bridgecontrol: server error", "code", p.Code, "message", p.Message)
 			if p.ReconcileRequired || p.Code == errCodeRevisionGap {
+				if stream != nil {
+					stream.cancel()
+				}
 				c.scheduleReconcile()
 			}
 		case msgAck:
@@ -818,7 +842,7 @@ func (c *Client) writeEnvelope(ctx context.Context, conn *websocket.Conn, msgTyp
 	return conn.Write(wctx, websocket.MessageText, b)
 }
 
-func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
+func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn, offer *completionHello) error {
 	version := c.cfg.BridgectlVersion
 	if version == "" {
 		version = "dev"
@@ -827,13 +851,16 @@ func (c *Client) sendHello(ctx context.Context, conn *websocket.Conn) error {
 		version = version[:maxBridgectlVersion]
 	}
 	caps, _ := json.Marshal(map[string]bool{"agent_control_interaction_v1": c.canInteract(), "agent_control_read_v1": c.cfg.AgentReadFunc != nil, "agent_control_write_v1": c.cfg.AgentPromptFunc != nil && c.cfg.CommandPath != "", "terminal_session": c.cfg.TerminalSupervisor != nil, "terminal_stream": c.cfg.TerminalSupervisor != nil, "observe_session": c.cfg.ObserveFunc != nil, "send_instruction": c.cfg.InstructionFunc != nil, "interrupt_turn": c.cfg.InterruptFunc != nil || c.cfg.InterruptWithReceiptFunc != nil, "diagnose_session": c.cfg.DiagnoseFunc != nil, "start_session": c.cfg.StartFunc != nil, "stop_session": c.canStop(), "lease_seal": c.canLeaseSeal(), "codex_turn_result": c.cfg.ObserveFunc != nil})
-	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{BridgectlVersion: version, Capabilities: caps})
+	return c.writeEnvelope(ctx, conn, msgHello, helloPayload{Completion: offer, BridgectlVersion: version, Capabilities: caps})
 }
 
 func (c *Client) readHelloAck(ctx context.Context, conn *websocket.Conn) (*helloAckPayload, error) {
 	rctx, cancel := context.WithTimeout(ctx, helloAckTimeout)
 	defer cancel()
-	_, data, err := conn.Read(rctx)
+	typ, data, err := conn.Read(rctx)
+	if err == nil && typ != websocket.MessageText {
+		return nil, errCompletionSelection
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read hello_ack: %w", err)
 	}

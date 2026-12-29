@@ -72,16 +72,18 @@ type envelope struct {
 }
 
 type helloPayload struct {
-	BridgectlVersion string          `json:"bridgectl_version"`
-	Capabilities     json.RawMessage `json:"capabilities,omitempty"`
+	Completion       *completionHello `json:"native_completion,omitempty"`
+	BridgectlVersion string           `json:"bridgectl_version"`
+	Capabilities     json.RawMessage  `json:"capabilities,omitempty"`
 }
 
 type helloAckPayload struct {
-	InstallationID           string `json:"installation_id"`
-	OrganizationID           string `json:"organization_id"`
-	DisplayName              string `json:"display_name"`
-	ProtocolVersion          int    `json:"protocol_version"`
-	HeartbeatIntervalSeconds int    `json:"heartbeat_interval_seconds"`
+	Completion               *completionHello `json:"native_completion,omitempty"`
+	InstallationID           string           `json:"installation_id"`
+	OrganizationID           string           `json:"organization_id"`
+	DisplayName              string           `json:"display_name"`
+	ProtocolVersion          int              `json:"protocol_version"`
+	HeartbeatIntervalSeconds int              `json:"heartbeat_interval_seconds"`
 }
 
 // sessionPayload is both the element type of a session_snapshot's Sessions
