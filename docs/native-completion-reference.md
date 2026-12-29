@@ -30,6 +30,8 @@ support until both ends provide it and the signed proof reads are integrated.
   high-water mark, including sequence positions of unrelated turns. Read in
   pages of 16. This projection excludes text and request material. It must
   be paired with signed native result and journal checks by the receiver.
+  A private UUID/digest index retains replay identity for each proof position
+  until the proof is released. It contains no text or request data.
   Ordinary journal visibility and its 1,024-entry retention stay unchanged.
   A missing interval, conflicting terminal, upstream gap or overflow beyond
   2,048 entries fails closed. Reconcile explicitly. Never infer success.

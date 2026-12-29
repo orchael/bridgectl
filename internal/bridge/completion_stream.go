@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -199,7 +200,18 @@ func (store *BoltSessionStore) OpenCompletionStream(ctx context.Context, b Compl
 			if json.Unmarshal(tx.Bucket(agentEventsBucket).Get(chunkKey(b.Session, r.Last+1)), &e) != nil {
 				return ErrCompletionGap
 			}
-			if err := r.record(bucket, e); err != nil {
+			var prior struct {
+				Sequence uint64
+				Digest   string
+			}
+			var digest [32]byte
+			if json.Unmarshal(tx.Bucket(agentEventIDsBucket).Get([]byte(e.SessionID+"/"+e.EventID)), &prior) != nil || prior.Sequence != e.Sequence || len(prior.Digest) != 64 {
+				return ErrCompletionGap
+			}
+			if _, err := hex.Decode(digest[:], []byte(prior.Digest)); err != nil {
+				return ErrCompletionGap
+			}
+			if err := r.record(bucket, e, digest); err != nil {
 				return err
 			}
 			if r.Gap || r.Ref.Sequence != 0 {
@@ -226,7 +238,7 @@ func (b CompletionBinding) matchesTerminal(e AgentEvent) bool {
 
 // Keep only the proof projection, never text, commands, requests or answers.
 // A bounded independent pin keeps the ordinary journal's visibility unchanged.
-func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
+func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent, digest [32]byte) error {
 	b := r.Binding
 	if e.SessionID != b.Session || e.Sequence == 0 || e.Sequence != r.Last+1 || e.Sequence-b.After > maxCommitProof ||
 		(e.Type == "agent.error" && e.Payload["code"] == "upstream_event_gap") {
@@ -244,6 +256,8 @@ func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
 			return nil
 		}
 	}
+	key := proofIdentityKey(e.EventID)
+	pin := proofIdentity{Sequence: e.Sequence, Occurred: e.Timestamp, Digest: digest, Bound: e.TurnID == b.Turn || e.PromptID == b.Prompt}
 	native := b.matchesTerminal(e)
 	e.Payload = nil
 	e.RequestID = ""
@@ -274,6 +288,17 @@ func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
 		r.Gap = true
 		return nil
 	}
+	if key == nil || proof.Get(key) != nil {
+		r.Gap = true
+		return nil
+	}
+	raw, err := json.Marshal(pin)
+	if err != nil {
+		return err
+	}
+	if err := proof.Put(key, raw); err != nil {
+		return err
+	}
 	r.Last = e.Sequence
 	return proof.Put(chunkKey(b.Session, e.Sequence), data)
 }
@@ -300,27 +325,65 @@ func (store *BoltSessionStore) invalidateCollision(tx *bolt.Tx, incoming, prior 
 	return saveCommit(bucket, r)
 }
 
-// The ordinary ID index rolls off with the normal journal. Keep exactly
-// one identity through the grant lifetime without storing its payload.
+// Keep at most one identity per proof position. A binary prefix separates
+// these keys from session-prefixed sequence keys. Acceptance drops both.
+type proofIdentity struct {
+	Sequence uint64
+	Occurred time.Time
+	Digest   [32]byte
+	Bound    bool
+}
+
+func canonicalEventID(id string) string {
+	u, err := uuid.Parse(id)
+	if err != nil {
+		return ""
+	}
+	return u.String()
+}
+
+func proofIdentityKey(id string) []byte {
+	u, err := uuid.Parse(id)
+	if err != nil {
+		return nil
+	}
+	return append([]byte{0}, u[:]...)
+}
+
+// The terminal alone stays deduplicated after downstream acceptance.
 func (store *BoltSessionStore) restorePinnedIdentity(tx *bolt.Tx, e *AgentEvent, digest [32]byte) (matched, conflict bool, err error) {
 	bucket := tx.Bucket(commitBucket)
 	if bucket == nil {
 		return false, false, nil
 	}
 	r, err := readCommit(bucket)
-	if err != nil || r.Ref.Sequence == 0 || r.Ref.Session != e.SessionID || r.Ref.Event != e.EventID ||
-		time.Now().Unix() >= r.Binding.ExpiresUnix {
+	if err != nil || r.Binding.Session != e.SessionID || time.Now().Unix() >= r.Binding.ExpiresUnix {
 		return false, false, nil
 	}
-	if r.Digest != digest {
-		if !r.Gap && !r.Revoked && r.Phase != CompletionAccepted {
-			r.Gap = true
-			tx.OnCommit(store.commits.notify)
-			return true, true, saveCommit(bucket, r)
+	var pin proofIdentity
+	if r.Ref.Sequence != 0 && canonicalEventID(r.Ref.Event) == canonicalEventID(e.EventID) {
+		pin = proofIdentity{Sequence: r.Ref.Sequence, Occurred: r.Occurred, Digest: r.Digest, Bound: true}
+	} else {
+		proof := bucket.Bucket(commitProofKey)
+		if proof == nil {
+			return false, false, nil
 		}
-		return true, true, nil
+		raw := proof.Get(proofIdentityKey(e.EventID))
+		if raw == nil {
+			return false, false, nil
+		}
+		if json.Unmarshal(raw, &pin) != nil || pin.Sequence <= r.Binding.After || pin.Sequence > r.Last || pin.Occurred.IsZero() {
+			pin = proofIdentity{Bound: true}
+		}
 	}
-	e.Sequence, e.Timestamp = r.Ref.Sequence, r.Occurred
+	if pin.Sequence == 0 || pin.Digest != digest {
+		prior := AgentEvent{EventID: e.EventID}
+		if pin.Bound {
+			prior.TurnID = r.Binding.Turn
+		}
+		return true, true, store.invalidateCollision(tx, *e, prior)
+	}
+	e.Sequence, e.Timestamp = pin.Sequence, pin.Occurred
 	return true, false, nil
 }
 
@@ -343,7 +406,7 @@ func (store *BoltSessionStore) recordCompletion(tx *bolt.Tx, e AgentEvent, diges
 		return false, nil
 	}
 	before := r.Ref
-	if err := r.record(bucket, e); err != nil {
+	if err := r.record(bucket, e, digest); err != nil {
 		return false, err
 	}
 	if r.Ref != before {

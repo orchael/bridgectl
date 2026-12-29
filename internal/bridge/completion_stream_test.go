@@ -662,30 +662,42 @@ func TestCompletionPromptRejection(t *testing.T) {
 }
 
 func TestCompletionConflictingReplay(t *testing.T) {
-	for _, kind := range []string{"ordinary", "earlier UUID", "evicted", "changed payload"} {
+	for _, kind := range []string{"ordinary", "earlier UUID", "evicted earlier UUID", "evicted", "changed payload"} {
 		t.Run(kind, func(t *testing.T) {
 			s, p, e := commitFixture(t)
 			path := s.db.Path()
 			stream := attachCommit(t, s, p, 1)
 			var earlier AgentEvent
-			if kind == "earlier UUID" {
+			if strings.HasSuffix(kind, "earlier UUID") {
 				earlier = e
 				earlier.Type = "turn.started"
 				earlier.EventID = uuid.NewString()
 				earlier.Payload = nil
-				appendCommit(t, s, earlier)
+				earlier = appendCommit(t, s, earlier)
 			}
 			first := appendCommit(t, s, e)
-			if kind == "earlier UUID" {
+			if strings.HasSuffix(kind, "earlier UUID") {
 				e.EventID = earlier.EventID
 			}
-			ref := CompletionReference{e.SessionID, e.EventID, first.Sequence}
-			if kind == "evicted" || kind == "changed payload" {
+			ref := CompletionReference{first.SessionID, first.EventID, first.Sequence}
+			if strings.HasPrefix(kind, "evicted") || kind == "changed payload" {
 				for range agentEventRetention {
 					appendCommit(t, s, AgentEvent{SessionID: e.SessionID, Provider: "codex", Source: "provider", Type: "assistant.message"})
 				}
 			}
-			if kind == "changed payload" {
+			if kind == "evicted earlier UUID" {
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				s = openCommitDB(t, path)
+				stream = attachCommit(t, s, p, 2)
+				if replay := appendCommit(t, s, earlier); replay.Sequence != earlier.Sequence || !replay.Timestamp.Equal(earlier.Timestamp) {
+					t.Fatal("earlier replay changed")
+				}
+				e.TurnID, e.PromptID, e.TaskID = "", "", ""
+				e.Type = "assistant.message"
+				e.Payload = nil
+			} else if kind == "changed payload" {
 				e.Payload = map[string]string{"status": "completed", "result": "changed"}
 			} else {
 				e.Type = "turn.failed"
@@ -701,7 +713,7 @@ func TestCompletionConflictingReplay(t *testing.T) {
 				t.Fatal(err)
 			}
 			s = openCommitDB(t, path)
-			stream = attachCommit(t, s, p, 2)
+			stream = attachCommit(t, s, p, 3)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			_, wait := stream.Wait(ctx)
