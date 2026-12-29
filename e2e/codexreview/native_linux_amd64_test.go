@@ -110,12 +110,11 @@ func TestNativeConsole(t *testing.T) {
 		if r.Status != "completed" && !(choice == "rejected" && r.Status == "interrupted") {
 			t.Fatal("unexpected outcome")
 		}
-		events, e := client.GetAgentEvents(ctx, &v1.GetAgentEventsRequest{SessionId: id, Limit: 128})
-		if e != nil || events.Gap {
-			t.Fatal("missing events")
-		}
+		events := journalSnapshot(t, func(after uint64) (*v1.GetAgentEventsResponse, error) {
+			return client.GetAgentEvents(ctx, &v1.GetAgentEventsRequest{SessionId: id, AfterSequence: after, Limit: 128})
+		})
 		ack, decision := 0, 0
-		for _, event := range events.Events {
+		for _, event := range events {
 			if event.Source != "provider" || event.Verification != "native_provider" || event.SessionId != id || event.TurnId != p.TurnId || event.RequestId != pending.RequestId || event.PromptId != p.PromptId {
 				continue
 			}
@@ -147,5 +146,50 @@ func TestNativeConsole(t *testing.T) {
 		verify()
 		check()
 		t.Logf("%s: native acknowledgement, outcome %s, effect and next turn %s verified", choice, r.Status, next.TurnId)
+	}
+}
+
+// Bound the read by the first page's tail even if new events arrive.
+func journalSnapshot(t *testing.T, load func(uint64) (*v1.GetAgentEventsResponse, error)) []*v1.AgentEvent {
+	t.Helper()
+	var after, tail uint64
+	var result []*v1.AgentEvent
+	for {
+		page, err := load(after)
+		if err != nil || page == nil || page.Gap || page.NextSequence <= after || page.LastSequence < tail {
+			t.Fatal("missing journal evidence")
+		}
+		if after == 0 {
+			tail = page.LastSequence
+		}
+		for _, event := range page.Events {
+			if event.Sequence > tail {
+				break
+			}
+			if event.Sequence != after+1 {
+				t.Fatal("journal discontinuity")
+			}
+			result = append(result, event)
+			after = event.Sequence
+		}
+		if after == tail {
+			return result
+		}
+		if after != page.NextSequence {
+			t.Fatal("invalid journal cursor")
+		}
+	}
+}
+
+func TestJournalSnapshot(t *testing.T) {
+	events := journalSnapshot(t, func(after uint64) (*v1.GetAgentEventsResponse, error) {
+		last := uint64(3)
+		if after == 2 {
+			last = 4
+		}
+		return &v1.GetAgentEventsResponse{LastSequence: last, NextSequence: after + 2, Events: []*v1.AgentEvent{{Sequence: after + 1}, {Sequence: after + 2}}}, nil
+	})
+	if len(events) != 3 || events[2].Sequence != 3 {
+		t.Fatal("wrong journal boundary")
 	}
 }

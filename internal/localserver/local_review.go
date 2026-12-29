@@ -17,12 +17,7 @@ func (s *Server) ResolveLocal(r bridge.LocalReview, decision string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	if decision == "cancel_turn" && r.Parameters == "" {
-		current, err := s.supervisor.LocalReview(r.SessionID)
-		if err != nil || current != r {
-			return "Stale turn. No cancellation sent."
-		}
-		receipt, err := s.supervisor.InterruptTurnWithReceipt(ctx, r.SessionID, r.TurnID)
-		if err != nil || !receipt.ProviderAccepted {
+		if err := s.supervisor.CancelLocal(ctx, r); err != nil {
 			return "Cancellation unconfirmed. Check provider events."
 		}
 		return "Provider acknowledged interrupt. Check turn/completed for outcome."

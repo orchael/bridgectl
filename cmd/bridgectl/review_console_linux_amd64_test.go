@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"strings"
@@ -40,5 +41,20 @@ func TestConsoleRejectsPipe(t *testing.T) {
 	defer func() { os.Stdin = original }()
 	if trustedConsole() {
 		t.Fatal("pipe accepted")
+	}
+}
+
+func TestConsoleOverlongPaste(t *testing.T) {
+	for _, n := range []int{511, 512, 2048} {
+		reader := bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", n)+"\nreview next\n"), 512)
+		if line, ok := readReviewLine(reader); !ok || line != "" {
+			t.Fatal("invalid paste closed console")
+		}
+		if line, ok := readReviewLine(reader); !ok || line != "review next" {
+			t.Fatal("failed to resume")
+		}
+		if _, ok := readReviewLine(reader); ok {
+			t.Fatal("EOF accepted")
+		}
 	}
 }

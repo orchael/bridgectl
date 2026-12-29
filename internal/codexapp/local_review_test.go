@@ -128,7 +128,8 @@ func TestConsoleProviderIntegration(t *testing.T) {
 			for range 2 {
 				go func() { results <- c.ResolveLocal(ctx, r, decision) }()
 			}
-			if (<-results == nil) == (<-results == nil) {
+			first, second := <-results, <-results
+			if (first == nil) == (second == nil) {
 				t.Fatal("expected one winner")
 			}
 			got := serverReadEnvelope(t, peer)
@@ -144,10 +145,39 @@ func TestConsoleProviderIntegration(t *testing.T) {
 			if len(events) != 2 || events[0].Type != "response.acknowledged" || events[0].RequestID != r.RequestID || events[0].TurnID != r.TurnID {
 				t.Fatal("missing correlated ack")
 			}
+			// A resolved request has no authority, but must not disable the
+			// next turn's cancellation-only fallback.
+			c.turnGeneration++
+			c.turnID = "next"
+			c.recordTurnLocked(rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, taskID: "task", promptID: "prompt"}, "next")
+			c.directPendingLocked(envelope{Method: "mcpServer/elicitation/request", ID: mustJSON(43)})
+			later, e := c.LocalReview("session")
+			if e != nil || later.TurnID != "next" || later.Parameters != "" {
+				t.Fatal("previous answer blocked cancellation")
+			}
+			p.TurnID = "next"
 			fixtureCapture(c, p)
 			if fresh, _ := c.LocalReview("session"); fresh.Parameters != "" {
 				t.Fatal("replayed RPC")
 			}
 		})
+	}
+}
+
+func TestConsoleReviewCancellationFence(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "")
+	c, p := fixtureEnvironment()
+	r, err := c.LocalReview("session")
+	if err != nil || r.Parameters != "" {
+		t.Fatal("missing turn cancellation")
+	}
+	c.state.status.ActiveFlags = nil
+	if c.ResolveLocal(t.Context(), r, "cancel_turn") == nil {
+		t.Fatal("no longer waiting")
+	}
+	c.state.status.ActiveFlags = []string{activeFlagWaitingOnApproval}
+	fixtureCapture(c, p)
+	if c.ResolveLocal(t.Context(), r, "cancel_turn") == nil {
+		t.Fatal("request changed")
 	}
 }

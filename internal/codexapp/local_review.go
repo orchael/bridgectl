@@ -110,6 +110,9 @@ func safeReviewString(s string) bool {
 }
 
 func (c *ResponseClient) ResolveLocal(ctx context.Context, review bridge.LocalReview, choice string) error {
+	if choice == "cancel_turn" && review.Parameters == "" {
+		return c.interrupt(ctx, review.TurnID, &review)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {

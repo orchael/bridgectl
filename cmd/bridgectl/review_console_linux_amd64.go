@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -39,12 +40,27 @@ func consoleLine(prompt string) (string, bool) {
 	if _, err := fmt.Fprint(os.Stdout, prompt); err != nil {
 		return "", false
 	}
-	var buf [512]byte
-	n, err := os.Stdin.Read(buf[:])
-	if err != nil || n == 0 || n == len(buf) || buf[n-1] != '\n' || !trustedConsole() {
+	line, ok := readReviewLine(bufio.NewReaderSize(os.Stdin, 512))
+	return line, ok && trustedConsole()
+}
+
+// Reject the entire oversized answer, including any valid-looking suffix.
+// A bad paste consumes the challenge but leaves the operator loop available.
+func readReviewLine(input *bufio.Reader) (string, bool) {
+	line, err := input.ReadSlice('\n')
+	if err == bufio.ErrBufferFull {
+		for err == bufio.ErrBufferFull {
+			_, err = input.ReadSlice('\n')
+		}
+		return "", err == nil
+	}
+	if err != nil {
 		return "", false
 	}
-	return string(buf[:n-1]), true
+	if len(line) >= 512 {
+		return "", true
+	}
+	return string(line[:len(line)-1]), true
 }
 
 func reviewPrompt(r bridge.LocalReview, nonce string) string {

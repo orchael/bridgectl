@@ -90,3 +90,23 @@ func (s *Supervisor) AwaitLocalReceipt(ctx context.Context, d AgentApprovalDecis
 		}
 	}
 }
+
+// CancelLocal holds the same writer fence as InterruptTurnWithReceipt. The
+// adapter checks the owner and waiting state again as it claims the interrupt.
+func (s *Supervisor) CancelLocal(ctx context.Context, r LocalReview) error {
+	s.mu.RLock()
+	ms := s.sessions[r.SessionID]
+	s.mu.RUnlock()
+	if ms == nil {
+		return ErrSessionNotFound
+	}
+	ms.inputMu.Lock()
+	defer ms.inputMu.Unlock()
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	p, current, err := localReviewLocked(ms, r.SessionID)
+	if err != nil || current != r || r.Parameters != "" {
+		return ErrStaleAgentRequest
+	}
+	return p.ResolveLocal(ctx, r, "cancel_turn")
+}

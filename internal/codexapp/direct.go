@@ -242,7 +242,7 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 			c.localReceipt = nil
 			c.binding = nil
 			c.deferred = nil
-			c.questionID, c.pendingDetail, c.approval, c.exactApproval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, false, "", "", nil, true
+			c.questionID, c.pendingDetail, c.approval, c.exactApproval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, false, "", "", nil, false
 		}
 	}
 }
