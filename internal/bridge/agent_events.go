@@ -227,26 +227,39 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 	event.Payload = identity.Payload
 	digest := sha256.Sum256(canonical)
 	idKey := []byte(event.SessionID + "/" + event.EventID)
+	var committedConflict error
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		events, ids, metas := tx.Bucket(agentEventsBucket), tx.Bucket(agentEventIDsBucket), tx.Bucket(agentEventMetaBucket)
+		// Check the pin first so eviction cannot change conflict handling.
+		if matched, conflict, err := s.restorePinnedIdentity(tx, &event, digest); matched || err != nil {
+			if conflict {
+				committedConflict = ErrAgentEventConflict
+			}
+			return err
+		}
 		if previous := ids.Get(idKey); previous != nil {
+			var old AgentEvent
+			collision := func() error {
+				committedConflict = ErrAgentEventConflict
+				return s.invalidateCollision(tx, event, old)
+			}
 			var ref struct {
 				Sequence uint64 `json:"sequence"`
 				Digest   string `json:"digest"`
 			}
 			if json.Unmarshal(previous, &ref) != nil {
-				return ErrAgentEventConflict
+				return collision()
 			}
 			stored := events.Get(chunkKey(event.SessionID, ref.Sequence))
 			if stored == nil {
-				return ErrAgentEventConflict
+				return collision()
 			}
-			var old AgentEvent
+
 			if json.Unmarshal(stored, &old) != nil {
-				return ErrAgentEventConflict
+				return collision()
 			}
 			if hex.EncodeToString(digest[:]) != ref.Digest {
-				return ErrAgentEventConflict
+				return collision()
 			}
 			event = old
 			return nil
@@ -293,14 +306,28 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 		if err := metas.Put([]byte(event.SessionID), encoded); err != nil {
 			return err
 		}
+		invalidated, err := s.recordCompletion(tx, event, digest)
+		if err != nil {
+			return err
+		}
 		if outcome := agentPromptOutcome(event); outcome != "" {
 			if outcome == "delivery_unknown" {
 				return markAgentPromptUnknownTx(tx, event.SessionID, event.PromptID, event.Payload["code"])
 			}
-			return completeAgentPromptTx(tx, event.SessionID, event.PromptID, outcome, event.TurnID, true)
+			err = completeAgentPromptTx(tx, event.SessionID, event.PromptID, outcome, event.TurnID, true)
+			if errors.Is(err, ErrPromptConflict) && invalidated {
+				// Preserve the prior ledger outcome, but commit the contradictory
+				// journal evidence and its gap before reporting the conflict.
+				committedConflict = ErrPromptConflict
+				return nil
+			}
+			return err
 		}
 		return nil
 	})
+	if err == nil {
+		err = committedConflict
+	}
 	return event, err
 }
 

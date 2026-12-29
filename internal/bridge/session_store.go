@@ -66,7 +66,8 @@ func (s *BoltSessionStore) LoadChunkPage(sessionID string, after uint64, maxByte
 // store). Each session is stored as a JSON-encoded SessionInfo keyed by its
 // session ID inside the "sessions" bucket.
 type BoltSessionStore struct {
-	db *bolt.DB
+	db      *bolt.DB
+	commits commitSignal
 }
 
 // NewBoltSessionStore opens (or creates) a bbolt database at path and
@@ -178,5 +179,6 @@ func (s *BoltSessionStore) LoadAll() ([]SessionInfo, error) {
 
 // Close closes the underlying database.
 func (s *BoltSessionStore) Close() error {
+	defer s.commits.notify()
 	return s.db.Close()
 }
