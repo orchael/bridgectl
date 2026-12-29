@@ -3,10 +3,11 @@ package bridge
 import (
 	"context"
 	"encoding/json"
-	bolt "go.etcd.io/bbolt"
 	"io"
 	"strconv"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 // Only ServeCompletionLink can set the receipt, after authenticating the
