@@ -357,7 +357,12 @@ func (store *BoltSessionStore) restorePinnedIdentity(tx *bolt.Tx, e *AgentEvent,
 		return false, false, nil
 	}
 	r, err := readCommit(bucket)
-	if err != nil || r.Binding.Session != e.SessionID || time.Now().Unix() >= r.Binding.ExpiresUnix {
+	// Sweep before either deduplication path can return an existing event.
+	if err == nil && time.Now().Unix() >= r.Binding.ExpiresUnix {
+		tx.OnCommit(store.commits.notify)
+		return false, false, tx.DeleteBucket(commitBucket)
+	}
+	if err != nil || r.Binding.Session != e.SessionID {
 		return false, false, nil
 	}
 	var pin proofIdentity

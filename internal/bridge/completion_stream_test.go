@@ -384,8 +384,9 @@ func TestCompletionStreamStartAndExpiry(t *testing.T) {
 	if _, err := stream.Result(ctx, ref); err == nil {
 		t.Fatal("expired proof")
 	}
-	started.EventID = uuid.NewString()
-	appendCommit(t, s, started)
+	if replay := appendCommit(t, s, e); replay.Sequence != ref.Sequence || replay.EventID != ref.Event {
+		t.Fatal("expiry changed ordinary replay")
+	}
 	if err := s.db.View(func(tx *bolt.Tx) error {
 		if tx.Bucket(commitBucket) != nil {
 			return errors.New("expired pin retained")
