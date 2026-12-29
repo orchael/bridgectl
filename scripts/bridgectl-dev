@@ -1,5 +1,7 @@
 #!/usr/bin/python3 -I
 """Launch a trusted checkout build in a private DEV profile."""
+import ctypes
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -70,9 +72,33 @@ def prepare():
         os.close(fd)
 
 
+def publish_seed(seed, config):
+    # Linux RENAME_NOREPLACE is atomic and never replaces an enrollment.
+    # Unlike link/unlink, a crash after publication leaves exactly one link.
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = getattr(libc, "renameat2", None)
+    require(rename is not None, "DEV filesystem requires renameat2(RENAME_NOREPLACE)")
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                       ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    at_fdcwd, rename_noreplace = -100, 1
+    if rename(at_fdcwd, os.fsencode(seed), at_fdcwd, os.fsencode(config),
+              rename_noreplace) != 0:
+        error = ctypes.get_errno()
+        if error == errno.EEXIST:
+            return
+        if error in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+            sys.exit("bridgectl-dev: DEV filesystem requires atomic no-replace rename")
+        raise OSError(error, os.strerror(error), str(config))
+
+
 def prepare_locked():
     for path in STATE.iterdir():
-        info = path.lstat()
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            # A running daemon can remove or rename state entries independently.
+            continue
         require(not stat.S_ISLNK(info.st_mode) and
                 (not stat.S_ISREG(info.st_mode) or info.st_nlink == 1),
                 f"unsafe DEV state entry: {path}")
@@ -86,15 +112,22 @@ def prepare_locked():
         with tempfile.TemporaryDirectory(dir=STATE) as staging:
             seed = Path(staging) / "seed"
             seed.write_bytes(template.read_bytes())
-            try:
-                os.link(seed, config)
-            except FileExistsError:
-                pass
-    require(config.is_file() and not config.is_symlink(), "unsafe DEV config")
+            publish_seed(seed, config)
+    info = config.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+            info.st_nlink == 1, "unsafe DEV config")
     address = STATE / "server.addr"
-    if address.exists():
-        require(address.is_file() and address.read_text().strip() == str(STATE / "server.sock"),
-                "refusing discovery outside the DEV socket")
+    try:
+        fd = os.open(address, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return  # daemon removed the address during shutdown
+    with os.fdopen(fd) as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                info.st_uid == os.getuid(), "unsafe DEV discovery address")
+        endpoint = stream.read().strip()
+    require(endpoint == str(STATE / "server.sock"),
+            "refusing discovery outside the DEV socket")
 
 
 def main():
