@@ -25,7 +25,7 @@ const pendingDetailLimit = 32 * 1024
 // unsupported request shape or omitted detail disables remote decisions.
 func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, bool, error) {
 	if response.Request == nil {
-		return []byte(`{"request":null,"complete":true,"redacted":false}`), true, nil
+		return []byte(`{"request":null,"complete":true,"redacted":false,"reasonCode":""}`), true, nil
 	}
 	p := proto.CloneOf(response.Request)
 	redacted := false
@@ -38,6 +38,12 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	p.Command = clean(p.Command)
 	p.WorkingDirectory = clean(p.WorkingDirectory)
 	p.PermissionScope = clean(p.PermissionScope)
+	if !scopeStringsClean(p.PermissionScope, clean) {
+		// A decoded scope value needs redaction. Omit the entire scope so no
+		// escaped credential survives and no approval decision is offered.
+		p.PermissionScope = ""
+		redacted = true
+	}
 	if p.Type == string(bridge.PendingRequestInput) && p.Justification != "" {
 		// Question context is a JSON string containing provider-supplied text.
 		// Decode before sanitizing so escaped quotes and controls cannot hide.
@@ -64,12 +70,27 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	for i := range p.Choices {
 		p.Choices[i] = clean(p.Choices[i])
 	}
+	switch p.ReasonCode {
+	case "", "unsupported_request", "experimental_disabled", "detail_oversized", "malformed_request", "unknown_request_field", "invalid_command",
+		"invalid_working_directory", "unknown_scope", "redacted_detail", "provider_decision_unavailable",
+		"approval_id_present", "invalid_approval_id", "environment_id_present", "invalid_environment_id",
+		"invalid_approval_kind", "unsupported_approval_kind", "invalid_started_at_ms",
+		"environment_missing", "environment_not_local", "executor_identity_unavailable", "executor_namespace_mismatch", "executor_version_unverified", "executor_turn_unverified",
+		"executor_directory_invalid", "executor_address_mismatch", "executor_endpoint_unavailable", "executor_endpoint_owner",
+		"executor_alias_invalid", "executor_socket_invalid", "executor_platform_unsupported", "executor_transport_invalid",
+		"executor_endpoint_changed", "executor_socket_control", "executor_peer_credentials", "executor_peer_uid",
+		"executor_pidfd_unavailable", "executor_exe_unreadable", "executor_namespace_unreadable", "executor_peer_stale",
+		"invalid_network_amendments", "network_amendments_present", "invalid_network_context",
+		"additional_permissions", "invalid_command_actions", "invalid_exec_amendment":
+	default:
+		p.ReasonCode = "unsupported_request"
+	}
 	_, digestErr := hex.DecodeString(p.Digest)
 	complete := !redacted && p.RequestId != "" && len(p.RequestId) <= 256 &&
 		p.Revision > 0 && len(p.Digest) == 64 && digestErr == nil
 	switch p.Type {
 	case string(bridge.PendingRequestApproval):
-		complete = complete && p.Command != "" && p.WorkingDirectory != "" && p.PermissionScope != "" && len(p.AvailableDecisions) != 0
+		complete = complete && p.ReasonCode == "" && p.Command != "" && p.WorkingDirectory != "" && p.PermissionScope != "" && len(p.AvailableDecisions) != 0
 	case string(bridge.PendingRequestInput):
 		complete = complete && p.Question != "" && (p.FreeTextSupported || len(p.Choices) != 0)
 	default:
@@ -78,12 +99,28 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	if !complete {
 		p.AvailableDecisions = nil
 	}
+	reasonCode := ""
+	if !complete {
+		reasonCode = "incomplete_request"
+		if len(p.AvailableDecisions) == 0 && response.Request.Type == string(bridge.PendingRequestApproval) && len(response.Request.AvailableDecisions) == 0 {
+			reasonCode = "provider_decision_unavailable"
+		}
+		if p.Type == string(bridge.PendingRequestApproval) {
+			if p.ReasonCode != "" {
+				reasonCode = p.ReasonCode
+			}
+		}
+		if redacted {
+			reasonCode = "redacted_detail"
+		}
+	}
 	raw, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(p)
 	if err != nil {
 		return nil, false, err
 	}
 	if len(raw) > pendingDetailLimit {
 		complete = false
+		reasonCode = "detail_oversized"
 		raw, err = (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(&bridgev1.AgentPendingRequest{
 			SessionId: p.SessionId, Type: p.Type,
 		})
@@ -92,11 +129,45 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 		}
 	}
 	data, err := json.Marshal(struct {
-		Request  json.RawMessage `json:"request"`
-		Complete bool            `json:"complete"`
-		Redacted bool            `json:"redacted"`
-	}{raw, complete, redacted})
+		Request    json.RawMessage `json:"request"`
+		Complete   bool            `json:"complete"`
+		Redacted   bool            `json:"redacted"`
+		ReasonCode string          `json:"reasonCode"`
+	}{raw, complete, redacted, reasonCode})
 	return data, complete, err
+}
+
+func scopeStringsClean(scope string, clean func(string) string) bool {
+	trimmed := strings.TrimSpace(scope)
+	if !json.Valid([]byte(trimmed)) {
+		// Other providers also use plain scope labels such as single_command.
+		return !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") && !strings.HasPrefix(trimmed, `"`)
+	}
+	var value any
+	if !bridge.ValidReviewJSON([]byte(trimmed)) || json.Unmarshal([]byte(trimmed), &value) != nil {
+		return false
+	}
+	var check func(any) bool
+	check = func(value any) bool {
+		switch v := value.(type) {
+		case string:
+			return clean(v) == v
+		case []any:
+			for _, item := range v {
+				if !check(item) {
+					return false
+				}
+			}
+		case map[string]any:
+			for key, item := range v {
+				if clean(key) != key || !check(item) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return check(value)
 }
 
 func stringMapControl(value string) string {

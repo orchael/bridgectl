@@ -59,7 +59,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 		}
 		defer func() { _ = tui.CloseNow() }()
 		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, err := DialAppServer(dialCtx, upstream)
+		conn, peer, err := dialOwner(dialCtx, upstream)
 		cancel()
 		if err != nil {
 			slog.Warn("codexapp relay upstream dial failed", "error", err)
@@ -76,6 +76,9 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 				return
 			}
 			client.conn = nil
+			client.peer = peerProof{}
+			client.acknowledged = nil
+			client.deferred = nil
 			client.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
 			client.closed = true
 			client.turnID = ""
@@ -87,8 +90,11 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 			client.state.pending = nil
 			client.requestID = nil
 			client.questionID = ""
+			client.binding = nil
+			client.deferred = nil
 			client.pendingDetail = nil
 			client.approval = false
+			client.exactApproval = false
 			client.remoteSubmitted = false
 			// Losing the structured channel invalidates the last live state,
 			// even if the terminal process has not exited yet.
@@ -192,6 +198,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 								resultErr = bridge.ErrProviderDeliveryUnknown
 							} else {
 								acknowledgedTurnID = result.Turn.ID
+								client.recordTurnLocked(pending, acknowledgedTurnID)
 								if client.activePromptID == "" {
 									client.activeTaskID, client.activePromptID = client.pendingTaskID, client.pendingPromptID
 								}
@@ -250,8 +257,11 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 							client.interruptRequestID = ""
 							client.requestID = nil
 							client.questionID = ""
+							client.binding = nil
+							client.deferred = nil
 							client.pendingDetail = nil
 							client.approval = false
+							client.exactApproval = false
 							client.submitted = false
 							client.remoteSubmitted = false
 						}
@@ -270,6 +280,9 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 						} else if result.Thread.Status.Type == threadStatusIdle {
 							client.turnID = ""
 						}
+						client.acknowledged = nil
+						client.deferred = nil
+						client.peer = peer
 						client.conn = conn
 						client.closed = false
 						if client.everConnected {
@@ -332,8 +345,11 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 					var p toolRequestUserInputParams
 					if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == client.state.threadID && string(client.requestID) != string(env.ID) {
 						client.questionID = ""
+						client.binding = nil
+						client.deferred = nil
 						client.pendingDetail = nil
 						client.approval = false
+						client.exactApproval = false
 						client.remoteDecision = ""
 						client.rejectDecision = ""
 						client.remoteSubmitted = false
@@ -358,10 +374,12 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 						client.requestID = append(json.RawMessage(nil), env.ID...)
 						client.questionID = ""
 						client.approval = approvalSupported(env, p)
+						client.approvalReason = client.reviewReasonLocked(env, p)
+						client.exactApproval = client.approvalReason == ""
 						client.remoteDecision = ""
 						client.remoteSubmitted = false
 						client.captureApprovalLocked(env, p)
-						slog.Debug("codexapp approval capability", "method", env.Method, "supported", client.approval, "command_bytes", len(p.Command), "cwd_bytes", len(p.Cwd), "turn_present", p.TurnID != "", "network_present", len(p.Network) > 0 && string(p.Network) != "null", "permissions_present", len(p.Permissions) > 0 && string(p.Permissions) != "null", "decision_count", len(p.AvailableDecisions))
+						slog.Debug("codexapp approval capability", "method", env.Method, "legacy_supported", client.approval, "exact_supported", client.exactApproval, "reason_code", client.approvalReason, "command_bytes", len(p.Command), "cwd_bytes", len(p.Cwd), "turn_present", p.TurnID != "", "network_present", len(p.Network) > 0 && string(p.Network) != "null", "permissions_present", len(p.Permissions) > 0 && string(p.Permissions) != "null", "decision_count", len(p.AvailableDecisions))
 					}
 				}
 				if env.Method == "serverRequest/resolved" {
@@ -384,8 +402,11 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 							}
 						}
 						client.questionID = ""
+						client.binding = nil
+						client.deferred = nil
 						client.pendingDetail = nil
 						client.approval = false
+						client.exactApproval = false
 						client.remoteDecision = ""
 						client.remoteSubmitted = false
 						client.requestID = nil
@@ -428,6 +449,8 @@ func (c *ResponseClient) publishInteractionLocked(updates chan bridge.Interactio
 		label := map[bridge.InteractionStateValue]string{bridge.InteractionWorking: "Working", bridge.InteractionIdle: "Idle", bridge.InteractionWaitingForInput: "Waiting for your answer", bridge.InteractionWaitingForApproval: "Waiting for approval", bridge.InteractionUnknown: "Interaction state unknown"}[interaction.State]
 		c.activity.Append("status", label, time.Now())
 	}
+	// This legacy capability authorizes summary-only Decide. Exact-only
+	// requests advertise their decisions through GetPendingRequest instead.
 	interaction.Evidence.Capability.StructuredApprovalSupported = interaction.State == bridge.InteractionWaitingForApproval && interaction.Pending != nil && c.approval && !c.submitted && len(c.requestID) > 0
 	interaction.Evidence.Capability.RemoteResponseSupported = interaction.State == bridge.InteractionWaitingForInput && interaction.Pending != nil && c.questionID != "" && len(c.requestID) > 0 && !c.submitted
 	// Never block the TUI on Bridge consumption. A saturated watcher keeps

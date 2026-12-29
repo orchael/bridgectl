@@ -24,17 +24,18 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 		SessionId: "session", Command: "printf 'first\\n'\nprintf 'second\\n'", WorkingDirectory: "/repo", PermissionScope: "single_command",
 		AvailableDecisions: []string{"approve_once", "reject"}}
 	for _, tc := range []struct {
-		name, command string
-		complete      bool
+		name, command, reason string
+		complete              bool
 	}{
-		{"multiline", base.Command, true},
-		{"199 bytes", strings.Repeat("x", 199), true},
-		{"200 bytes", strings.Repeat("x", 200), true},
-		{"201 bytes", strings.Repeat("x", 201), true},
-		{"utf8 beyond 200 bytes", strings.Repeat("界", 68), true},
-		{"secret", "TOKEN=example-secret\ncat file", false},
-		{"terminal escape", "printf hi\x1b[31m", false},
-		{"oversized", strings.Repeat("x", pendingDetailLimit+1), false},
+		{"multiline", base.Command, "", true},
+		{"199 bytes", strings.Repeat("x", 199), "", true},
+		{"200 bytes", strings.Repeat("x", 200), "", true},
+		{"201 bytes", strings.Repeat("x", 201), "", true},
+		{"utf8 beyond 200 bytes", strings.Repeat("界", 68), "", true},
+		{"long structured", strings.Repeat("printf 'synthetic'\n", 180), "", true},
+		{"secret", "TOKEN=example-secret\ncat file", "redacted_detail", false},
+		{"terminal escape", "printf hi\x1b[31m", "redacted_detail", false},
+		{"oversized", strings.Repeat("x", pendingDetailLimit+1), "detail_oversized", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			copy := proto.CloneOf(base)
@@ -46,26 +47,85 @@ func TestPendingDisplayPreservesExactMultilineAndBlocksUnsafeDetails(t *testing.
 			var display struct {
 				Request struct {
 					Command   string   `json:"command"`
-					Cwd       string   `json:"workingDirectory"`
-					Scope     string   `json:"permissionScope"`
-					ID        string   `json:"requestId"`
-					Revision  string   `json:"revision"`
-					Digest    string   `json:"digest"`
 					Decisions []string `json:"availableDecisions"`
 				} `json:"request"`
-				Complete bool `json:"complete"`
+				Complete   bool   `json:"complete"`
+				ReasonCode string `json:"reasonCode"`
 			}
 			if err := json.Unmarshal(raw, &display); err != nil {
 				t.Fatal(err)
 			}
-			if tc.complete && (display.Request.Command != tc.command || display.Request.Cwd != base.WorkingDirectory ||
-				display.Request.Scope != base.PermissionScope || display.Request.ID != base.RequestId ||
-				display.Request.Revision != "2" || display.Request.Digest != base.Digest ||
-				len(display.Request.Decisions) != 2) {
-				t.Fatalf("exact approval detail changed: %+v", display.Request)
+			if display.ReasonCode != tc.reason {
+				t.Fatalf("reason code = %q, want %q", display.ReasonCode, tc.reason)
+			}
+			if tc.complete && display.Request.Command != tc.command {
+				t.Fatalf("multiline command changed: %q", display.Request.Command)
 			}
 			if !tc.complete && (display.Complete || len(display.Request.Decisions) > 0 || strings.Contains(string(raw), "example-secret")) {
 				t.Fatalf("unsafe details were offered")
+			}
+		})
+	}
+	missing := proto.CloneOf(base)
+	missing.AvailableDecisions = nil
+	raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: missing})
+	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"provider_decision_unavailable"`) {
+		t.Fatalf("missing provider decision became actionable: %s %v %v", raw, complete, err)
+	}
+	for _, reason := range []string{"experimental_disabled", "detail_oversized", "unknown_scope", "malformed_request",
+		"approval_id_present", "invalid_approval_id", "environment_id_present", "invalid_environment_id",
+		"invalid_approval_kind", "unsupported_approval_kind", "invalid_started_at_ms",
+		"environment_missing", "environment_not_local", "executor_identity_unavailable", "executor_namespace_mismatch", "executor_version_unverified", "executor_turn_unverified",
+		"executor_directory_invalid", "executor_address_mismatch", "executor_endpoint_unavailable", "executor_endpoint_owner",
+		"executor_alias_invalid", "executor_socket_invalid", "executor_platform_unsupported", "executor_transport_invalid",
+		"executor_endpoint_changed", "executor_socket_control", "executor_peer_credentials", "executor_peer_uid",
+		"executor_pidfd_unavailable", "executor_exe_unreadable", "executor_namespace_unreadable", "executor_peer_stale",
+		"invalid_network_amendments", "network_amendments_present", "invalid_network_context",
+		"additional_permissions", "invalid_command_actions", "invalid_exec_amendment"} {
+		copy := proto.CloneOf(missing)
+		copy.ReasonCode = reason
+		raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: copy})
+		if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"`+reason+`"`) {
+			t.Fatalf("adapter reason %q lost: %s %v %v", reason, raw, complete, err)
+		}
+	}
+	unknown := proto.CloneOf(missing)
+	unknown.ReasonCode = "future_provider_instruction"
+	raw, complete, err = pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: unknown})
+	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"unsupported_request"`) || strings.Contains(string(raw), "future_provider_instruction") {
+		t.Fatalf("untrusted adapter reason leaked: %s %v %v", raw, complete, err)
+	}
+	unknown.AvailableDecisions = []string{"approve_once", "reject"}
+	raw, complete, err = pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: unknown})
+	if err != nil || complete || !strings.Contains(string(raw), `"reasonCode":"unsupported_request"`) || strings.Contains(string(raw), "future_provider_instruction") {
+		t.Fatalf("unknown adapter reason became actionable: %s %v %v", raw, complete, err)
+	}
+}
+
+func TestPendingDisplayRejectsEscapedScopeDetails(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope string
+	}{
+		{"escaped secret value", `{"commandActions":[{"type":"unknown","command":"\u0054OKEN=example-secret"}]}`},
+		{"escaped secret key", `{"\u0054OKEN=example-secret":"value"}`},
+		{"escaped nested secret", `{"proposedExecpolicyAmendment":["{\"password\":\"example-secret\"}"]}`},
+		{"escaped control", `{"commandActions":[{"type":"unknown","command":"printf\u001b[31m"}]}`},
+		{"duplicate action key", `{"commandActions":[{"type":"unknown","command":"\u0054OKEN=example-secret","command":"printf safe"}]}`},
+		{"duplicate escaped key", `{"outer":[{"a":1,"\u0061":2}]}`},
+		{"malformed object", `{"commandActions":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &bridgev1.AgentPendingRequest{RequestId: "request-1", Revision: 1, Digest: strings.Repeat("a", 64), Type: "approval",
+				Command: "printf safe", WorkingDirectory: "/workspace", PermissionScope: tc.scope,
+				AvailableDecisions: []string{"approve_once", "reject"}}
+			for _, reason := range []string{"", "malformed_request"} {
+				request.ReasonCode = reason
+				raw, complete, err := pendingDisplay(&bridgev1.GetAgentPendingRequestResponse{Request: request})
+				if err != nil || complete || !strings.Contains(string(raw), `"redacted":true`) || !strings.Contains(string(raw), `"permissionScope":""`) ||
+					!strings.Contains(string(raw), `"reasonCode":"redacted_detail"`) || strings.Contains(string(raw), "example-secret") ||
+					strings.Contains(string(raw), `"approve_once"`) {
+					t.Fatalf("unsafe scope was not omitted for reason %q (complete=%v, err=%v)", reason, complete, err)
+				}
 			}
 		})
 	}
@@ -247,7 +307,13 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 	if _, code := mutate(ctx, "DecideAgentApproval", params(approval)); code != "incomplete_request" || p.decisions != 0 {
 		t.Fatalf("redacted approval: %s calls=%d", code, p.decisions)
 	}
-	p.pending.Command = "printf one\nprintf two"
+	p.pending.Command = strings.Repeat("printf 'synthetic'\n", 180)
+	p.pending.PermissionScope = `{"commandActions":null,"proposedExecpolicyAmendment":null,"networkApprovalContext":null,"additionalPermissions":null}`
+	display, readCode := newAgentReadFunc(rpc, sup)(ctx, "GetAgentPendingRequest", json.RawMessage(`{"sessionId":"`+id+`"}`))
+	if readCode != "" || !strings.Contains(string(display), `"complete":true`) || !strings.Contains(string(display), "printf 'synthetic'\\n") ||
+		!strings.Contains(string(display), "networkApprovalContext") || !strings.Contains(string(display), `"workingDirectory":"/repo"`) {
+		t.Fatalf("long approval disclosure incomplete: %s %s", readCode, display)
+	}
 	p.ackApproval = true
 	if raw, code := burstOne()(ctx, "DecideAgentApproval", params(approval)); code != "" || !strings.Contains(string(raw), `"providerAcknowledged":true`) || p.decisions != 1 {
 		t.Fatalf("exact approval: %s %s calls=%d", code, raw, p.decisions)

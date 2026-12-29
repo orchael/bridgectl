@@ -4,16 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/orchael/bridgectl/internal/bridge"
 )
 
 func TestPendingApprovalExposesExactScopeAndRejectsChangedDigest(t *testing.T) {
-	params := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Command: "python3 -c 'print(1)'", Cwd: "/repo"}
+	params := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Command: "python3 -c 'print(1)'", Cwd: "/repo", AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"cancel"`)}}
 	env := envelope{Method: methodItemCommandExecApproval, ID: mustJSON(42), Params: mustJSON(params)}
 	pending := approvalPending(env, params)
-	client := &ResponseClient{sessionID: "session", state: observerState{threadID: "thread", pending: pending}, approval: true, activeTaskID: "task", activePromptID: "prompt", turnID: "turn"}
+	client := &ResponseClient{sessionID: "session", state: observerState{threadID: "thread", pending: pending}, approval: true, exactApproval: true, activeTaskID: "task", activePromptID: "prompt", turnID: "turn"}
 	client.captureApprovalLocked(env, params)
 	detail := client.GetPendingRequest()
 	if detail == nil || detail.ID != pending.ID || detail.Command != params.Command || detail.WorkingDirectory != "/repo" || detail.Digest == "" || len(detail.AvailableDecisions) != 2 {
@@ -65,13 +66,37 @@ func TestApprovalAllowsOneTimeAcceptWithSeparatePolicyHint(t *testing.T) {
 	if !approvalSupported(env, p) {
 		t.Fatal("one-time accept was suppressed by an optional persistent-policy hint")
 	}
-	client := &ResponseClient{sessionID: "s", state: observerState{threadID: "thread", pending: approvalPending(env, p)}, approval: true}
+	client := &ResponseClient{sessionID: "s", state: observerState{threadID: "thread", pending: approvalPending(env, p)}, approval: true, exactApproval: true}
 	client.captureApprovalLocked(env, p)
 	if client.rejectDecision != "decline" {
 		t.Fatalf("reject maps to %q", client.rejectDecision)
 	}
 	if detail := client.GetPendingRequest(); detail == nil || detail.PermissionScope == "" {
 		t.Fatalf("missing exact scope: %+v", detail)
+	}
+}
+
+func TestPendingApprovalCarriesSafeAdapterRejectionReason(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		change     func(*commandApprovalParams)
+	}{
+		{"oversized command", "detail_oversized", func(p *commandApprovalParams) { p.Command = strings.Repeat("x", 8193) }},
+		{"additional permissions", "additional_permissions", func(p *commandApprovalParams) { p.Permissions = json.RawMessage(`{"filesystem":"all"}`) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := commandApprovalParams{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/repo", Command: "printf BLUE",
+				AvailableDecisions: []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"cancel"`)}}
+			tc.change(&p)
+			env := envelope{Method: methodItemCommandExecApproval, ID: mustJSON(43), Params: mustJSON(p)}
+			client := &ResponseClient{sessionID: "session", state: observerState{pending: approvalPending(env, p)}, approvalReason: exactApprovalReason(env, p)}
+			client.exactApproval = client.approvalReason == ""
+			client.captureApprovalLocked(env, p)
+			detail := client.GetPendingRequest()
+			if detail == nil || detail.ReasonCode != tc.want || len(detail.AvailableDecisions) != 0 {
+				t.Fatalf("rejection detail = %+v, want %q", detail, tc.want)
+			}
+		})
 	}
 }
 

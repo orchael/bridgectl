@@ -95,6 +95,120 @@ and the Supervisor required provider acknowledgement, idle and one dispatch.
 
 ## Second slice: structured command approvals
 
+### Issue #361: exact review beyond the legacy summary
+
+The 200-byte pending summary is a label for legacy clients, not a review
+surface. A command whose full summary exceeds that cap remains unavailable to
+the legacy `DecideApproval` path. A separate exact path may offer
+`approve_once` and `reject` only when the request has a supported command
+shape and the provider response contract permits one-time `accept` and
+`decline`/`cancel`. Codex v0.174.0 permits an absent or null
+`availableDecisions` list. In that case exact review uses the response
+contract's `accept` and `decline`. An explicit list must offer `accept`
+and at least one rejection. Exact rejection prefers `decline` regardless
+of list order. It uses `cancel` only when that is the only offered
+rejection, which interrupts the turn. The path also requires the complete
+original command and absolute working directory. The complete scope must be
+bounded and unchanged by redaction. Its request ID hashes the provider
+frame; revision and digest are checked again against the live frame before
+the one-time response. Provider acknowledgement remains separate from
+delivery. No policy amendment or persistent decision is sent.
+
+The exact path accepts up to 8 KiB of command, 2 KiB of working directory
+and justification, 8 KiB of serialized scope, and 24 KiB of provider params.
+It rejects duplicate or unknown provider fields, malformed input, additional
+permission profiles, unknown managed-network shapes, non-command callback kinds,
+and alternate execution environments. Documented parsed command actions and
+proposed execpolicy amendments are validated and displayed as scope metadata;
+plain `accept` never applies the proposed persistent policy. Unknown action or
+amendment shapes remain unavailable remotely.
+
+Codex 0.174.0's generated `CommandExecutionRequestApprovalParams` schema
+defines `proposedNetworkPolicyAmendments` as an optional nullable array.
+Only the exact path also accepts an empty array. Every entry blocks remote
+approval, including a proposed deny rule. A non-null `approvalId` blocks approval.
+A supplied environment must pass the executor checks below. An omitted `kind` defaults to
+`command`. Other kinds, including `writeStdin` and `humanCommand`, stay
+local. The current schema requires integer `startedAtMs`. Older requests
+may omit it. A supplied timestamp must be a positive int64.
+
+#### Verified local executor for experimental exact review
+
+The experimental path accepts a local designation only from a verified
+Linux amd64 app-server peer. Codex 0.174.0 reserves the built-in local
+executor, rejects remote registrations under that designation, and copies
+the prepared command's environment into its approval. See the pinned
+[environment manager](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/exec-server/src/environment.rs#L302-L345)
+and [command approval](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/tools/handlers/unified_exec/preparation.rs#L133-L149).
+A ready status, matching path, thread settings or user agent cannot prove locality.
+
+Both direct and relay paths inspect the private upstream Unix socket used for
+the WebSocket upgrade. Codex publishes an [absolute rendezvous link](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/app-server-transport/src/transport/unix_socket.rs#L325-L368)
+to a socket in its [protected directory](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/uds/src/daemon_directory.rs#L12-L38).
+Linux reports the bound address of that socket. Derive it independently
+from the effective UID and SHA-256 of the canonical session directory
+joined with `app.sock`. Require the exact link and bound address, owner-only
+directories (0700), and a single-link socket (0600). Check ownership and
+file identity across the dial and again on liveness checks. Diagnostics
+expose fixed failure categories only.
+
+The peer must match the daemon UID and PID, mount and
+user namespaces. Linux SO_PEERPIDFD must be available. The executable pin is
+the uncompressed SHA-256 recorded in the [0.174.0 release](https://github.com/openai/codex/releases/tag/rust-v0.174.0)
+`codex-x86_64-unknown-linux-musl.sigstore` Rekor entry. Independently check
+the bundle digest `9911ebf167543796fe2cc6e97b87efc84217174f4c8b1c15021a83781ea88ebf`
+and review the executor contract before changing the pin.
+
+The default repo DEV configuration uses the package dependency (0.175.0),
+which intentionally fails this experimental 0.174.0 pin. For an isolated
+Linux amd64 verification environment only, use
+[`bridge-codex174.yaml`](../internal/codexapp/testdata/bridge-codex174.yaml)
+as the private state directory's `bridge.yaml`. Use a disposable container
+with fresh HOME and BRIDGECTL_STATE_DIR, no host PID namespace, sockets,
+credentials or state, and a scratch project at `/work/fixture`. Provision
+the independently verified uncompressed release executable read-only at
+the exact versioned, digest-qualified path in the fixture. No package
+wrapper or fallback is configured. The verifier still checks the bytes
+of the connected peer. The hosted configuration test checks the path and
+pin without installing or launching a provider.
+
+A successful correlated turn/start reply on the current owner connection
+must bind the session, thread, task, prompt and turn generation. Long reviews
+deny missing selections. A verified request displays a fixed executor
+classification instead of provider identifiers. Its digest covers the raw
+request digest, classification and scope, correlation fields and a fresh
+nonce. Reads and decisions recheck the live peer, executable, turn, approval
+state and captured detail. Reconnects require a new correlated turn.
+If the approval arrives first, a read may recheck one bounded pending frame
+after the matching acknowledgement. The prior incomplete digest cannot
+authorize the refreshed review. A structured execpolicy option must match
+the displayed proposal exactly and is never offered or sent. Unknown or
+mismatched options block review. No summary-only permission is added. This assumes a trusted OS and private launch directory, without
+host compromise or injection into the provider process.
+
+The authenticated `get_agent_pending_request` read
+returns the full multiline command, cwd, scope, request ID, revision and
+digest. Bridge marks the display `complete=false` if it must redact a field
+or the projected request exceeds 32 KiB. The interaction dispatcher repeats
+that check before sending a decision. The human must review the entire
+`complete=true`, `redacted=false` result and authorize the exact request.
+
+The host never infers permission from length or a short label. It emits
+non-sensitive reason codes such as `provider_decision_unavailable`,
+`environment_id_present`, `invalid_started_at_ms`, `invalid_command_actions`,
+`network_amendments_present`, `redacted_detail`, `detail_oversized`, and
+`malformed_request`. Incomplete reads expose `reasonCode` and no decisions.
+Older Bridge clients that only use a summary cannot approve long requests;
+they remain local-approval only. A live Codex/Bridge end-to-end test of the
+full human display, native one-time decision and provider acknowledgement is
+still required before enabling this as an operational acceptance path.
+Long exact approvals are therefore disabled by default. Only an isolated
+development daemon may set `BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` for
+the human-reviewed acceptance cycle; installed services keep the flag unset.
+An eligible request with the flag unset reports `experimental_disabled` and
+offers no exact remote decision. The short legacy path retains its own
+summary-bound checks.
+
 `Supervisor.DecideApproval` takes the session lock like input responses, but
 since 2026-11 it no longer requires the writer slot to be free. A structured
 decision answers Codex's original approval request rather than writing to the
@@ -111,7 +225,7 @@ The durable ledger binds the decision along with all existing command identities
 Unknown delivery is never automatically retried, and accepted transport does not
 clear pending state.
 
-The Codex relay supports only complete, bounded command-execution approval
+The legacy Codex relay supports only complete, bounded command-execution approval
 previews with a working directory. It validates owning thread, turn, item and
 original JSON-RPC request identity; the public pending ID hashes all four.
 Managed-network approvals are actionable only when `networkApprovalContext`
@@ -137,29 +251,21 @@ directory (`Needs network access: git push origin x · in /path`). Whitespace is
 collapsed and control characters removed. Everything fits the 200-byte cap: the
 command is placed first so it survives truncation, and a long working directory
 is shortened from the left (`· in …/most/specific/dir`). It never uses the actionable
-"Run once in" wording. The legacy summary-only decision remains unavailable
-for these informational labels. File-change and permission-grant approvals, which
-carry no command, keep the generic label. This exposes no new data: actionable
-approval summaries and the legacy v1 path already include the full command.
+"Run once in" wording. The legacy `structured_approval_supported` interaction
+capability remains false for exact-only long requests. Exact approval availability
+comes from the authenticated `GetAgentPendingRequest` detail: a complete,
+unredacted display with `approve_once` and `reject` in `availableDecisions`.
+File-change and permission-grant approvals, which
+carry no command, keep the generic label. The exact path discloses full bounded
+detail only through the authenticated session-scoped read.
 Covered by `TestApprovalSummaryAlwaysNamesTheCommand`.
-
-Long native command approvals have a separate exact-detail path behind the
-default-off `BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` development opt-in.
-The authenticated `GetAgentPendingRequest` result must show the complete
-command, working directory, permission scope, request ID, revision and digest
-before `DecideAgentApproval` can submit `approve_once` or `reject`. The exact
-path limits the permission scope to 16 KiB and rejects unknown provider fields,
-hidden additional permissions and malformed scope; an incomplete request offers
-no remote decision. Transport delivery is not provider acknowledgement. Keep
-the opt-in off on installed services until a human-reviewed live development
-cycle confirms the provider request and acknowledgement.
 
 Issue #361 hardens the public approval identity to include a SHA-256 digest
 of the complete provider request body and method, as well as the owning thread,
 turn, item and RPC ID. If Codex revises a command or scope while reusing those
 IDs, a decision for the previous version is rejected as stale. The digest is
-only an identity binding; the full command remains available only in the live
-provider request, subject to the existing bounded summary rules.
+only an identity binding; the full command and scope are read from the live
+provider request through the bounded exact path above.
 
 New instructions now use `turn/start` only when Codex reports the thread idle.
 An active turn returns `pending_request_mismatch` instead of implicitly using

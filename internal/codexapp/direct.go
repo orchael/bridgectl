@@ -16,7 +16,7 @@ import (
 // structured execution mode; the interactive relay remains a separate path.
 func Direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error) (*ResponseClient, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	conn, err := DialAppServer(dialCtx, endpoint)
+	conn, peer, err := dialOwner(dialCtx, endpoint)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func Direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func
 		break
 	}
 	updates := make(chan bridge.Interaction, 64)
-	client := &ResponseClient{conn: conn, sessionID: sessionID, state: observerState{threadID: started.Thread.ID, status: started.Thread.Status}, Updates: updates, everConnected: true, eventSink: sink}
+	client := &ResponseClient{conn: conn, peer: peer, sessionID: sessionID, state: observerState{threadID: started.Thread.ID, status: started.Thread.Status}, Updates: updates, everConnected: true, eventSink: sink}
 	client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.started"})
 	if started.Thread.Status.Type == threadStatusIdle {
 		updates <- statusToInteraction(&client.state, started.Thread.Status)
@@ -66,6 +66,9 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		c.mu.Lock()
 		c.emitEventLocked(bridge.AgentEvent{Source: "bridgectl", Type: "session.disconnected"})
 		c.closed, c.conn, c.turnID = true, nil, ""
+		c.binding, c.acknowledged = nil, nil
+		c.deferred = nil
+		c.peer = peerProof{}
 		c.pendingDetail, c.state.pending = nil, nil
 		c.state.status = threadStatusPayload{Type: threadStatusNotLoaded}
 		c.abandonRPCsLocked()
@@ -131,6 +134,7 @@ func (c *ResponseClient) directRPCResultLocked(env envelope, updates chan bridge
 			outcome.err = bridge.ErrProviderDeliveryUnknown
 		} else {
 			outcome.turnID = response.Turn.ID
+			c.recordTurnLocked(pending, outcome.turnID)
 			if pending.generation == c.turnGeneration && c.lastCompletedTurnID != outcome.turnID {
 				changed := c.turnID != outcome.turnID
 				c.turnID = outcome.turnID
@@ -180,6 +184,7 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 		if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == c.state.threadID && len(p.Questions) == 1 && p.Questions[0].ID != "" && !p.Questions[0].IsSecret && len(env.ID) > 0 {
 			c.requestID = append(json.RawMessage(nil), env.ID...)
 			c.questionID, c.approval, c.submitted = p.Questions[0].ID, false, false
+			c.exactApproval = false
 			c.captureQuestionLocked(env, p)
 		}
 	}
@@ -189,6 +194,8 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 			c.requestID = append(json.RawMessage(nil), env.ID...)
 			c.questionID, c.submitted = "", false
 			c.approval = approvalSupported(env, p)
+			c.approvalReason = c.reviewReasonLocked(env, p)
+			c.exactApproval = c.approvalReason == ""
 			c.captureApprovalLocked(env, p)
 		}
 	}
@@ -211,7 +218,9 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.answered", TurnID: c.turnID, RequestID: requestID})
 				}
 			}
-			c.questionID, c.pendingDetail, c.approval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, "", "", nil, true
+			c.binding = nil
+			c.deferred = nil
+			c.questionID, c.pendingDetail, c.approval, c.exactApproval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, false, "", "", nil, true
 		}
 	}
 }
