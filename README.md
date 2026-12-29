@@ -123,8 +123,8 @@ make chat-claude     # or chat-opencode, chat-codex, chat-gemini
 
 #### Portable DEV launcher on Linux
 
-Use a trusted private checkout with a short path (the Unix socket path must
-fit in 107 bytes). The private profile filesystem must support Linux atomic
+Use a trusted private checkout with a short physical path without `$` or
+`:` (the Unix socket path must fit in 107 bytes). The private profile filesystem must support Linux atomic
 no-replace rename (`renameat2` with `RENAME_NOREPLACE`); otherwise initialization
 fails closed rather than overwriting enrollment. Install Go per `go.mod`, GNU Make, coreutils and Python 3
 at `/usr/bin/python3`. From the checkout on a fresh desktop:
@@ -141,14 +141,19 @@ if [ -s "$NVM_DIR/nvm.sh" ]; then
 fi
 node --version                         # verify the major matches .nvmrc
 make install-dev-wrapper
-export PATH="$HOME/.local/bin:$PWD/node_modules/.bin:$PATH"
+# Use the standard nvm install or a system Node, without project PATH entries.
+dev_path="$PWD/node_modules/.bin:/usr/local/bin:/usr/bin:/bin"
+if [[ -n ${NVM_BIN:-} && $NVM_BIN == "$HOME"/.nvm/versions/node/v*/bin ]]; then
+    dev_path="$NVM_BIN:$dev_path"
+fi
+export PATH="$HOME/.local/bin:$dev_path"
 bridgectl-dev --version
 # Sign in to Codex in the isolated provider home, not the installed profile.
 dev_home="$PWD/.dev/launcher/home"
-env -i PATH="$PATH" TERM="${TERM:-dumb}" HOME="$dev_home" \
+env -i PATH="$dev_path" TERM="${TERM:-dumb}" HOME="$dev_home" \
     XDG_CONFIG_HOME="$dev_home/.config" CODEX_HOME="$dev_home/.codex" "$PWD/node_modules/.bin/codex" login
 # Follow the DEV authorization link. Activation starts a background daemon
-# if needed, inheriting this shell's PATH. Do not start a second server.
+# if needed, using the launcher's provider PATH. Do not start a second server.
 bridgectl-dev login --no-browser
 bridgectl-dev server status
 bridgectl-dev session start --provider codex "$PWD"
@@ -181,7 +186,16 @@ ignored `.dev/launcher/` profile to keep existing Make sessions independent.
 It serializes profile preparation, seeds `state/bridge.yaml` before first use, targets `https://bridge.orchael.dev`
 and uses a private home, config and socket. Keep this profile private. Sign in
 to providers separately using the DEV home instead of importing credentials.
-Only PATH, terminal and locale settings pass through, plus an explicit
+New profiles set `runtime.provider_root` to the absolute launcher checkout.
+Relative session paths still use the caller's working directory. Existing
+profiles are never rewritten. Before using a legacy profile outside the
+checkout, verify its provider root points to the trusted checkout. Check it
+again after moving a checkout.
+
+The launcher builds PATH from the active standard nvm installation under
+the account's `~/.nvm/versions/node`, the checkout's `node_modules/.bin`,
+and `/usr/local/bin:/usr/bin:/bin`. Use standard nvm or install the required
+Node version in a system location. Terminal and locale settings pass through, plus an explicit
 `BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` on the daemon invocation.
 Use trusted arguments. Explicit CLI flags such as a remote target or alternate
 login URL retain their normal meaning.

@@ -3,8 +3,11 @@
 import ctypes
 import errno
 import fcntl
+import json
 import os
 from pathlib import Path
+import pwd
+import re
 import stat
 import sys
 import tempfile
@@ -92,6 +95,44 @@ def publish_seed(seed, config):
         raise OSError(error, os.strerror(error), str(config))
 
 
+def provider_path():
+    # Never search the caller's project, relative PATH entries or shell shims.
+    # Keep the active nvm version only under the account's real nvm tree.
+    paths = [str(ROOT / "node_modules/.bin"), "/usr/local/bin", "/usr/bin", "/bin"]
+    active = os.environ.get("NVM_BIN", "")
+    versions = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".nvm/versions/node"
+    directory = Path(active)
+    if (directory.name == "bin" and directory.parent.parent == versions and
+            re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", directory.parent.name) and
+            directory.resolve() == directory and ":" not in active):
+        node = directory / "node"
+        if node.is_file() and node.resolve() == node and os.access(node, os.X_OK):
+            paths.insert(0, str(directory))
+    return os.pathsep.join(paths)
+
+
+def validate_address(address):
+    # Shutdown or atomic publication can unlink an already-open inode.
+    # Reopen the current name once, applying every check to the replacement.
+    for _ in range(2):
+        try:
+            fd = os.open(address, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                    not (stat.S_IMODE(info.st_mode) & ~0o644) and info.st_nlink in (0, 1),
+                    "unsafe DEV discovery address")
+            if info.st_nlink == 0:
+                continue
+            expected = os.fsencode(STATE / "server.sock")
+            require(stream.read(len(expected) + 2) in (expected, expected + b"\n"),
+                    "refusing discovery outside the DEV socket")
+            return
+    sys.exit("bridgectl-dev: unstable DEV discovery address")
+
+
 def prepare_locked():
     for path in STATE.iterdir():
         try:
@@ -111,23 +152,17 @@ def prepare_locked():
         require(template.resolve() == template and template.is_file(), "unsafe DEV template")
         with tempfile.TemporaryDirectory(dir=STATE) as staging:
             seed = Path(staging) / "seed"
-            seed.write_bytes(template.read_bytes())
+            # Config expands $variables in provider_root. Never let an
+            # expansion reinterpret a literal checkout name.
+            require("$" not in str(ROOT), "unsupported $ in DEV checkout path")
+            root = json.dumps(str(ROOT), ensure_ascii=False)
+            header = f"runtime:\n  provider_root: {root}\n"
+            seed.write_bytes(header.encode() + template.read_bytes())
             publish_seed(seed, config)
     info = config.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
             info.st_nlink == 1, "unsafe DEV config")
-    address = STATE / "server.addr"
-    try:
-        fd = os.open(address, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return  # daemon removed the address during shutdown
-    with os.fdopen(fd) as stream:
-        info = os.fstat(stream.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
-                info.st_uid == os.getuid(), "unsafe DEV discovery address")
-        endpoint = stream.read().strip()
-    require(endpoint == str(STATE / "server.sock"),
-            "refusing discovery outside the DEV socket")
+    validate_address(STATE / "server.addr")
 
 
 def main():
@@ -144,12 +179,16 @@ def main():
             require(flag != "--listen" and
                     not (flag == "--mode" and value in ("secure", "tls", "mtls")),
                     "DEV server requires the private Unix socket")
+    require(ROOT.is_absolute() and ROOT.resolve() == ROOT and ":" not in str(ROOT) and
+            (ROOT / "cmd/bridgectl/main.go").is_file() and
+            (ROOT / "go.mod").read_text().startswith("module github.com/orchael/bridgectl\n"),
+            "expected a physical launcher checkout without PATH separators")
     binary = candidate()
     prepare()
     # Do not inherit enrollment keys, provider tokens or discovery overrides.
-    env = {key: os.environ[key] for key in ("PATH", "TERM", "LANG", "LC_ALL", "COLORTERM")
+    env = {key: os.environ[key] for key in ("TERM", "LANG", "LC_ALL", "COLORTERM")
            if key in os.environ}
-    env.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"),
+    env.update(PATH=provider_path(), HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"),
                BRIDGECTL_TEST_DIR=str(PROFILE), BRIDGECTL_STATE_DIR=str(STATE),
                BRIDGECTL_DEV_UNIX_ONLY="1",
                BRIDGECTL_BRIDGE_URL="https://bridge.orchael.dev")
