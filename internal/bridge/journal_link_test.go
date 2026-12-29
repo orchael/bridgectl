@@ -78,15 +78,66 @@ func TestJournalLink(t *testing.T) {
 			}
 			l, done = connect(3)
 			ask(linkMessage{Op: "open", Ref: ref}, "reference")
-			for _, op := range []string{"result", "proof", "pending", "accepted"} {
+			for _, op := range []string{"result", "proof", "pending"} {
 				ask(linkMessage{Op: op, Ref: ref}, op)
 			}
+			if err := l.send(ctx, "bridge", linkMessage{Op: "accepted", Ref: ref}); err != nil {
+				t.Fatal(err)
+			}
+			_ = l.conn.Close()
+			if <-done == nil {
+				t.Fatal("expected lost receipt reply")
+			}
+			l, done = connect(4)
+			ask(linkMessage{Op: "open", Ref: ref}, "reference")
+			ask(linkMessage{Op: "accepted", Ref: ref}, "accepted")
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := attachCommit(t, s, p, 4).Proof(ctx, CompletionReference(ref), 0); err == nil {
+			if _, err := attachCommit(t, s, p, 5).Proof(ctx, CompletionReference(ref), 0); err == nil {
 				t.Fatal("proof retained")
 			}
 		})
+	}
+}
+
+func TestJournalRevocationAfterCancel(t *testing.T) {
+	s, p, e := commitFixture(t)
+	path := s.db.Path()
+	b := p.binding
+	attachCommit(t, s, p, 1)
+	appendCommit(t, s, e)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	x, y := net.Pipe()
+	defer func() { _ = y.Close() }()
+	key := [32]byte{1}
+	done := make(chan error, 1)
+	go func() { done <- s.ServeCompletionLink(ctx, x, b, 2, key, p.Current) }()
+	l := journalLink{conn: y, key: key, scope: linkScope{b.Organization, b.Installation, b.Actor, b.Subject, b.Epoch, b.Session, b.Turn, b.Task, b.Prompt, b.Run, b.After, b.ExpiresUnix, 2}, current: func(context.Context, linkScope) bool { return true }}
+	if err := l.send(ctx, "bridge", linkMessage{Op: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.receive(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if <-done == nil {
+		t.Fatal("unexpected acceptance")
+	}
+	other := b
+	other.Epoch = b.Installation
+	if s.RevokeCompletionBinding(other) == nil {
+		t.Fatal("wrong grant revoked")
+	}
+	if err := s.RevokeCompletionBinding(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openCommitDB(t, path)
+	if _, err := s.OpenCompletionStream(t.Context(), b, 3, p); err == nil {
+		t.Fatal("resurrected grant")
 	}
 }

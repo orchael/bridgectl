@@ -34,7 +34,7 @@ func (store *BoltSessionStore) ServeCompletionLink(parent context.Context, conn 
 	}
 	ctx, cancel := context.WithDeadline(parent, time.Unix(b.ExpiresUnix, 0))
 	defer cancel()
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	l := &journalLink{conn: conn, key: key, scope: linkScope{b.Organization, b.Installation, b.Actor, b.Subject, b.Epoch, b.Session, b.Turn, b.Task, b.Prompt, b.Run, b.After, b.ExpiresUnix, gen}, current: func(ctx context.Context, _ linkScope) bool { return current(ctx, b, gen) }}
@@ -122,4 +122,20 @@ func (store *BoltSessionStore) ServeCompletionLink(parent context.Context, conn 
 			return nil
 		}
 	}
+}
+
+// RevokeCompletionBinding is for an authoritative grant-revocation event,
+// independent of transport lifetime. Never use it for transient disconnects.
+// The immutable epoch fences replacement grants even across reconnects.
+func (store *BoltSessionStore) RevokeCompletionBinding(b CompletionBinding) error {
+	return store.db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(commitBucket)
+		r, err := readCommit(bucket)
+		if err != nil || r.Binding != b {
+			return ErrCompletionDenied
+		}
+		r.Revoked = true
+		tx.OnCommit(store.commits.notify)
+		return saveCommit(bucket, r)
+	})
 }
