@@ -1,0 +1,102 @@
+name: Build pinned DEV candidates
+
+# Run only from reviewed main in a private Orchael build repository.
+# Artifacts inherit repository read access. Never upload from the public repo.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  candidate:
+    if: >-
+      github.event.repository.visibility == 'private' &&
+      github.repository_owner == 'orchael' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 400
+            sha: 7e7d38eb20e44c258f436283f34f152c82ffd68a
+          - pr: 403
+            sha: 86583f56c25ec5a414feb3c286ee805e6c3c6723
+    env:
+      SOURCE_SHA: ${{ matrix.sha }}
+      BRIDGECTL_TEST_ENV: github-hosted
+      GOTOOLCHAIN: local
+    steps:
+      - name: Verify hosted runner and fetch only the reviewed commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" == github-hosted/Linux/X64 ]]
+          git init -q
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags --depth=1 https://github.com/orchael/bridgectl.git "$SOURCE_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+          ./scripts/require-disposable-ci.sh
+          if ./scripts/host-server-marker.sh; then exit 1; fi
+          awk '/^MemAvailable:/ { ok = $2 >= 5242880 } END { exit !ok }' /proc/meminfo
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+          token: ''
+
+      - name: Build Linux amd64 candidates without running them
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOOS)/$(go env GOARCH)" = linux/amd64
+          make build-cli VERSION="$SOURCE_SHA" GO_BUILD_FLAGS='-trimpath -buildvcs=true -mod=readonly'
+          mkdir out
+          cp bin/bridgectl out/
+          if [[ "$SOURCE_SHA" == 86583f56c25ec5a414feb3c286ee805e6c3c6723 ]]; then
+            go test -c -trimpath -mod=readonly -tags codexreview -o out/native.test ./e2e/codexreview
+          fi
+          git diff --exit-code HEAD --
+          {
+            echo "source=orchael/bridgectl@$SOURCE_SHA"
+            echo "tree=$(git rev-parse HEAD^{tree})"
+            echo "workflow=$GITHUB_WORKFLOW_REF@$GITHUB_SHA"
+            echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+            go version
+          } > out/PROVENANCE
+          cd out
+          files=(bridgectl PROVENANCE)
+          if [[ -f native.test ]]; then files+=(native.test); fi
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat PROVENANCE SHA256SUMS
+
+          # Artifact ZIP downloads discard execute bits. Preserve them inside
+          # a tar and verify the exact payload before handing it to the action.
+          tar -cf ../candidates.tar -- "${files[@]}" SHA256SUMS
+          cd ..
+          sha256sum candidates.tar
+          mkdir verify
+          tar -xf candidates.tar -C verify
+          cd verify
+          sha256sum -c SHA256SUMS
+          test -x bridgectl
+          if [[ "$SOURCE_SHA" == 86583f56c25ec5a414feb3c286ee805e6c3c6723 ]]; then
+            test -x native.test
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dev-${{ matrix.pr }}-${{ matrix.sha }}-${{ github.run_attempt }}
+          path: candidates.tar
+          if-no-files-found: error
+          retention-days: 1
