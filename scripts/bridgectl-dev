@@ -131,6 +131,19 @@ def prepare_locked():
 
 
 def main():
+    # Reject explicit TCP requests before exec. The matching daemon also
+    # checks the effective configuration, including login auto-start and YAML.
+    args = sys.argv[1:]
+    if "--" in args:
+        args = args[:args.index("--")]
+    if "server" in args and "start" in args:
+        for i, arg in enumerate(args):
+            flag, sep, value = arg.partition("=")
+            if flag == "--mode" and not sep:
+                value = args[i + 1] if i + 1 < len(args) else ""
+            require(flag != "--listen" and
+                    not (flag == "--mode" and value in ("secure", "tls", "mtls")),
+                    "DEV server requires the private Unix socket")
     binary = candidate()
     prepare()
     # Do not inherit enrollment keys, provider tokens or discovery overrides.
@@ -138,6 +151,7 @@ def main():
            if key in os.environ}
     env.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"),
                BRIDGECTL_TEST_DIR=str(PROFILE), BRIDGECTL_STATE_DIR=str(STATE),
+               BRIDGECTL_DEV_UNIX_ONLY="1",
                BRIDGECTL_BRIDGE_URL="https://bridge.orchael.dev")
     opt = "BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS"
     if os.environ.get(opt) == "1":

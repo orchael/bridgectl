@@ -133,20 +133,36 @@ at `/usr/bin/python3`. From the checkout on a fresh desktop:
 make build-cli
 chmod go-w bin/bridgectl
 make agents-setup                       # for provider sessions
+# If setup used nvm, activate the checkout's Node version in this shell too.
+export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+if [ -s "$NVM_DIR/nvm.sh" ]; then
+    . "$NVM_DIR/nvm.sh"
+    nvm use
+fi
+node --version                         # verify the major matches .nvmrc
 make install-dev-wrapper
 export PATH="$HOME/.local/bin:$PWD/node_modules/.bin:$PATH"
 bridgectl-dev --version
-bridgectl-dev login --no-browser         # follow the DEV authorization link
 # Sign in to Codex in the isolated provider home, not the installed profile.
 dev_home="$PWD/.dev/launcher/home"
 env -i PATH="$PATH" TERM="${TERM:-dumb}" HOME="$dev_home" \
     XDG_CONFIG_HOME="$dev_home/.config" CODEX_HOME="$dev_home/.codex" "$PWD/node_modules/.bin/codex" login
-bridgectl-dev server start --direct      # foreground, from the checkout
-# In another terminal with the same PATH:
+# Follow the DEV authorization link. Activation starts a background daemon
+# if needed, inheriting this shell's PATH. Do not start a second server.
+bridgectl-dev login --no-browser
 bridgectl-dev server status
 bridgectl-dev session start --provider codex "$PWD"
 bridgectl-dev server stop --direct       # after sessions finish
 ```
+
+On a disposable DEV desktop, verify that status reports Codex available,
+the session works, and the DEV PID and socket disappear after shutdown.
+Check that installed sessions remain available. Stub tests cannot verify
+enrollment or provider authentication. For a foreground run, first confirm
+the DEV daemon has exited, then use `bridgectl-dev server start --direct --mode local`
+from the checkout with the same Node environment. The launcher supports
+only its private Unix socket. Omit TCP listen flags and YAML listeners.
+Use a matching CLI build with the Unix-only startup guard, including for overrides.
 
 The link tracks script upgrades in this checkout. Reinstalling refuses
 unrelated files and links. Rebuild with `make build-cli`, remove group/other

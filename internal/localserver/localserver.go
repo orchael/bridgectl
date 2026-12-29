@@ -526,6 +526,13 @@ func Start(cfg Config) (*Server, error) {
 		}
 	}
 
+	// Check after YAML merging and before opening state or starting workers.
+	// Login starts a detached child with the same launcher environment.
+	if os.Getenv("BRIDGECTL_DEV_UNIX_ONLY") == "1" &&
+		(cfg.ListenAddr != "" || (cfg.SecurityMode != "" && cfg.SecurityMode != ModeLocal)) {
+		return nil, errors.New("DEV server requires the private Unix socket")
+	}
+
 	// Apply built-in defaults for any fields still at zero.
 	if cfg.RateLimits.GlobalRPS == 0 {
 		cfg.RateLimits.GlobalRPS = 100
@@ -1122,7 +1129,7 @@ func Start(cfg Config) (*Server, error) {
 
 	// Write address file.
 	addrFile := filepath.Join(stateDir, "server.addr")
-	if err := os.WriteFile(addrFile, []byte(listenAddr), 0o644); err != nil {
+	if err := publishServerAddress(addrFile, listenAddr, os.Rename); err != nil {
 		_ = ln.Close()
 		sup.Close()
 		return nil, fmt.Errorf("write addr file: %w", err)

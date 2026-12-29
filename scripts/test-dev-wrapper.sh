@@ -47,6 +47,7 @@ echo ran >> "$PWD/../executed"
 [[ $HOME == "$PWD/.dev/launcher/home" && $XDG_CONFIG_HOME == "$HOME/.config" ]]
 [[ $BRIDGECTL_BRIDGE_URL == https://bridge.orchael.dev ]]
 [[ -z ${CODEX_HOME+x} && -z ${BRIDGECTL_ENROLL_KEY+x} ]]
+[[ $BRIDGECTL_DEV_UNIX_ONLY == 1 ]]
 [[ -s $BRIDGECTL_STATE_DIR/bridge.yaml ]]
 printf '<%s>' "$0" "${BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS-unset}" "$@"
 STUB
@@ -140,6 +141,16 @@ cp -R bin cmd go.mod "$other/"
 [[ $(BRIDGECTL_DEV_BINARY="$other/bin/bridgectl" BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1 \
     "$dest" session start 'two words' '' '*' --flag) == "<$other/bin/bridgectl><1><session><start><two words><><*><--flag>" ]]
 [[ $(cat "$state/bridge.yaml") == enrolled ]]
+: > "$tmp/executed"
+
+reject "$dest" server start --direct --listen 127.0.0.1:9445
+reject "$dest" server start --listen=127.0.0.1:9445 --direct
+reject "$dest" server start --direct --mode tls
+reject "$dest" server start --mode=mtls --direct
+reject "$dest" server start --mode secure --direct
+[[ $("$dest" server start --direct --mode local) == *"<server><start><--direct><--mode><local>" ]]
+[[ $("$dest" server stop --direct) == *"<server><stop><--direct>" ]]
+[[ $("$dest" session start --mode structured .) == *"<session><start><--mode><structured><.>" ]]
 : > "$tmp/executed"
 
 for bad in '' bin/bridgectl "$repo/bin/../bin/bridgectl" "$tmp/missing" "$HOME/.local/bin/bridgectl"; do
