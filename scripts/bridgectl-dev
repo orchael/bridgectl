@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Launch a trusted checkout build in a private DEV profile."""
+import fcntl
 import os
 from pathlib import Path
 import stat
@@ -39,16 +40,37 @@ def candidate():
     return binary
 
 
+def private_directory(directory):
+    directory.mkdir(exist_ok=True)
+    info = directory.lstat()
+    unsafe = 0o002 if directory == ROOT / ".dev" else 0o077
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
+            not info.st_mode & unsafe, f"unsafe DEV directory: {directory}")
+
+
 def prepare():
     os.umask(0o077)
-    for directory in (ROOT / ".dev", PROFILE, STATE, HOME, HOME / ".config",
-                      HOME / ".config/bridgectl"):
-        directory.mkdir(exist_ok=True)
-        info = directory.lstat()
-        unsafe = 0o002 if directory == ROOT / ".dev" else 0o077
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
-                not info.st_mode & unsafe, f"unsafe DEV directory: {directory}")
+    for directory in (ROOT / ".dev", PROFILE):
+        private_directory(directory)
 
+    # Keep a stable lock inode outside STATE. Do not unlink it: waiting and
+    # future processes must lock the same inode. Never follow a supplied link.
+    lock = PROFILE / ".prepare.lock"
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                info.st_nlink == 1 and not info.st_mode & 0o077,
+                "unsafe DEV preparation lock")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        for directory in (STATE, HOME, HOME / ".config", HOME / ".config/bridgectl"):
+            private_directory(directory)
+        prepare_locked()
+    finally:
+        os.close(fd)
+
+
+def prepare_locked():
     for path in STATE.iterdir():
         info = path.lstat()
         require(not stat.S_ISLNK(info.st_mode) and
