@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -176,7 +178,7 @@ func TestCompletionStreamCommitBoundary(t *testing.T) {
 	if err := s.db.Update(func(tx *bolt.Tx) error {
 		e.Sequence = 1
 		e.Timestamp = time.Now()
-		if err := s.recordCompletion(tx, e, [32]byte{}); err != nil {
+		if _, err := s.recordCompletion(tx, e, [32]byte{}); err != nil {
 			return err
 		}
 		return rollback
@@ -412,41 +414,47 @@ func TestCompletionStreamConflict(t *testing.T) {
 
 func TestCompletionConflictSurvivesReopen(t *testing.T) {
 	for _, kind := range []string{"turn.failed", "turn.interrupted"} {
-		t.Run(kind, func(t *testing.T) {
-			s, p, e := commitFixture(t)
-			path := s.db.Path()
-			stream := attachCommit(t, s, p, 1)
-			appendCommit(t, s, e)
-			ref, err := stream.Wait(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			e.Type = kind
-			e.EventID = uuid.NewString()
-			e.Payload = nil
-			if _, err := s.AppendAgentEvent(e); !errors.Is(err, ErrPromptConflict) {
-				t.Fatal("ledger conflict not reported", err)
-			}
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
-			s = openCommitDB(t, path)
-			stream = attachCommit(t, s, p, 2)
-			if _, err := stream.Wait(t.Context()); !errors.Is(err, ErrCompletionGap) {
-				t.Fatal("replayed conflicting completion", err)
-			}
-			if _, err := stream.Proof(t.Context(), ref, 0); !errors.Is(err, ErrCompletionGap) {
-				t.Fatal("exposed conflicting proof", err)
-			}
-			page, err := s.LoadAgentEvents(e.SessionID, 0, 2)
-			if err != nil || len(page.Events) != 2 || page.Events[1].Type != kind {
-				t.Fatal("lost conflict evidence", err)
-			}
-			prompt, err := s.GetAgentPrompt(e.SessionID, e.PromptID)
-			if err != nil || prompt.Status != "completed" {
-				t.Fatal("prompt overwritten", err)
-			}
-		})
+		for _, task := range []string{"task1", "", "different"} {
+			t.Run(kind+"/task="+task, func(t *testing.T) {
+				s, p, e := commitFixture(t)
+				path := s.db.Path()
+				stream := attachCommit(t, s, p, 1)
+				appendCommit(t, s, e)
+				ref, err := stream.Wait(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.Type = kind
+				e.TaskID = task
+				e.EventID = uuid.NewString()
+				e.Payload = nil
+				if _, err := s.AppendAgentEvent(e); !errors.Is(err, ErrPromptConflict) {
+					t.Fatal("ledger conflict not reported", err)
+				}
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				s = openCommitDB(t, path)
+				stream = attachCommit(t, s, p, 2)
+				if _, err := stream.Wait(t.Context()); !errors.Is(err, ErrCompletionGap) {
+					t.Fatal("replayed conflicting completion", err)
+				}
+				if _, err := stream.Proof(t.Context(), ref, 0); !errors.Is(err, ErrCompletionGap) {
+					t.Fatal("exposed conflicting proof", err)
+				}
+				if err := stream.Acknowledge(t.Context(), ref, CompletionHandoff); !errors.Is(err, ErrCompletionGap) {
+					t.Fatal("acknowledged conflict", err)
+				}
+				page, err := s.LoadAgentEvents(e.SessionID, 0, 2)
+				if err != nil || len(page.Events) != 2 || page.Events[1].Type != kind {
+					t.Fatal("lost conflict evidence", err)
+				}
+				prompt, err := s.GetAgentPrompt(e.SessionID, e.PromptID)
+				if err != nil || prompt.Status != "completed" {
+					t.Fatal("prompt overwritten", err)
+				}
+			})
+		}
 	}
 }
 
@@ -539,5 +547,66 @@ func TestCompletionWaitFences(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 		})
+	}
+}
+
+// A separate test process dies after Bolt publishes the write but before
+// OnCommit can signal a reader. No clean Close or application flush runs.
+func TestCompletionCrashBeforeNotify(t *testing.T) {
+	const child = "MAR388_CRASH_FIXTURE"
+	if os.Getenv(child) == "1" {
+		var e AgentEvent
+		if err := json.NewDecoder(os.Stdin).Decode(&e); err != nil {
+			t.Fatal(err)
+		}
+		s := openCommitDB(t, "journal.db")
+		s.commits.mu.Lock()
+		go func() { _, _ = s.AppendAgentEvent(e); os.Exit(42) }()
+		// Only the fixture inspects commit visibility while notification is held.
+		for {
+			page, err := s.LoadAgentEvents(e.SessionID, 0, 1)
+			if err != nil {
+				os.Exit(43)
+			}
+			if len(page.Events) == 1 && page.Events[0].EventID == e.EventID {
+				os.Exit(41)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	s, p, e := commitFixture(t)
+	attachCommit(t, s, p, 1)
+	path := s.db.Path()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestCompletionCrashBeforeNotify$")
+	cmd.Dir = filepath.Dir(path)
+	cmd.Env = append(os.Environ(), child+"=1")
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdin = strings.NewReader(string(data))
+	out, err := cmd.CombinedOutput()
+	var status *exec.ExitError
+	if !errors.As(err, &status) || status.ExitCode() != 41 {
+		t.Fatalf("crash fixture: %v %s", err, out)
+	}
+	s = openCommitDB(t, path)
+	stream := attachCommit(t, s, p, 2)
+	ref, err := stream.Wait(ctx)
+	if err != nil || ref != (CompletionReference{e.SessionID, e.EventID, 1}) {
+		t.Fatal("lost reference after crash", err)
+	}
+	page, err := stream.Proof(ctx, ref, 0)
+	if err != nil || len(page.Events) != 1 || page.Events[0].EventID != e.EventID {
+		t.Fatal("lost proof after crash", err)
 	}
 }

@@ -297,15 +297,16 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 		if err := metas.Put([]byte(event.SessionID), encoded); err != nil {
 			return err
 		}
-		if err := s.recordCompletion(tx, event, digest); err != nil {
+		invalidated, err := s.recordCompletion(tx, event, digest)
+		if err != nil {
 			return err
 		}
 		if outcome := agentPromptOutcome(event); outcome != "" {
 			if outcome == "delivery_unknown" {
 				return markAgentPromptUnknownTx(tx, event.SessionID, event.PromptID, event.Payload["code"])
 			}
-			err := completeAgentPromptTx(tx, event.SessionID, event.PromptID, outcome, event.TurnID, true)
-			if errors.Is(err, ErrPromptConflict) && conflictingCompletion(tx, event) {
+			err = completeAgentPromptTx(tx, event.SessionID, event.PromptID, outcome, event.TurnID, true)
+			if errors.Is(err, ErrPromptConflict) && invalidated {
 				// Preserve the prior ledger outcome, but commit the contradictory
 				// journal evidence and its gap before reporting the conflict.
 				ledgerConflict = true

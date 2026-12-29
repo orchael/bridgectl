@@ -285,36 +285,27 @@ func restorePinnedIdentity(tx *bolt.Tx, e *AgentEvent, digest [32]byte) (bool, e
 	return true, nil
 }
 
-func conflictingCompletion(tx *bolt.Tx, e AgentEvent) bool {
-	if e.Type != "turn.failed" && e.Type != "turn.interrupted" {
-		return false
-	}
-	r, err := readCommit(tx.Bucket(commitBucket))
-	return err == nil && r.Gap && r.Ref.Sequence != 0 && r.Binding.Session == e.SessionID &&
-		r.Binding.Turn == e.TurnID && r.Binding.Prompt == e.PromptID && r.Binding.Task == e.TaskID
-}
-
 // Called inside the journal's write transaction. OnCommit can only signal
 // after Bolt commits the event, prompt outcome and reference together.
-func (store *BoltSessionStore) recordCompletion(tx *bolt.Tx, e AgentEvent, digest [32]byte) error {
+func (store *BoltSessionStore) recordCompletion(tx *bolt.Tx, e AgentEvent, digest [32]byte) (bool, error) {
 	bucket := tx.Bucket(commitBucket)
 	if bucket == nil {
-		return nil
+		return false, nil
 	}
 	r, err := readCommit(bucket)
 	if err != nil {
-		return nil
+		return false, nil
 	} // unreadable side state cannot authorize replay
 	if time.Now().Unix() >= r.Binding.ExpiresUnix {
 		tx.OnCommit(store.commits.notify)
-		return tx.DeleteBucket(commitBucket)
+		return false, tx.DeleteBucket(commitBucket)
 	}
 	if r.Binding.Session != e.SessionID || r.Gap || r.Phase == CompletionAccepted || r.Revoked {
-		return nil
+		return false, nil
 	}
 	before := r.Ref
 	if err := r.record(bucket, e); err != nil {
-		return err
+		return false, err
 	}
 	if r.Ref != before {
 		r.Digest = digest
@@ -323,7 +314,8 @@ func (store *BoltSessionStore) recordCompletion(tx *bolt.Tx, e AgentEvent, diges
 	if r.Gap || r.Ref != before {
 		tx.OnCommit(store.commits.notify)
 	}
-	return saveCommit(bucket, r)
+	// Report the transition itself. Contradictory evidence may lack matching metadata.
+	return r.Gap, saveCommit(bucket, r)
 }
 
 func (s *CompletionStream) state(tx *bolt.Tx) (completionState, error) {
