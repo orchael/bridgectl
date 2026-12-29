@@ -1,0 +1,97 @@
+#!/usr/bin/python3 -I
+"""Launch a trusted checkout build in a private DEV profile."""
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILE = ROOT / ".dev" / "launcher"
+STATE = PROFILE / "state"
+HOME = PROFILE / "home"
+
+
+def require(ok, message):
+    if not ok:
+        sys.exit("bridgectl-dev: " + message)
+
+
+def candidate():
+    raw = os.environ.get("BRIDGECTL_DEV_BINARY", str(ROOT / "bin/bridgectl"))
+    binary = Path(raw)
+    require(binary.is_absolute() and str(binary) == raw and
+            not raw.startswith("//") and not any(ord(c) < 32 for c in raw) and
+            binary.resolve() == binary and len(binary.parts) >= 4 and
+            binary.parts[-2:] == ("bin", "bridgectl"),
+            "expected a canonical absolute checkout/bin/bridgectl without symlinks")
+    repo = binary.parents[1]
+    require(repo not in (Path("/usr"), Path("/usr/local"), Path.home() / ".local") and
+            (repo / "cmd/bridgectl/main.go").is_file() and
+            (repo / "go.mod").read_text().startswith("module github.com/orchael/bridgectl\n"),
+            "expected a bridgectl checkout, not an installed binary")
+    require(binary.is_file() and os.access(binary, os.X_OK),
+            "missing executable, run make build-cli")
+    info = binary.stat()
+    require(info.st_uid == os.getuid() and info.st_nlink == 1 and
+            not info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID),
+            "unsafe binary owner, permissions or hard link")
+    return binary
+
+
+def prepare():
+    os.umask(0o077)
+    for directory in (ROOT / ".dev", PROFILE, STATE, HOME, HOME / ".config",
+                      HOME / ".config/bridgectl"):
+        directory.mkdir(exist_ok=True)
+        info = directory.lstat()
+        unsafe = 0o002 if directory == ROOT / ".dev" else 0o077
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
+                not info.st_mode & unsafe, f"unsafe DEV directory: {directory}")
+
+    for path in STATE.iterdir():
+        info = path.lstat()
+        require(not stat.S_ISLNK(info.st_mode) and
+                (not stat.S_ISREG(info.st_mode) or info.st_nlink == 1),
+                f"unsafe DEV state entry: {path}")
+
+    # Like make dev-login, seed before login can search other config locations.
+    # Publish only a complete file, never overwrite an existing enrollment.
+    config = STATE / "bridge.yaml"
+    if not config.exists():
+        template = ROOT / "config/bridge-repo-dev.yaml"
+        require(template.resolve() == template and template.is_file(), "unsafe DEV template")
+        with tempfile.TemporaryDirectory(dir=STATE) as staging:
+            seed = Path(staging) / "seed"
+            seed.write_bytes(template.read_bytes())
+            try:
+                os.link(seed, config)
+            except FileExistsError:
+                pass
+    require(config.is_file() and not config.is_symlink(), "unsafe DEV config")
+    address = STATE / "server.addr"
+    if address.exists():
+        require(address.is_file() and address.read_text().strip() == str(STATE / "server.sock"),
+                "refusing discovery outside the DEV socket")
+
+
+def main():
+    binary = candidate()
+    prepare()
+    # Do not inherit enrollment keys, provider tokens or discovery overrides.
+    env = {key: os.environ[key] for key in ("PATH", "TERM", "LANG", "LC_ALL", "COLORTERM")
+           if key in os.environ}
+    env.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"),
+               BRIDGECTL_TEST_DIR=str(PROFILE), BRIDGECTL_STATE_DIR=str(STATE),
+               BRIDGECTL_BRIDGE_URL="https://bridge.orchael.dev")
+    opt = "BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS"
+    if os.environ.get(opt) == "1":
+        env[opt] = "1"
+    os.execve(binary, [str(binary), *sys.argv[1:]], env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError) as error:
+        sys.exit(f"bridgectl-dev: {error}")

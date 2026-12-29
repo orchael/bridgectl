@@ -121,6 +121,56 @@ make chat-claude     # or chat-opencode, chat-codex, chat-gemini
 
 ### Developing bridgectl when bridgectl is already installed
 
+#### Portable DEV launcher on Linux
+
+Use a trusted private checkout with a short path (the Unix socket path must
+fit in 107 bytes). Install Go per `go.mod`, GNU Make, coreutils and Python 3
+at `/usr/bin/python3`. From the checkout on a fresh desktop:
+
+```bash
+make build-cli
+chmod go-w bin/bridgectl
+make agents-setup                       # for provider sessions
+make install-dev-wrapper
+export PATH="$HOME/.local/bin:$PATH"
+bridgectl-dev --version
+bridgectl-dev login --no-browser         # follow the DEV authorization link
+bridgectl-dev server start --direct      # foreground, from the checkout
+# In another terminal with the same PATH:
+bridgectl-dev server status
+bridgectl-dev session start --provider codex "$PWD"
+bridgectl-dev server stop --direct       # after sessions finish
+```
+
+The link tracks script upgrades in this checkout. Reinstalling refuses
+unrelated files and links. Rebuild with `make build-cli`, remove group/other
+write permission as above and restart only your DEV server after sessions end.
+For another verified build use a physical path without symlinks:
+
+```bash
+BRIDGECTL_DEV_BINARY="/absolute/path to checkout/bin/bridgectl" bridgectl-dev --version
+```
+
+The override selects the executable and keeps the launcher checkout's profile.
+Use trusted builds only. Path checks cannot authenticate binary contents.
+
+The launcher reuses the DEV template from `make dev-login` with a separate
+ignored `.dev/launcher/` profile to keep existing Make sessions independent.
+It seeds `state/bridge.yaml` before first use, targets `https://bridge.orchael.dev`
+and uses a private home, config and socket. Keep this profile private. Sign in
+to providers separately using the DEV home instead of importing credentials.
+Only PATH, terminal and locale settings pass through, plus an explicit
+`BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` on the daemon invocation.
+Use trusted arguments. Explicit CLI flags such as a remote target or alternate
+login URL retain their normal meaning.
+
+Run `make test-dev-wrapper` for stub-only checks. To roll back, stop your DEV
+server after sessions finish, run `make uninstall-dev-wrapper` in the original
+checkout, then build and install from a known-good checkout. Uninstall leaves
+the profile intact. Remove the link before moving or deleting its checkout.
+
+#### Repository-local Make targets
+
 A development machine can keep its packaged/system bridgectl service running while you build and test this repository. The development targets use `./bin/bridgectl` explicitly and set `BRIDGECTL_STATE_DIR=$(pwd)/.dev/bridgectl`, which isolates the dev server's socket, PID, certificates, and discovery files from `~/.config/bridgectl`. The dev config intentionally does not bind TCP port 9445.
 
 ```bash

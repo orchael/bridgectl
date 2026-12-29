@@ -24,6 +24,24 @@ build-cli:
 	@mkdir -p $(BIN_DIR)
 	$(GO_BUILD_ENV) go build $(GO_BUILD_FLAGS) $(LDFLAGS) -o $(BRIDGE_CLI) ./cmd/bridgectl
 
+.PHONY: install-dev-wrapper uninstall-dev-wrapper test-dev-wrapper
+install-dev-wrapper:
+	@set -eu; dest="$${HOME:?}/.local/bin/bridgectl-dev"; src="$$(pwd -P)/scripts/bridgectl-dev"; \
+		mkdir -p "$${dest%/*}"; \
+		if [ "$$(readlink "$$dest" || :)" != "$$src" ]; then \
+			ln -sT -- "$$src" "$$dest"; \
+		fi
+
+uninstall-dev-wrapper:
+	@set -eu; dest="$${HOME:?}/.local/bin/bridgectl-dev"; \
+		[ "$$(readlink "$$dest" || :)" = "$$(pwd -P)/scripts/bridgectl-dev" ] || \
+			{ echo "Refusing to remove an unrelated launcher" >&2; exit 1; }; \
+		unlink "$$dest"
+
+test-dev-wrapper:
+	@bash scripts/test-dev-wrapper.sh
+
+
 # Repository-local development. Keep this state separate from ~/.config/bridgectl
 # so a packaged/system bridgectl daemon can continue serving the desktop.
 DEV_STATE_DIR ?= $(CURDIR)/.dev/bridgectl
