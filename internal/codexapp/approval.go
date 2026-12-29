@@ -231,6 +231,16 @@ func exactApprovalReason(env envelope, p commandApprovalParams) string {
 }
 
 func exactReviewReason(env envelope, p commandApprovalParams, owner *ownerTurn) string {
+	if reason := validateExactReview(env, p, owner); reason != "" {
+		return reason
+	}
+	if len(approvalSummary(p)) > summaryCap && os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") != "1" {
+		return "experimental_disabled"
+	}
+	return ""
+}
+
+func validateExactReview(env envelope, p commandApprovalParams, owner *ownerTurn) string {
 	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" {
 		return "unsupported_request"
 	}
@@ -315,11 +325,6 @@ func exactReviewReason(env envelope, p commandApprovalParams, owner *ownerTurn) 
 	}
 	if p.AvailableDecisions != nil && (!accept || !reject) {
 		return "provider_decision_unavailable"
-	}
-	// A complete long request remains local until an isolated development
-	// cycle verifies the provider and the human review surface.
-	if len(approvalSummary(p)) > summaryCap && os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") != "1" {
-		return "experimental_disabled"
 	}
 	return ""
 }

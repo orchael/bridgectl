@@ -259,6 +259,7 @@ func newServerStartCmd() *cobra.Command {
 		serverSANs                    []string
 		configPath                    string
 		dbPath                        string
+		reviewConsole                 bool
 		globalRPS                     float64
 		logLevel                      string
 		logFormat                     string
@@ -289,6 +290,9 @@ certificate issuance to a Step CA instance instead of auto-generating.
 The 'step' CLI must be on PATH. Suitable for teams with existing OIDC
 infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if reviewConsole && (!direct || dbPath == "" || !trustedConsole() || os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1") {
+				return fmt.Errorf("review console requires --direct, --db-path, closed remote gate and a private foreground controlling terminal on Linux amd64")
+			}
 			if !direct && !inServerService() {
 				handled, err := runManagedServerAction(cmd, "start")
 				if handled || err != nil {
@@ -341,6 +345,7 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 				ServerSANs:                    serverSANs,
 				ConfigPath:                    configPath,
 				DBPath:                        dbPath,
+				ReviewConsole:                 reviewConsole,
 				Logger:                        logger,
 				StepCAURL:                     strings.TrimRight(stepCAURL, "/"),
 				StepCARootPath:                stepCARootPath,
@@ -387,6 +392,9 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 			}
 			if sig == nil {
 				go startDebugPprof(logger)
+				if reviewConsole {
+					go runReviewConsole(srv)
+				}
 				waitForServerSignal(sigCh, func() {
 					fmt.Fprintf(os.Stderr, "bridgectl server listening — %s (pid %d)\n", modeDesc, os.Getpid())
 				})
@@ -398,6 +406,7 @@ infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 	}
 
 	cmd.Flags().StringVar(&securityMode, "mode", "", "security mode: local, tls, or mtls (default: auto-detect from --listen)")
+	cmd.Flags().BoolVar(&reviewConsole, "review-console", false, "review pending direct Codex requests on the foreground controlling terminal")
 	cmd.Flags().BoolVar(&direct, "direct", false, "run the server directly in the foreground, bypassing the OS service manager")
 	cmd.Flags().StringVar(&listenAddr, "listen", "", "TCP address for secure mode (e.g. 10.0.0.1:9445 or 0.0.0.0:9445)")
 	cmd.Flags().StringSliceVar(&serverSANs, "san", nil, "additional server cert SANs (DNS names or IPs)")

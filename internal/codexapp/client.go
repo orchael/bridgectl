@@ -32,6 +32,8 @@ const dialTimeout = 10 * time.Second
 // Pending responses are JSON-RPC answers to an outstanding request. Instruct is
 // a separate explicit operation; no remote operation writes terminal bytes.
 type ResponseClient struct {
+	localReview         *localFrame
+	localReceipt        *bridge.LocalReview
 	deferred            *deferredReview
 	peer                peerProof
 	acknowledged        *ownerTurn
@@ -275,6 +277,10 @@ func (c *ResponseClient) decideLocked(ctx context.Context, pendingID, decision s
 	if c.closed || c.journalFailed || (exact && !c.exactApproval) || (!exact && !c.approval) || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
 		return bridge.ErrPendingRequestMismatch
 	}
+	return c.sendDecisionLocked(ctx, decision)
+}
+
+func (c *ResponseClient) sendDecisionLocked(ctx context.Context, decision string) error {
 	if !c.markRemoteAnswered() {
 		return bridge.ErrPendingRequestMismatch
 	}

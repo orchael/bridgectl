@@ -15,8 +15,12 @@ import (
 // Direct owns one app-server thread without a terminal client. This is the
 // structured execution mode; the interactive relay remains a separate path.
 func Direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error) (*ResponseClient, error) {
+	return direct(ctx, endpoint, sessionID, repoPath, sink, false)
+}
+
+func direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error, verifyConsole bool) (*ResponseClient, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	conn, peer, err := dialOwner(dialCtx, endpoint)
+	conn, peer, err := dialOwner(dialCtx, endpoint, verifyConsole)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -68,6 +72,7 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		c.closed, c.conn, c.turnID = true, nil, ""
 		c.binding, c.acknowledged = nil, nil
 		c.deferred = nil
+		c.localReview = nil
 		c.peer = peerProof{}
 		c.pendingDetail, c.state.pending = nil, nil
 		c.state.status = threadStatusPayload{Type: threadStatusNotLoaded}
@@ -82,6 +87,9 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		}
 		var env envelope
 		if json.Unmarshal(data, &env) != nil {
+			c.mu.Lock()
+			c.localReview = nil
+			c.mu.Unlock()
 			continue
 		}
 		c.mu.Lock()
@@ -95,7 +103,18 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		if !emit && turnChanged && c.state.status.Type != "" {
 			interaction, emit = statusToInteraction(&c.state, c.state.status), true
 		}
+		if len(env.ID) > 0 && env.Method != "" {
+			c.localReview = nil
+		}
+		if env.Method == "serverRequest/resolved" && !bridge.ValidReviewJSON(data) {
+			c.localReview = nil
+			c.mu.Unlock()
+			continue
+		}
 		c.directPendingLocked(env)
+		if env.Method == methodItemCommandExecApproval && (len(data) > 26*1024 || !bridge.ValidReviewJSON(data) || !validLocalEnvelope(data)) {
+			c.localReview = nil
+		}
 		if emit {
 			switch interaction.State {
 			case bridge.InteractionIdle:
@@ -197,6 +216,7 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 			c.approvalReason = c.reviewReasonLocked(env, p)
 			c.exactApproval = c.approvalReason == ""
 			c.captureApprovalLocked(env, p)
+			c.captureLocalReviewLocked(env, p)
 		}
 	}
 	if env.Method == "serverRequest/resolved" {
@@ -205,7 +225,7 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 			RequestID json.RawMessage `json:"requestId"`
 		}
 		if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == c.state.threadID && string(p.RequestID) == string(c.requestID) {
-			if c.pendingDetail != nil && c.remoteSubmitted {
+			if c.pendingDetail != nil && c.remoteSubmitted && c.localReceiptCurrentLocked() {
 				requestID := c.pendingDetail.ID
 				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "response.acknowledged", TurnID: c.turnID, RequestID: requestID})
 				if c.pendingDetail.Type == bridge.PendingRequestApproval && c.remoteDecision != "" {
@@ -218,6 +238,8 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.answered", TurnID: c.turnID, RequestID: requestID})
 				}
 			}
+			c.localReview = nil
+			c.localReceipt = nil
 			c.binding = nil
 			c.deferred = nil
 			c.questionID, c.pendingDetail, c.approval, c.exactApproval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, false, "", "", nil, true
@@ -226,11 +248,11 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 }
 
 // DirectStart waits for the app-server socket and then establishes the owner.
-func DirectStart(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error) (*ResponseClient, error) {
+func DirectStart(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error, verifyConsole bool) (*ResponseClient, error) {
 	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
 	for {
-		client, err := Direct(ctx, endpoint, sessionID, repoPath, sink)
+		client, err := direct(ctx, endpoint, sessionID, repoPath, sink, verifyConsole)
 		if err == nil {
 			return client, nil
 		}

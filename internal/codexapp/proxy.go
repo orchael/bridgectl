@@ -59,7 +59,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 		}
 		defer func() { _ = tui.CloseNow() }()
 		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, peer, err := dialOwner(dialCtx, upstream)
+		conn, peer, err := dialOwner(dialCtx, upstream, false)
 		cancel()
 		if err != nil {
 			slog.Warn("codexapp relay upstream dial failed", "error", err)

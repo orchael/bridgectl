@@ -18,9 +18,10 @@ import (
 // thread directly. No terminal client or keystroke is required for control.
 type CodexDirectProvider struct {
 	*CodexProvider
-	launcher *CodexAppServerProvider
-	mu       sync.Mutex
-	sessions map[string]*codexDirectSession
+	verifyConsole bool
+	launcher      *CodexAppServerProvider
+	mu            sync.Mutex
+	sessions      map[string]*codexDirectSession
 }
 
 type codexDirectSession struct {
@@ -193,7 +194,7 @@ func (p *CodexDirectProvider) WatchInteraction(ctx context.Context, id string, c
 	p.mu.Lock()
 	sink := s.sink
 	p.mu.Unlock()
-	client, err := codexapp.DirectStart(ctx, s.endpoint, id, cfg.RepoPath, sink)
+	client, err := codexapp.DirectStart(ctx, s.endpoint, id, cfg.RepoPath, sink, p.verifyConsole)
 	if err != nil {
 		return nil, err
 	}
@@ -332,3 +333,18 @@ func (p *CodexDirectProvider) SendInstruction(ctx context.Context, id, text stri
 var _ bridge.Provider = (*CodexDirectProvider)(nil)
 var _ bridge.AgentTurnStarter = (*CodexDirectProvider)(nil)
 var _ bridge.AgentEventSinkProvider = (*CodexDirectProvider)(nil)
+
+func (p *CodexDirectProvider) LocalReview(id string) (bridge.LocalReview, error) {
+	c, err := p.observer(id)
+	if err != nil {
+		return bridge.LocalReview{}, err
+	}
+	return c.LocalReview(id)
+}
+func (p *CodexDirectProvider) ResolveLocal(ctx context.Context, r bridge.LocalReview, choice string) error {
+	c, err := p.observer(r.SessionID)
+	if err != nil {
+		return err
+	}
+	return c.ResolveLocal(ctx, r, choice)
+}
