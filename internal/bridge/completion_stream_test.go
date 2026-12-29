@@ -685,7 +685,8 @@ func TestCompletionConflictingReplay(t *testing.T) {
 					appendCommit(t, s, AgentEvent{SessionID: e.SessionID, Provider: "codex", Source: "provider", Type: "assistant.message"})
 				}
 			}
-			if kind == "evicted earlier UUID" {
+			switch kind {
+			case "evicted earlier UUID":
 				if err := s.Close(); err != nil {
 					t.Fatal(err)
 				}
@@ -697,9 +698,9 @@ func TestCompletionConflictingReplay(t *testing.T) {
 				e.TurnID, e.PromptID, e.TaskID = "", "", ""
 				e.Type = "assistant.message"
 				e.Payload = nil
-			} else if kind == "changed payload" {
+			case "changed payload":
 				e.Payload = map[string]string{"status": "completed", "result": "changed"}
-			} else {
+			default:
 				e.Type = "turn.failed"
 				e.Payload = nil
 			}
