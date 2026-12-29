@@ -610,3 +610,46 @@ func TestCompletionCrashBeforeNotify(t *testing.T) {
 		t.Fatal("lost proof after crash", err)
 	}
 }
+
+func TestCompletionPromptRejection(t *testing.T) {
+	for _, timing := range []string{"before", "after"} {
+		t.Run(timing, func(t *testing.T) {
+			s, p, e := commitFixture(t)
+			path := s.db.Path()
+			stream := attachCommit(t, s, p, 1)
+			rejection := AgentEvent{SessionID: e.SessionID, Provider: "codex", Source: "provider", Type: "prompt.failed", PromptID: uuid.NewString()}
+			appendCommit(t, s, rejection) // unrelated prompt
+			var ref CompletionReference
+			if timing == "after" {
+				first := appendCommit(t, s, e)
+				ref = CompletionReference{e.SessionID, e.EventID, first.Sequence}
+				if got, err := stream.Wait(t.Context()); err != nil || got != ref {
+					t.Fatal("sibling affected reference", err)
+				}
+			}
+			rejection.PromptID = e.PromptID
+			_, err := s.AppendAgentEvent(rejection)
+			if timing == "before" && err != nil || timing == "after" && !errors.Is(err, ErrPromptConflict) {
+				t.Fatal("rejection", err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openCommitDB(t, path)
+			stream = attachCommit(t, s, p, 2)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if _, err := stream.Wait(ctx); !errors.Is(err, ErrCompletionGap) {
+				t.Fatal("missing rejection gap", err)
+			}
+			if timing == "after" {
+				if _, err := stream.Proof(ctx, ref, 0); !errors.Is(err, ErrCompletionGap) {
+					t.Fatal("rejected proof", err)
+				}
+				if err := stream.Acknowledge(ctx, ref, CompletionHandoff); !errors.Is(err, ErrCompletionGap) {
+					t.Fatal("rejected ACK", err)
+				}
+			}
+		})
+	}
+}

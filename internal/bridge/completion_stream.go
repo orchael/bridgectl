@@ -232,6 +232,17 @@ func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
 		r.Gap = true
 		return nil
 	}
+	// A provider can reject a prompt before it assigns a turn ID.
+	// Follow the same authority rules as the durable prompt ledger.
+	if e.PromptID == b.Prompt {
+		outcome := agentPromptOutcome(e)
+		if outcome == "failed" || outcome == "cancelled" ||
+			(outcome == "completed" && e.TurnID != b.Turn) ||
+			(outcome == "provider_acknowledged" && e.TurnID != "" && e.TurnID != b.Turn) {
+			r.Gap = true
+			return nil
+		}
+	}
 	native := b.matchesTerminal(e)
 	e.Payload = nil
 	e.RequestID = ""
