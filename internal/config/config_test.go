@@ -1374,3 +1374,27 @@ func TestLoadWithEnvExpandsFromSuppliedEnvironment(t *testing.T) {
 		t.Fatalf("provider_root = %q", cfg.Runtime.ProviderRoot)
 	}
 }
+
+func TestPersistencePaths(t *testing.T) {
+	dir := t.TempDir()
+	custom := filepath.Join(dir, "custom.db")
+	for _, tc := range []struct{ yaml, want string }{
+		{"{}", ""},
+		{"{enabled: true}", filepath.Join(dir, "supervision", "sessions.db")},
+		{"{enabled: true, db_path: ''}", ""},
+		{"{enabled: false, db_path: '" + custom + "'}", ""},
+		{"{db_path: '" + custom + "'}", custom},
+	} {
+		path := filepath.Join(dir, "bridge.yaml")
+		if err := os.WriteFile(path, []byte("persistence: "+tc.yaml+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Persistence.SessionPath(dir); got != tc.want {
+			t.Errorf("%s resolved to %q, want %q", tc.yaml, got, tc.want)
+		}
+	}
+}

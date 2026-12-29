@@ -113,6 +113,8 @@ bin/bridgectl server start --direct
 
 This starts the bridge in local Unix socket mode. Use `bin/bridgectl server start --direct --listen <tailscale-ip>:9445` when you want secure remote access over Tailscale.
 
+New installations retain sensitive terminal history and agent receipts locally. Run `bridgectl server persistence` to inspect the next start. See [storage limits, opt-in and rollback](docs/docs/guides/terminal-control.md#durable-browser-replay) before upgrading.
+
 ### 4. Try an interactive session
 
 ```bash

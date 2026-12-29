@@ -126,6 +126,10 @@ func (c *Client) scheduleAgentReply(connectionCtx context.Context, slots chan st
 	})
 }
 
+func (c *Client) canPrompt() bool {
+	return c.cfg.AgentPromptFunc != nil && c.cfg.CommandPath != "" && (c.cfg.JournalReady == nil || c.cfg.JournalReady())
+}
+
 func (c *Client) agentPrompt(ctx context.Context, request agentReadRequest) agentReadResponse {
 	reply := agentReadResponse{ID: request.ID, Method: request.Method, Code: "invalid_request"}
 	var selection struct {
@@ -136,7 +140,7 @@ func (c *Client) agentPrompt(ctx context.Context, request agentReadRequest) agen
 		uuid.Validate(selection.Session) != nil || request.Deadline.IsZero() || time.Until(request.Deadline) > 10*time.Second {
 		return reply
 	}
-	if c.cfg.AgentPromptFunc == nil || c.cfg.CommandPath == "" {
+	if !c.canPrompt() {
 		reply.Code = "unsupported"
 		return reply
 	}

@@ -75,7 +75,7 @@ func (c *Client) interactionFingerprintKey() ([]byte, error) {
 
 func (c *Client) canInteract() bool {
 	if c.cfg.AgentInteractionFunc == nil || c.cfg.AgentInteractionEvidenceFunc == nil ||
-		c.cfg.AgentPromptFunc == nil || c.cfg.AgentReadFunc == nil || c.cfg.CommandPath == "" {
+		!c.canPrompt() || c.cfg.AgentReadFunc == nil {
 		return false
 	}
 	dir := c.interactionDir()
@@ -137,7 +137,7 @@ func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest)
 		reply.Code = "unsupported"
 		return reply
 	}
-	if c.cfg.AgentInteractionFunc == nil || c.cfg.AgentInteractionEvidenceFunc == nil || c.cfg.CommandPath == "" {
+	if c.cfg.AgentInteractionFunc == nil || c.cfg.AgentInteractionEvidenceFunc == nil || c.cfg.CommandPath == "" || (c.cfg.JournalReady != nil && !c.cfg.JournalReady()) {
 		reply.Code = "unsupported"
 		return reply
 	}

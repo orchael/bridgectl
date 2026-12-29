@@ -174,6 +174,7 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 		}
 	}
 	return bridgecontrol.New(bridgecontrol.Config{
+		JournalReady:                 sup.JournalReady,
 		AgentReadFunc:                agentRead,
 		AgentPromptFunc:              agentPrompt,
 		AgentInteractionFunc:         agentInteraction,

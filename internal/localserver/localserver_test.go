@@ -903,3 +903,30 @@ func TestSecurityModeLocalIgnoresListenAddr(t *testing.T) {
 	mode := DiscoverMode(dir)
 	assert.Equal(t, ModeLocal, mode)
 }
+
+func TestPersistenceConfigPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		flag       bool
+		want       bool
+	}{
+		{"fresh", "enabled: true", false, true},
+		{"empty flag", "enabled: true", true, false},
+		{"disabled", "enabled: false", false, false},
+		{"legacy", "", false, false},
+		{"empty path", "db_path: ''", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "bridge.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("persistence: {"+tc.yaml+"}\n"), 0600))
+			srv := startLocalServer(t, Config{StateDir: dir, ConfigPath: path, DBPathSet: tc.flag})
+			require.Equal(t, tc.want, srv.supervisor.JournalReady())
+			if tc.want {
+				info, err := os.Stat(filepath.Join(dir, "supervision"))
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0700), info.Mode().Perm())
+			}
+		})
+	}
+}

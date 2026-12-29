@@ -227,7 +227,7 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 	event.Payload = identity.Payload
 	digest := sha256.Sum256(canonical)
 	idKey := []byte(event.SessionID + "/" + event.EventID)
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		events, ids, metas := tx.Bucket(agentEventsBucket), tx.Bucket(agentEventIDsBucket), tx.Bucket(agentEventMetaBucket)
 		if previous := ids.Get(idKey); previous != nil {
 			var ref struct {

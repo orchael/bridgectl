@@ -43,7 +43,7 @@ func (s *BoltSessionStore) CompleteAgentPrompt(sessionID, promptID, outcome, tur
 	if outcome != "completed" && outcome != "failed" && outcome != "cancelled" && outcome != "provider_acknowledged" {
 		return ErrInvalidArgument
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return completeAgentPromptTx(tx, sessionID, promptID, outcome, turnID, false)
 	})
 }
@@ -132,7 +132,7 @@ func (s *BoltSessionStore) storeAgentPrompt(prompt AgentPrompt, status, code str
 	key := promptKey(prompt.SessionID, prompt.PromptID)
 	idKey := promptKey(prompt.SessionID, prompt.IdempotencyKey)
 	claimed := false
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		bucket, keys := tx.Bucket(agentPromptsBucket), tx.Bucket(agentPromptKeysBucket)
 		if existingKey := keys.Get(idKey); existingKey != nil && string(existingKey) != string(key) {
 			return ErrPromptConflict
@@ -174,7 +174,7 @@ func (s *BoltSessionStore) storeAgentPrompt(prompt AgentPrompt, status, code str
 }
 
 func (s *BoltSessionStore) UpdateAgentPrompt(prompt AgentPrompt) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(agentPromptsBucket)
 		key := promptKey(prompt.SessionID, prompt.PromptID)
 		raw := bucket.Get(key)
