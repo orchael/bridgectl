@@ -293,6 +293,9 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 		if err := metas.Put([]byte(event.SessionID), encoded); err != nil {
 			return err
 		}
+		if err := s.recordCompletion(tx, event); err != nil {
+			return err
+		}
 		if outcome := agentPromptOutcome(event); outcome != "" {
 			if outcome == "delivery_unknown" {
 				return markAgentPromptUnknownTx(tx, event.SessionID, event.PromptID, event.Payload["code"])
