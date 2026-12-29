@@ -238,23 +238,28 @@ func (s *BoltSessionStore) AppendAgentEvent(event AgentEvent) (AgentEvent, error
 			return err
 		}
 		if previous := ids.Get(idKey); previous != nil {
+			var old AgentEvent
+			collision := func() error {
+				committedConflict = ErrAgentEventConflict
+				return s.invalidateCollision(tx, event, old)
+			}
 			var ref struct {
 				Sequence uint64 `json:"sequence"`
 				Digest   string `json:"digest"`
 			}
 			if json.Unmarshal(previous, &ref) != nil {
-				return ErrAgentEventConflict
+				return collision()
 			}
 			stored := events.Get(chunkKey(event.SessionID, ref.Sequence))
 			if stored == nil {
-				return ErrAgentEventConflict
+				return collision()
 			}
-			var old AgentEvent
+
 			if json.Unmarshal(stored, &old) != nil {
-				return ErrAgentEventConflict
+				return collision()
 			}
 			if hex.EncodeToString(digest[:]) != ref.Digest {
-				return ErrAgentEventConflict
+				return collision()
 			}
 			event = old
 			return nil

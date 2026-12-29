@@ -662,14 +662,25 @@ func TestCompletionPromptRejection(t *testing.T) {
 }
 
 func TestCompletionConflictingReplay(t *testing.T) {
-	for _, kind := range []string{"ordinary", "evicted", "changed payload"} {
+	for _, kind := range []string{"ordinary", "earlier UUID", "evicted", "changed payload"} {
 		t.Run(kind, func(t *testing.T) {
 			s, p, e := commitFixture(t)
 			path := s.db.Path()
 			stream := attachCommit(t, s, p, 1)
+			var earlier AgentEvent
+			if kind == "earlier UUID" {
+				earlier = e
+				earlier.Type = "turn.started"
+				earlier.EventID = uuid.NewString()
+				earlier.Payload = nil
+				appendCommit(t, s, earlier)
+			}
 			first := appendCommit(t, s, e)
+			if kind == "earlier UUID" {
+				e.EventID = earlier.EventID
+			}
 			ref := CompletionReference{e.SessionID, e.EventID, first.Sequence}
-			if kind != "ordinary" {
+			if kind == "evicted" || kind == "changed payload" {
 				for range agentEventRetention {
 					appendCommit(t, s, AgentEvent{SessionID: e.SessionID, Provider: "codex", Source: "provider", Type: "assistant.message"})
 				}
@@ -682,6 +693,9 @@ func TestCompletionConflictingReplay(t *testing.T) {
 			}
 			if _, err := s.AppendAgentEvent(e); !errors.Is(err, ErrAgentEventConflict) {
 				t.Fatal("conflict", err)
+			}
+			if _, err := stream.Result(t.Context(), ref); !errors.Is(err, ErrCompletionGap) {
+				t.Fatal("conflict still readable before restart", err)
 			}
 			if err := s.Close(); err != nil {
 				t.Fatal(err)

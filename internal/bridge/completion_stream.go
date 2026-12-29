@@ -17,8 +17,9 @@ import (
 type CompletionBinding struct {
 	Organization, Installation, Actor, Subject, Epoch string
 	Session, Turn, Task, Prompt, Run                  string
-	After                                             uint64
-	ExpiresUnix                                       int64
+
+	After       uint64
+	ExpiresUnix int64
 }
 
 // CompletionReference is the entire notification. Origin and generation
@@ -275,6 +276,28 @@ func (r *completionState) record(bucket *bolt.Bucket, e AgentEvent) error {
 	}
 	r.Last = e.Sequence
 	return proof.Put(chunkKey(b.Session, e.Sequence), data)
+}
+
+// Check both sides of an ordinary UUID collision. A changed replay can
+// remove the correlation fields or reuse an unrelated ID for a bound turn.
+func (store *BoltSessionStore) invalidateCollision(tx *bolt.Tx, incoming, prior AgentEvent) error {
+	bucket := tx.Bucket(commitBucket)
+	if bucket == nil {
+		return nil
+	}
+	r, err := readCommit(bucket)
+	if err != nil || r.Binding.Session != incoming.SessionID || r.Gap || r.Revoked || r.Phase == CompletionAccepted || time.Now().Unix() >= r.Binding.ExpiresUnix {
+		return nil
+	}
+	bound := func(e AgentEvent) bool {
+		return e.PromptID == r.Binding.Prompt || e.TurnID == r.Binding.Turn || (e.Type == "agent.error" && e.Payload["code"] == "upstream_event_gap")
+	}
+	if !bound(incoming) && !bound(prior) && prior.EventID != "" {
+		return nil
+	}
+	r.Gap = true
+	tx.OnCommit(store.commits.notify)
+	return saveCommit(bucket, r)
 }
 
 // The ordinary ID index rolls off with the normal journal. Keep exactly
