@@ -181,3 +181,47 @@ func TestConsoleReviewCancellationFence(t *testing.T) {
 		t.Fatal("request changed")
 	}
 }
+
+func TestConsoleReviewLateReceipt(t *testing.T) {
+	t.Setenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "")
+	for _, completed := range []bool{true, false} {
+		c, p := fixtureEnvironment()
+		fixtureCapture(c, p)
+		first, err := c.LocalReview("session")
+		if err != nil || first.Parameters == "" {
+			t.Fatal("missing first request")
+		}
+		if !c.markRemoteAnswered() {
+			t.Fatal("missing claim")
+		}
+		c.submitted, c.remoteSubmitted = true, true
+		c.rememberReceiptLocked("approval.approved", true)
+		if completed {
+			c.observeActivityLocked(envelope{Method: "turn/completed", Params: mustJSON(map[string]any{"threadId": "owner", "turn": map[string]string{"id": "turn", "status": "completed"}})})
+			if c.acknowledged != nil {
+				t.Fatal("owner not retired")
+			}
+		} else {
+			p.ItemID = "second"
+			e := envelope{Method: methodItemCommandExecApproval, ID: mustJSON(43), Params: mustJSON(p)}
+			c.state.pending = approvalPending(e, p)
+			c.directPendingLocked(e)
+			if r, e := c.LocalReview("session"); e != nil || r.Parameters == "" || r.RequestID == first.RequestID {
+				t.Fatal("replacement blocked")
+			}
+		}
+		var events []bridge.AgentEvent
+		c.eventSink = func(e bridge.AgentEvent) error { events = append(events, e); return nil }
+		resolved := envelope{Method: "serverRequest/resolved", Params: mustJSON(map[string]any{"threadId": "owner", "requestId": 42})}
+		c.directPendingLocked(resolved)
+		c.directPendingLocked(resolved)
+		if len(events) != 2 || events[0].RequestID != first.RequestID || events[0].TurnID != first.TurnID || events[0].TaskID != first.TaskID || events[0].PromptID != first.PromptID {
+			t.Fatal("receipt lost or misattributed")
+		}
+		if !completed {
+			if r, e := c.LocalReview("session"); e != nil || r.ProviderRequestID != "43" {
+				t.Fatal("late receipt cleared replacement")
+			}
+		}
+	}
+}

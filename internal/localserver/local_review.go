@@ -2,6 +2,7 @@ package localserver
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/orchael/bridgectl/internal/bridge"
@@ -18,11 +19,19 @@ func (s *Server) ResolveLocal(r bridge.LocalReview, decision string) string {
 	defer cancel()
 	if decision == "cancel_turn" && r.Parameters == "" {
 		if err := s.supervisor.CancelLocal(ctx, r); err != nil {
+			if errors.Is(err, bridge.ErrStaleAgentRequest) || errors.Is(err, bridge.ErrSessionNotFound) {
+				return "No cancellation sent. Review the current turn again."
+			}
 			return "Cancellation unconfirmed. Check provider events."
 		}
 		return "Provider acknowledged interrupt. Check turn/completed for outcome."
 	}
 	d, err := s.supervisor.ResolveLocal(ctx, r, decision)
+	if d.RequestID == "" && (errors.Is(err, bridge.ErrStaleAgentRequest) || errors.Is(err, bridge.ErrInvalidResponse) ||
+		errors.Is(err, bridge.ErrDecisionConflict) || errors.Is(err, bridge.ErrSessionNotFound) || errors.Is(err, bridge.ErrSessionNotRunning) ||
+		errors.Is(err, bridge.ErrSessionRecoveryUnavailable) || errors.Is(err, bridge.ErrRemoteResponseUnsupported)) {
+		return "No new decision sent. Review the current request again."
+	}
 	if err != nil || d.Status == "delivery_unknown" {
 		return "Delivery unconfirmed. Do not retry. Check provider events."
 	}

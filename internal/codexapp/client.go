@@ -33,7 +33,7 @@ const dialTimeout = 10 * time.Second
 // a separate explicit operation; no remote operation writes terminal bytes.
 type ResponseClient struct {
 	localReview         *localFrame
-	localReceipt        *bridge.LocalReview
+	receipts            map[receiptKey]directReceipt
 	deferred            *deferredReview
 	peer                peerProof
 	acknowledged        *ownerTurn
@@ -233,6 +233,7 @@ func (c *ResponseClient) respondLocked(ctx context.Context, pendingID, text stri
 	}
 	c.submitted = true
 	c.remoteSubmitted = true
+	c.rememberReceiptLocked("question.answered", false)
 	b := mustJSON(envelope{JSONRPC: "2.0", ID: c.requestID, Result: mustJSON(map[string]any{"answers": map[string]any{c.questionID: map[string]any{"answers": []string{text}}}})})
 	return c.conn.Write(ctx, websocket.MessageText, b)
 }
@@ -277,16 +278,21 @@ func (c *ResponseClient) decideLocked(ctx context.Context, pendingID, decision s
 	if c.closed || c.journalFailed || (exact && !c.exactApproval) || (!exact && !c.approval) || c.state.pending == nil || c.state.pending.ID != pendingID || c.submitted || len(c.requestID) == 0 {
 		return bridge.ErrPendingRequestMismatch
 	}
-	return c.sendDecisionLocked(ctx, decision)
+	return c.sendDecisionLocked(ctx, decision, false)
 }
 
-func (c *ResponseClient) sendDecisionLocked(ctx context.Context, decision string) error {
+func (c *ResponseClient) sendDecisionLocked(ctx context.Context, decision string, local bool) error {
 	if !c.markRemoteAnswered() {
 		return bridge.ErrPendingRequestMismatch
 	}
 	c.submitted = true
 	c.remoteSubmitted = true
 	c.remoteDecision = decision
+	kind := "approval.rejected"
+	if decision == "accept" {
+		kind = "approval.approved"
+	}
+	c.rememberReceiptLocked(kind, local)
 	return c.conn.Write(ctx, websocket.MessageText, mustJSON(envelope{JSONRPC: "2.0", ID: c.requestID, Result: mustJSON(map[string]string{"decision": decision})}))
 }
 

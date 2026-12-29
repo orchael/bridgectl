@@ -14,6 +14,7 @@ import (
 
 func fixtureOwner(c *ResponseClient) {
 	c.sessionID = "session"
+	c.receipts = make(map[receiptKey]directReceipt)
 	c.peer = peerProof{live: func() bool { return true }}
 	c.turnID, c.activeTaskID, c.activePromptID = "turn", "task", "prompt"
 	c.recordTurnLocked(rpcResult{method: "turn/start", owner: c.conn, threadID: c.state.threadID, generation: c.turnGeneration, taskID: "task", promptID: "prompt"}, "turn")

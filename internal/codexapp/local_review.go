@@ -133,18 +133,7 @@ func (c *ResponseClient) ResolveLocal(ctx context.Context, review bridge.LocalRe
 	default:
 		return bridge.ErrInvalidResponse
 	}
-	c.localReceipt = &current
-	return c.sendDecisionLocked(ctx, choice)
-}
-
-// Never attribute a late resolution to a replacement request or owner.
-func (c *ResponseClient) localReceiptCurrentLocked() bool {
-	r := c.localReceipt
-	if r == nil {
-		return true
-	}
-	return c.localReview != nil && c.liveOwnerLocked(c.localReview.owner) && c.pendingDetail.ID == r.RequestID &&
-		c.turnID == r.TurnID && string(c.requestID) == r.ProviderRequestID && c.sessionID == r.SessionID
+	return c.sendDecisionLocked(ctx, choice, true)
 }
 
 func safeLocalParameters(raw []byte) bool {

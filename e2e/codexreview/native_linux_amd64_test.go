@@ -110,24 +110,27 @@ func TestNativeConsole(t *testing.T) {
 		if r.Status != "completed" && !(choice == "rejected" && r.Status == "interrupted") {
 			t.Fatal("unexpected outcome")
 		}
-		events := journalSnapshot(t, func(after uint64) (*v1.GetAgentEventsResponse, error) {
-			return client.GetAgentEvents(ctx, &v1.GetAgentEventsRequest{SessionId: id, AfterSequence: after, Limit: 128})
+		wait(func() bool {
+			events := journalSnapshot(t, func(after uint64) (*v1.GetAgentEventsResponse, error) {
+				return client.GetAgentEvents(ctx, &v1.GetAgentEventsRequest{SessionId: id, AfterSequence: after, Limit: 128})
+			})
+			ack, decision := 0, 0
+			for _, event := range events {
+				if event.Source != "provider" || event.Verification != "native_provider" || event.SessionId != id || event.TurnId != p.TurnId || event.RequestId != pending.RequestId || event.PromptId != p.PromptId {
+					continue
+				}
+				if event.Type == "response.acknowledged" {
+					ack++
+				}
+				if event.Type == "approval."+choice {
+					decision++
+				}
+			}
+			if ack > 1 || decision > 1 {
+				t.Fatal("duplicate resolution evidence")
+			}
+			return ack == 1 && decision == 1
 		})
-		ack, decision := 0, 0
-		for _, event := range events {
-			if event.Source != "provider" || event.Verification != "native_provider" || event.SessionId != id || event.TurnId != p.TurnId || event.RequestId != pending.RequestId || event.PromptId != p.PromptId {
-				continue
-			}
-			if event.Type == "response.acknowledged" {
-				ack++
-			}
-			if event.Type == "approval."+choice {
-				decision++
-			}
-		}
-		if ack != 1 || decision != 1 {
-			t.Fatal("missing or duplicate resolution evidence")
-		}
 		verify := func() {
 			if choice == "rejected" {
 				noEffect()
