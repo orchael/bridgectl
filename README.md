@@ -124,7 +124,9 @@ make chat-claude     # or chat-opencode, chat-codex, chat-gemini
 #### Portable DEV launcher on Linux
 
 Use a trusted private checkout with a short path (the Unix socket path must
-fit in 107 bytes). Install Go per `go.mod`, GNU Make, coreutils and Python 3
+fit in 107 bytes). The private profile filesystem must support Linux atomic
+no-replace rename (`renameat2` with `RENAME_NOREPLACE`); otherwise initialization
+fails closed rather than overwriting enrollment. Install Go per `go.mod`, GNU Make, coreutils and Python 3
 at `/usr/bin/python3`. From the checkout on a fresh desktop:
 
 ```bash
@@ -132,13 +134,13 @@ make build-cli
 chmod go-w bin/bridgectl
 make agents-setup                       # for provider sessions
 make install-dev-wrapper
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:$PWD/node_modules/.bin:$PATH"
 bridgectl-dev --version
 bridgectl-dev login --no-browser         # follow the DEV authorization link
 # Sign in to Codex in the isolated provider home, not the installed profile.
 dev_home="$PWD/.dev/launcher/home"
 env -i PATH="$PATH" TERM="${TERM:-dumb}" HOME="$dev_home" \
-    XDG_CONFIG_HOME="$dev_home/.config" CODEX_HOME="$dev_home/.codex" codex login
+    XDG_CONFIG_HOME="$dev_home/.config" CODEX_HOME="$dev_home/.codex" "$PWD/node_modules/.bin/codex" login
 bridgectl-dev server start --direct      # foreground, from the checkout
 # In another terminal with the same PATH:
 bridgectl-dev server status
