@@ -9,10 +9,19 @@ import (
 	"time"
 )
 
+type idleNotificationProbe struct{ autoDraftProbe }
+
+func (p *idleNotificationProbe) ObserveTerminal(s TerminalSnapshot) TerminalObservation {
+	if s.Sequence == 5 {
+		return autoStopFrame().view
+	}
+	return p.autoDraftProbe.ObserveTerminal(s)
+}
+
 // Simulate a writer who attached to watch a remote turn without typing,
 // stayed through the timeout and then returned control to the supervisor.
 func TestTerminalObservationAfterWriterRelease(t *testing.T) {
-	t.Run("detach after Stop", func(t *testing.T) { testWriterRelease(t, true) })
+	t.Run("detach after Stop and idle notifications", func(t *testing.T) { testWriterRelease(t, true) })
 	t.Run("demote after interrupt", func(t *testing.T) { testWriterRelease(t, false) })
 }
 
@@ -38,16 +47,17 @@ func testWriterRelease(t *testing.T, stop bool) {
 		t.Fatal(err)
 	}
 	turn := &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p", acked: true, promptVerified: true,
-		stopPending: stop, stopSequence: 5, stopRevision: 1, interruptRequested: !stop, interruptSequence: 4, interruptRevision: 1}
+		interruptRequested: !stop, interruptSequence: 4, interruptRevision: 1}
 	interaction := Interaction{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "UserPromptSubmit"}}
 	want := "interrupted"
 	if stop {
-		turn.stopCandidate = "answer"
-		interaction.State, interaction.Evidence.Signal = InteractionIdle, "Stop"
 		want = "completed"
 	}
 	ms := &managedSession{screen: newLiveScreen(), buf: NewByteBuffer(1024), ptmx: write, provider: &autoDraftProbe{}, terminalTurn: turn,
 		info: SessionInfo{SessionID: "s", State: SessionStateRunning, Provider: "claude", Cols: 80, Rows: 24, Interaction: interaction}}
+	if stop {
+		ms.provider = &idleNotificationProbe{}
+	}
 	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
 	// Replay every frame. A sequence gap disables terminal observation.
 	for i, frame := range []string{"❯ ", "hello", "\r\n", "working", "\r\n❯ "} {
@@ -58,6 +68,17 @@ func testWriterRelease(t *testing.T, stop bool) {
 	}
 	if _, err := sup.Attach("s", "watcher", 0, AttachRoleWriter); err != nil {
 		t.Fatal(err)
+	}
+	if stop {
+		for _, evidence := range []InteractionEvidence{
+			{Source: "claude-hooks", Signal: "Stop", FinalMessage: "answer"},
+			{Source: "claude-hooks", Signal: "Notification"},
+			{Source: "claude-hooks", Signal: "Notification"},
+		} {
+			if err := sup.UpdateInteraction("s", Interaction{State: InteractionIdle, Evidence: evidence}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	sup.recordTerminalTimeout("s", "p", 1, stop)
 	if got, err := sup.GetAgentTurnResult("s", "p"); err != nil || got.Status != "unknown" || got.LastSequence != 1 {

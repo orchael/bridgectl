@@ -32,8 +32,9 @@ func TestAutoStopRequiresCorroboration(t *testing.T) {
 		{"resumed", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
 			m.info.Interaction.State = InteractionWorking
 		}},
-		{"notification", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+		{"notification without Stop", func(m *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) {
 			m.info.Interaction.Evidence.Signal = "Notification"
+			c.stopPending = false
 		}},
 		{"pending", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
 			m.info.Interaction.Pending = &PendingRequest{ID: "pending"}

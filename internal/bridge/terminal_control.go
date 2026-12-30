@@ -272,11 +272,14 @@ func terminalStopReadyLocked(ms *managedSession, turn *terminalTurnCorrelation, 
 		// final frame, the exact hook-verified submission and a nonempty
 		// answer. Never extend this exception to the prompt input path.
 		i := ms.info.Interaction
+		// Claude hooks forward only top-level idle_prompt notifications.
+		// They may follow Stop during a long attachment. They cannot create
+		// the pending Stop or supply its answer.
 		return view.InterruptFooterOnly && view.AutoStopHint && view.ComposerRecognized &&
 			view.ReadyForPrompt && !view.ComposerHasInput && !turn.interruptRequested &&
 			turn.acked && turn.promptVerified && turn.stopPending && turn.stopCandidate != "" &&
 			snapshot.Sequence >= turn.stopSequence && i.EffectiveState() == InteractionIdle &&
-			i.Evidence.Source == "claude-hooks" && i.Evidence.Signal == "Stop"
+			i.Evidence.Source == "claude-hooks" && (i.Evidence.Signal == "Stop" || i.Evidence.Signal == "Notification")
 	}
 	if view.ManualStopHint {
 		return ms.info.ActiveWriterClientID == "" && turn.promptVerified && turn.stopCandidate != "" &&

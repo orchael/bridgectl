@@ -1701,8 +1701,11 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 		ms.terminalInputDirty = false
 	}
 	if turn := ms.terminalTurn; turn != nil && next.Evidence.Source == "claude-hooks" {
-		if next.EffectiveState() == InteractionWorking && next.Evidence.Signal != "Stop" {
-			turn.stopPending = false // a blocking Stop hook resumed work
+		if next.Evidence.Signal != "Stop" && (next.EffectiveState() != InteractionIdle ||
+			next.Pending != nil || next.Evidence.Signal == "SessionStart" || next.Evidence.Signal == "Interrupt") {
+			// Work resumed or the session changed. A subsequent idle_prompt
+			// notification must never revive this candidate.
+			turn.stopPending = false
 			turn.stopCandidate = ""
 		}
 		event := AgentEvent{SessionID: sessionID, Provider: ms.info.Provider, TaskID: turn.taskID,
