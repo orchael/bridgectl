@@ -76,6 +76,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check DEV launcher isolation
+        run: make test-dev-wrapper
       - name: Check isolation guard
         run: ./scripts/test-test-isolation.sh
       - name: Run full race and coverage suite in private container

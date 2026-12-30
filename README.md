@@ -123,6 +123,92 @@ make chat-claude     # or chat-opencode, chat-codex, chat-gemini
 
 ### Developing bridgectl when bridgectl is already installed
 
+#### Portable DEV launcher on Linux
+
+Use a trusted private checkout with a short physical path without `$` or
+`:` (the Unix socket path must fit in 107 bytes). The private profile filesystem must support Linux atomic
+no-replace rename (`renameat2` with `RENAME_NOREPLACE`); otherwise initialization
+fails closed rather than overwriting enrollment. Install Go per `go.mod`, GNU Make, coreutils and Python 3
+at `/usr/bin/python3`. From the checkout on a fresh desktop:
+
+```bash
+make build-cli
+chmod go-w bin/bridgectl
+make agents-setup                       # for provider sessions
+# If setup used nvm, activate the checkout's Node version in this shell too.
+export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+if [ -s "$NVM_DIR/nvm.sh" ]; then
+    . "$NVM_DIR/nvm.sh"
+    nvm use
+fi
+node --version                         # verify the major matches .nvmrc
+make install-dev-wrapper
+# Use the standard nvm install or a system Node, without project PATH entries.
+dev_path="$PWD/node_modules/.bin:/usr/local/bin:/usr/bin:/bin"
+if [[ -n ${NVM_BIN:-} && $NVM_BIN == "$HOME"/.nvm/versions/node/v*/bin ]]; then
+    dev_path="$NVM_BIN:$dev_path"
+fi
+export PATH="$HOME/.local/bin:$dev_path"
+bridgectl-dev --version
+# Sign in to Codex in the isolated provider home, not the installed profile.
+dev_home="$PWD/.dev/launcher/home"
+env -i PATH="$dev_path" TERM="${TERM:-dumb}" HOME="$dev_home" \
+    XDG_CONFIG_HOME="$dev_home/.config" CODEX_HOME="$dev_home/.codex" "$PWD/node_modules/.bin/codex" login
+# Follow the DEV authorization link. Activation starts a background daemon
+# if needed, using the launcher's provider PATH. Do not start a second server.
+bridgectl-dev login --no-browser
+bridgectl-dev server status
+bridgectl-dev session start --provider codex "$PWD"
+bridgectl-dev server stop --direct       # after sessions finish
+```
+
+On a disposable DEV desktop, verify that status reports Codex available,
+the session works, and the DEV PID and socket disappear after shutdown.
+Check that installed sessions remain available. Stub tests cannot verify
+enrollment or provider authentication. For a foreground run, first confirm
+the DEV daemon has exited, then use `bridgectl-dev server start --direct --mode local`
+from the checkout with the same Node environment. The launcher supports
+only its private Unix socket. Omit TCP listen flags and YAML listeners.
+Use a matching CLI build with the Unix-only startup guard, including for overrides.
+
+The link tracks script upgrades in this checkout. Reinstalling refuses
+unrelated files and links. Rebuild with `make build-cli`, remove group/other
+write permission as above and restart only your DEV server after sessions end.
+For another verified build use a physical path without symlinks:
+
+```bash
+BRIDGECTL_DEV_BINARY="/absolute/path to checkout/bin/bridgectl" bridgectl-dev --version
+```
+
+The override selects the executable and keeps the launcher checkout's profile.
+Use trusted builds only. Path checks cannot authenticate binary contents.
+
+The launcher reuses the DEV template from `make dev-login` with a separate
+ignored `.dev/launcher/` profile to keep existing Make sessions independent.
+It serializes profile preparation, seeds `state/bridge.yaml` before first use, targets `https://bridge.orchael.dev`
+and uses a private home, config and socket. Keep this profile private. Sign in
+to providers separately using the DEV home instead of importing credentials.
+New profiles set `runtime.provider_root` to the absolute launcher checkout.
+Relative session paths still use the caller's working directory. Existing
+profiles are never rewritten. Before using a legacy profile outside the
+checkout, verify its provider root points to the trusted checkout. Check it
+again after moving a checkout.
+
+The launcher builds PATH from the active standard nvm installation under
+the account's `~/.nvm/versions/node`, the checkout's `node_modules/.bin`,
+and `/usr/local/bin:/usr/bin:/bin`. Use standard nvm or install the required
+Node version in a system location. Terminal and locale settings pass through, plus an explicit
+`BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` on the daemon invocation.
+Use trusted arguments. Explicit CLI flags such as a remote target or alternate
+login URL retain their normal meaning.
+
+Run `make test-dev-wrapper` for stub-only checks. To roll back, stop your DEV
+server after sessions finish, run `make uninstall-dev-wrapper` in the original
+checkout, then build and install from a known-good checkout. Uninstall leaves
+the profile intact. Remove the link before moving or deleting its checkout.
+
+#### Repository-local Make targets
+
 A development machine can keep its packaged/system bridgectl service running while you build and test this repository. The development targets use `./bin/bridgectl` explicitly and set `BRIDGECTL_STATE_DIR=$(pwd)/.dev/bridgectl`, which isolates the dev server's socket, PID, certificates, and discovery files from `~/.config/bridgectl`. The dev config intentionally does not bind TCP port 9445.
 
 ```bash

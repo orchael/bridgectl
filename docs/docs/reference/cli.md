@@ -157,8 +157,10 @@ bridgectl update --force           # update even with active sessions (ends them
      `systemctl --user daemon-reload` and `systemctl --user restart`.
    - macOS: the `bridgectl server install-agent` launch agent, when its job
      runs the server process, with `launchctl bootout` and `launchctl
-     bootstrap`. The Homebrew cask's uninstall step boots the agent out during
-     an upgrade; `update` bootstraps it again.
+     bootstrap`. The Homebrew cask's uninstall step boots the agent out and
+     deletes its plist during an upgrade; `update` restores the plist and
+     bootstraps it again. Running `brew upgrade` directly does not, so run
+     `bridgectl server install-agent --start` afterwards.
 
    Before restarting it lists sessions again; if any started while the package
    manager ran, it stops (unless `--force`) and leaves the old server running,

@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 
 	"context"
@@ -49,6 +51,38 @@ func TestWaitForBridgeControlRequiresFreshMatchingConnection(t *testing.T) {
 				t.Fatalf("wait error = %v, want success %v", err, tc.ok)
 			}
 		})
+	}
+}
+
+// Exercise login's cold-start path up to the actual exec boundary. Force
+// Start to fail there so no daemon, enrollment or external service is needed.
+func TestActivateBridgeEnrollmentStartsPrivateDaemon(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	t.Setenv("BRIDGECTL_STATE_DIR", dir)
+	t.Setenv("BRIDGECTL_DEV_UNIX_ONLY", "1")
+	original := autoStartDirectCommand
+	t.Cleanup(func() { autoStartDirectCommand = original })
+	calls := 0
+	autoStartDirectCommand = func(self string) *exec.Cmd {
+		calls++
+		cmd := original(self)
+		if strings.Join(cmd.Args[1:], " ") != "server start --direct" {
+			t.Fatalf("unexpected activation command %q", cmd.Args)
+		}
+		env := "\n" + strings.Join(cmd.Env, "\n") + "\n"
+		for _, setting := range []string{"BRIDGECTL_STATE_DIR=" + dir, "BRIDGECTL_DEV_UNIX_ONLY=1"} {
+			if !strings.Contains(env, "\n"+setting+"\n") {
+				t.Fatalf("missing %s in daemon environment", setting)
+			}
+		}
+		cmd.Path = filepath.Join(dir, "missing-executable")
+		return cmd
+	}
+	err := activateBridgeEnrollment(context.Background(), &cobra.Command{})
+	if calls != 1 || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("direct starts = %d, activation error = %v", calls, err)
 	}
 }
 
