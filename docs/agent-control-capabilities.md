@@ -286,8 +286,9 @@ Bridge project, change a sandbox or approve a tool. A Codex read-only profile
 still prevents edits. Choose a profile with the intended workspace access
 during provisioning and keep approval checks for operations outside that scope.
 
-On Linux, remote starts for the literal `/workspace` require an existing
-directory without a symlink or world-write permission. This applies to
+On Linux, remote starts in `/workspace` require a real root directory
+without world-write permission. A subdirectory must resolve inside that
+root. The checks include equivalent paths and apply to
 both manual and service-account project approvals. Keep its parent and
 all workspace writers under trusted administration.
 

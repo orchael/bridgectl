@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
@@ -239,13 +240,42 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 	}), nil
 }
 
-// An enrollment policy can approve the literal /workspace on Linux.
-// Reject a redirect before the session RPC canonicalizes both the request
-// and its allowed path. The parent of this fixed directory is the host root.
-func checkDesktopWorkspace(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0o002 != 0 {
-		return status.Error(codes.PermissionDenied, "remote workspace must be a real directory without public write access")
+// Check the approved /workspace root before the RPC canonicalizes allowed
+// paths. Match path components, including aliases and descendants, and keep
+// a workspace child from resolving into a separately allowed directory.
+func checkDesktopWorkspace(root, directory string) error {
+	denied := status.Error(codes.PermissionDenied, "remote workspace must be a real directory without public write access")
+	abs, err := filepath.Abs(directory)
+	if err != nil {
+		return denied
+	}
+	under := func(path, parent string) bool {
+		return path == parent || strings.HasPrefix(path, strings.TrimSuffix(parent, "/")+"/")
+	}
+	requested := under(abs, root)
+	info, statErr := os.Lstat(root)
+	if statErr != nil {
+		if requested {
+			return denied
+		}
+		return nil
+	}
+	safe := info.IsDir() && info.Mode().Perm()&0o002 == 0
+	if !requested && safe {
+		return nil
+	}
+	if requested && !safe {
+		return denied
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if requested {
+		if err != nil || !under(resolved, root) {
+			return denied
+		}
+	} else if err == nil {
+		if target, err := filepath.EvalSymlinks(root); err == nil && under(resolved, target) {
+			return denied
+		}
 	}
 	return nil
 }
@@ -260,8 +290,8 @@ func newRemoteStartFunc(sup *bridge.Supervisor, stateDir string, logger *slog.Lo
 		if sup == nil {
 			return bridge.ErrSessionNotFound
 		}
-		if runtime.GOOS == "linux" && req.Directory == "/workspace" {
-			if err := checkDesktopWorkspace(req.Directory); err != nil {
+		if runtime.GOOS == "linux" {
+			if err := checkDesktopWorkspace("/workspace", req.Directory); err != nil {
 				return err
 			}
 		}
