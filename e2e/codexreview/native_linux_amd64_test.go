@@ -5,7 +5,7 @@ package codexreview
 
 import (
 	"context"
-
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -46,39 +46,53 @@ func TestNativeConsole(t *testing.T) {
 	defer func() { _ = client.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Minute)
 	defer cancel()
-	wait := func(f func() bool) {
+	wait := func(phase string, limit time.Duration, poll func(context.Context) (bool, error)) {
 		t.Helper()
-		for {
-			check()
-			if f() {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatal("missing evidence; leave pending and investigate")
-			case <-time.After(time.Second):
-			}
+		t.Logf("%s: waiting (limit %s)", phase, limit)
+		if err := waitEvidence(ctx, limit, check, poll); err != nil {
+			t.Fatalf("%s: %v; preserve evidence and investigate", phase, err)
 		}
 	}
-	prompt := func(content string) *v1.AgentPromptState {
+	prompt := func(phase, content string) *v1.AgentPromptState {
 		check()
 		key := uuid.NewString()
-		state, e := client.SendAgentPrompt(ctx, &v1.SendAgentPromptRequest{SessionId: id, PromptId: key, TaskId: key, IdempotencyKey: key, Content: content})
-		if e != nil || state.SessionId != id || state.PromptId != key {
-			t.Fatal("prompt not accepted")
+		t.Logf("%s: submitting prompt %s once", phase, key)
+		sendCtx, stop := context.WithTimeout(ctx, 20*time.Second)
+		state, err := client.SendAgentPrompt(sendCtx, &v1.SendAgentPromptRequest{SessionId: id, PromptId: key, TaskId: key, IdempotencyKey: key, Content: content})
+		stop()
+		if err != nil {
+			t.Fatalf("%s: SendAgentPrompt: %v; do not replay", phase, readFailure(err))
 		}
-		wait(func() bool {
-			state, e = client.GetAgentPrompt(ctx, &v1.GetAgentPromptRequest{SessionId: id, PromptId: key})
-			return e == nil && state.SessionId == id && state.PromptId == key && state.TurnId != ""
+		if state == nil || state.SessionId != id || state.PromptId != key || state.TaskId != key {
+			t.Fatalf("%s: prompt identity mismatch", phase)
+		}
+		initialTurn := state.TurnId
+		wait(phase+" prompt correlation", 30*time.Second, func(attempt context.Context) (bool, error) {
+			current, e := client.GetAgentPrompt(attempt, &v1.GetAgentPromptRequest{SessionId: id, PromptId: key})
+			if e != nil {
+				return false, readFailure(e)
+			}
+			if current == nil || current.SessionId != id || current.PromptId != key || current.TaskId != key || (initialTurn != "" && current.TurnId != initialTurn) {
+				return false, errors.New("prompt correlation mismatch")
+			}
+			if current.Status == "failed" || current.Status == "cancelled" {
+				return false, errors.New("prompt failed or cancelled")
+			}
+			state = current
+			return current.TurnId != "", nil
 		})
+		t.Logf("%s: correlated turn %s", phase, state.TurnId)
 		return state
 	}
-	result := func(p *v1.AgentPromptState) *v1.AgentTurnResult {
+	result := func(phase string, p *v1.AgentPromptState) *v1.AgentTurnResult {
 		var r *v1.AgentTurnResult
-		wait(func() bool {
+		wait(phase+" terminal result", 4*time.Minute, func(attempt context.Context) (bool, error) {
 			var e error
-			r, e = client.GetAgentTurnResult(ctx, &v1.GetAgentTurnResultRequest{SessionId: id, TurnId: p.TurnId})
-			return e == nil && !r.Gap && r.SessionId == id && r.PromptId == p.PromptId && r.TurnId == p.TurnId && (r.Status == "completed" || r.Status == "interrupted" || r.Status == "failed")
+			r, e = correlatedResult(attempt, client, p)
+			if e != nil {
+				return false, e
+			}
+			return r.Status == "completed" || r.Status == "interrupted" || r.Status == "failed", nil
 		})
 		return r
 	}
@@ -91,32 +105,26 @@ func TestNativeConsole(t *testing.T) {
 		}
 		noEffect()
 		command := "printf '%s\\n' '" + strings.Repeat("A", 420) + "' >> " + marker
-		p := prompt("Request native one-time permission using require_escalated for this single harmless command exactly. Do not retry or use other tools. If denied, stop. " + command)
+		p := prompt(choice, "Request native one-time permission using require_escalated for this single harmless command exactly. Do not retry or use other tools. If denied, stop. "+command)
 		var pending *v1.AgentPendingRequest
-		wait(func() bool {
-			resp, e := client.GetAgentPendingRequest(ctx, &v1.GetAgentPendingRequestRequest{SessionId: id})
-			if e != nil || resp.Request == nil {
-				return false
-			}
-			pending = resp.Request
-			return true
+		wait(choice+" live pending gate", 90*time.Second, func(attempt context.Context) (bool, error) {
+			var e error
+			pending, e = liveGate(attempt, client, p, marker)
+			return pending != nil, e
 		})
-		if pending.SessionId != id || pending.PromptId != p.PromptId || pending.TurnId != p.TurnId || pending.RequestId == "" || pending.ReasonCode != "experimental_disabled" || len(pending.AvailableDecisions) != 0 || !strings.Contains(pending.Command, marker) {
-			t.Fatal("wrong remote boundary or request")
-		}
 		noEffect()
 		t.Logf("daemon %s session %s turn %s request %s gate closed; human review required for %s case", initial, id, p.TurnId, pending.RequestId, choice)
-		r := result(p)
+		r := result(choice, p)
 		if r.Status != "completed" && !(choice == "rejected" && r.Status == "interrupted") {
 			t.Fatal("unexpected outcome")
 		}
-		wait(func() bool {
+		wait(choice+" native acknowledgement and decision", 30*time.Second, func(attempt context.Context) (bool, error) {
 			events := journalSnapshot(t, func(after uint64) (*v1.GetAgentEventsResponse, error) {
-				return client.GetAgentEvents(ctx, &v1.GetAgentEventsRequest{SessionId: id, AfterSequence: after, Limit: 128})
+				return client.GetAgentEvents(attempt, &v1.GetAgentEventsRequest{SessionId: id, AfterSequence: after, Limit: 128})
 			})
 			ack, decision := 0, 0
 			for _, event := range events {
-				if event.Source != "provider" || event.Verification != "native_provider" || event.SessionId != id || event.TurnId != p.TurnId || event.RequestId != pending.RequestId || event.PromptId != p.PromptId {
+				if event.Source != "provider" || event.Verification != "native_provider" || event.SessionId != id || event.TaskId != p.TaskId || event.TurnId != p.TurnId || event.RequestId != pending.RequestId || event.PromptId != p.PromptId {
 					continue
 				}
 				if event.Type == "response.acknowledged" {
@@ -129,7 +137,7 @@ func TestNativeConsole(t *testing.T) {
 			if ack > 1 || decision > 1 {
 				t.Fatal("duplicate resolution evidence")
 			}
-			return ack == 1 && decision == 1
+			return ack == 1 && decision == 1, nil
 		})
 		verify := func() {
 			if choice == "rejected" {
@@ -142,7 +150,7 @@ func TestNativeConsole(t *testing.T) {
 			}
 		}
 		verify()
-		next := result(prompt("Use no tools. Reply with exactly NEXT401."))
+		next := result(choice+" NEXT401", prompt(choice+" NEXT401", "Use no tools. Reply with exactly NEXT401."))
 		if next.Status != "completed" || next.TurnId == p.TurnId || strings.TrimSpace(next.Text) != "NEXT401" {
 			t.Fatal("follow-up failed")
 		}
@@ -159,7 +167,10 @@ func journalSnapshot(t *testing.T, load func(uint64) (*v1.GetAgentEventsResponse
 	var result []*v1.AgentEvent
 	for {
 		page, err := load(after)
-		if err != nil || page == nil || page.Gap || page.NextSequence <= after || page.LastSequence < tail {
+		if err != nil {
+			t.Fatalf("journal: GetAgentEvents: %v", readFailure(err))
+		}
+		if page == nil || page.Gap || page.NextSequence <= after || page.LastSequence < tail {
 			t.Fatal("missing journal evidence")
 		}
 		if after == 0 {

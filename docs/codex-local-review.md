@@ -81,14 +81,26 @@ unset BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS
 ./bin/bridgectl server status
 ./bin/bridgectl session start --provider codex --mode structured /work/fixture
 export DEV_401_SESSION='<session UUID>'
-go test -tags codexreview -count=1 -timeout=14m -v ./e2e/codexreview
+./bin/native.test -test.v -test.timeout=14m -test.count=1 -test.run '^TestNativeConsole$'
 ```
+
+Use the verified Linux amd64 test binary built from the same reviewed
+commit as the daemon with the `codexreview` build tag. Keep driver output
+visible in the second terminal without recording it.
 
 The [manual test](../e2e/codexreview/native_linux_amd64_test.go) submits
 prompts only. It checks for a disabled remote gate and zero remote decisions.
 Independently verify an incomplete remote view if Bridge is connected. Never
-probe a live approval by submitting a remote decision. In the first terminal
-review each request. Mark must authorize the entire displayed request before
+probe a live approval by submitting a remote decision. Wait for the second
+terminal to print **gate closed** for the matching session, turn, request
+and case before making each decision in the original daemon terminal.
+A request appearing in the
+console alone is insufficient. The driver must observe the live disabled
+remote gate before resolution. If the turn finishes first, preserve the
+evidence and stop. A journal acknowledgement cannot reconstruct that check.
+Never replay the prompt or decision to recover a missing observation.
+
+Review each request. Mark must authorize the entire displayed request before
 each live choice. The first command should only append one line of 420 As to
 a fresh approved marker under /work/fixture. Reject the distinct second
 command for the rejected marker. Decline to proceed on any discrepancy.
