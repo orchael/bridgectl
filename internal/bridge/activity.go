@@ -223,7 +223,8 @@ func (s *Supervisor) InterruptTurnWithReceipt(ctx context.Context, sessionID, tu
 			!ms.terminalInputDirty && ms.info.Interaction.Pending == nil {
 			turn.interruptActivity = ms.info.Interaction.LastActivityAt
 		}
-		go s.awaitTerminalInterrupt(sessionID, turnID)
+		turn.interruptRevision++
+		go s.awaitTerminalInterrupt(sessionID, turnID, turn.interruptRevision)
 		return InterruptReceipt{TerminalInputDelivered: true, Verification: "terminal_write"}, nil
 	}
 	p, ok := ms.provider.(TurnInterrupter)

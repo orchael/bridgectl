@@ -142,7 +142,7 @@ func TestTerminalTimeoutPreservesFenceAndLateEvidence(t *testing.T) {
 		}
 		defer func() { _ = store.Close() }()
 		ms := &managedSession{buf: NewByteBuffer(1024), info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning},
-			terminalTurn: &terminalTurnCorrelation{turnID: "t", promptID: "p", taskID: "task", interruptRequested: !stop, stopPending: stop, stopRevision: 1}}
+			terminalTurn: &terminalTurnCorrelation{turnID: "t", promptID: "p", taskID: "task", interruptRequested: !stop, interruptRevision: 1, stopPending: stop, stopRevision: 1}}
 		sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
 		event := AgentEvent{SessionID: "s", TurnID: "t", Provider: "claude", Source: "observation", Type: "turn.started"}
 		if _, err := sup.AppendAgentEvent(event); err != nil {

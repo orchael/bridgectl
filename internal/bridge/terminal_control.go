@@ -250,6 +250,7 @@ type terminalTurnCorrelation struct {
 	stopRevision       uint64
 	interruptRequested bool
 	interruptSequence  uint64
+	interruptRevision  uint64
 	interruptWrittenAt time.Time
 	interruptActivity  time.Time
 	renderedDigest     string
@@ -279,6 +280,25 @@ func terminalStopReadyLocked(ms *managedSession, turn *terminalTurnCorrelation, 
 			(!turn.interruptRequested || !turn.interruptWrittenAt.IsZero()) && snapshot.Sequence >= turn.stopSequence
 	}
 	return composerReadyForPrompt(snapshot, view)
+}
+
+// A local writer can watch silently past the observation deadline. Start a
+// new stability window when ownership returns. WriteInput removes the turn on
+// takeover, so a local edit can never be attributed to the prior remote turn.
+// Invalidate old timers even if release races with the deadline. Hold ms.mu.
+func (s *Supervisor) resumeTerminalObservationLocked(ms *managedSession) {
+	t := ms.terminalTurn
+	if t == nil || ms.terminalInputDirty || ms.info.ActiveWriterClientID != "" ||
+		(ms.info.State != SessionStateRunning && ms.info.State != SessionStateAttached) {
+		return
+	}
+	if t.stopPending {
+		t.stopRevision++
+		go s.awaitTerminalStop(ms.info.SessionID, t.turnID, t.stopSequence, t.stopRevision)
+	} else if t.interruptRequested {
+		t.interruptRevision++
+		go s.awaitTerminalInterrupt(ms.info.SessionID, t.turnID, t.interruptRevision)
+	}
 }
 
 // awaitTerminalStop treats a Stop hook as a candidate. Another Stop hook can
@@ -361,7 +381,7 @@ func (s *Supervisor) recordTerminalTimeout(sessionID, turnID string, revision ui
 			return
 		}
 		code = "terminal_stop_unconfirmed"
-	} else if !t.interruptRequested {
+	} else if !t.interruptRequested || t.interruptRevision != revision {
 		return
 	}
 	_, _ = s.AppendAgentEvent(AgentEvent{SessionID: sessionID, Provider: ms.info.Provider,
@@ -390,7 +410,7 @@ func restoredAutoDraftLocked(ms *managedSession, turn *terminalTurnCorrelation, 
 // may restore cancelled input in the latter case; the next prompt transaction
 // verifies and clears that draft under the writer fence. A changed draft or
 // a completed Stop candidate never proves cancellation.
-func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
+func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string, revision uint64) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	timeout := time.NewTimer(15 * time.Second)
@@ -408,7 +428,7 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 			}
 			ms.mu.Lock()
 			turn := ms.terminalTurn
-			if turn == nil || turn.turnID != turnID || !turn.interruptRequested {
+			if turn == nil || turn.turnID != turnID || !turn.interruptRequested || turn.interruptRevision != revision {
 				ms.mu.Unlock()
 				return
 			}
@@ -474,7 +494,7 @@ func (s *Supervisor) awaitTerminalInterrupt(sessionID, turnID string) {
 			}
 			ms.mu.Unlock()
 		case <-timeout.C:
-			s.recordTerminalTimeout(sessionID, turnID, 0, false)
+			s.recordTerminalTimeout(sessionID, turnID, revision, false)
 			return
 		}
 	}

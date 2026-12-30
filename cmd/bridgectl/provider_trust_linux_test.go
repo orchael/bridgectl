@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestProviderTrustClaudeWorkspace(t *testing.T) {
@@ -53,6 +54,9 @@ func TestProviderTrustClaudeWorkspace(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	require.Error(t, run(t.TempDir()))
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("HOME", "")
+	require.ErrorContains(t, run(workspace), "HOME")
+	t.Setenv("HOME", home)
 	server, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = server.Close() }()
@@ -102,6 +106,8 @@ func TestClaudeWorkspaceTrustRefusesUnsafeDirectory(t *testing.T) {
 	require.NoError(t, os.Mkdir(workspace, 0o700))
 	link := filepath.Join(base, "link")
 	require.NoError(t, os.Symlink(workspace, link))
+	require.ErrorContains(t, provisionClaudeTrust(link, home, false), "symlink")
+	require.NoFileExists(t, filepath.Join(workspace, ".claude.json"))
 	for _, path := range []string{"/", home, filepath.Dir(home), ".", "workspace", link, base + "/./workspace", filepath.Join(base, "missing")} {
 		require.Error(t, provisionClaudeTrust(home, path, false), "unexpected trust for %q", path)
 	}
@@ -115,13 +121,70 @@ func TestClaudeWorkspaceTrustRefusesUnsafeDirectory(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(home, ".claude.json"))
 }
 
+func TestClaudeWorkspaceTrustConcurrentProvisioning(t *testing.T) {
+	home, workspace := t.TempDir(), t.TempDir()
+	path := filepath.Join(home, ".claude.json")
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+
+	// Hold the same lock as another provisioning job, without racing goroutines.
+	dir, err := os.Open(home)
+	require.NoError(t, err)
+	defer func() { _ = dir.Close() }()
+	require.NoError(t, unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB))
+	require.ErrorIs(t, provisionClaudeTrust(home, workspace, false), unix.EWOULDBLOCK)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "{}", string(after))
+	require.NoError(t, unix.Flock(int(dir.Fd()), unix.LOCK_UN))
+	require.NoError(t, provisionClaudeTrust(home, workspace, false))
+}
+
+func TestClaudeWorkspaceTrustInaccessibleDirectories(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass directory permissions")
+	}
+	for _, tt := range []struct {
+		name      string
+		home      os.FileMode
+		workspace os.FileMode
+	}{
+		{"unreadable home", 0o100, 0o700},
+		{"unreadable workspace", 0o700, 0o100},
+		{"read-only home", 0o500, 0o700},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home, workspace := t.TempDir(), t.TempDir()
+			t.Cleanup(func() {
+				require.NoError(t, os.Chmod(home, 0o700))
+				require.NoError(t, os.Chmod(workspace, 0o700))
+			})
+			require.NoError(t, os.Chmod(home, tt.home))
+			require.NoError(t, os.Chmod(workspace, tt.workspace))
+			require.ErrorIs(t, provisionClaudeTrust(home, workspace, false), os.ErrPermission)
+			require.NoFileExists(t, filepath.Join(home, ".claude.json"))
+		})
+	}
+}
+
+func TestClaudeWorkspaceTrustRejectsOversizedState(t *testing.T) {
+	home, workspace := t.TempDir(), t.TempDir()
+	path := filepath.Join(home, ".claude.json")
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	const size = (8 << 20) + 1
+	require.NoError(t, os.Truncate(path, size))
+	require.ErrorContains(t, provisionClaudeTrust(home, workspace, false), "oversized Claude state")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, int64(size), info.Size())
+}
+
 func TestClaudeWorkspaceTrustRefusesUnsafeState(t *testing.T) {
 	home, workspace := t.TempDir(), t.TempDir()
 	path := filepath.Join(home, ".claude.json")
 	name, err := json.Marshal(workspace)
 	require.NoError(t, err)
 	for _, data := range []string{
-		"", "null", "[]", "{", `{"projects":null}`, `{"projects":[]}`,
+		"", "null", "[]", "{", "{\"opaque\":\"\xff\"}", `{"projects":null}`, `{"projects":[]}`,
 		`{"projects":{` + string(name) + `:null}}`,
 		`{"projects":{` + string(name) + `:{"hasTrustDialogAccepted":false}}}`,
 	} {

@@ -1690,6 +1690,7 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 	}
 	ms.info.Interaction = next
 	observeRejectedTurn := ""
+	var rejectedRevision uint64
 	observeStopTurn := ""
 	var observeStopSequence uint64
 	var observeStopRevision uint64
@@ -1726,7 +1727,8 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 			if snapshot, err := terminalSnapshotLocked(ms); err == nil {
 				turn.interruptRequested = true
 				turn.interruptSequence = snapshot.Sequence
-				observeRejectedTurn = turn.turnID
+				turn.interruptRevision++
+				observeRejectedTurn, rejectedRevision = turn.turnID, turn.interruptRevision
 			}
 		case "UserPromptSubmit":
 			turn.promptVerified = next.Evidence.PromptVerified
@@ -1782,7 +1784,7 @@ func (s *Supervisor) UpdateInteraction(sessionID string, next Interaction) error
 	info := ms.info
 	ms.mu.Unlock()
 	if observeRejectedTurn != "" {
-		go s.awaitTerminalInterrupt(sessionID, observeRejectedTurn)
+		go s.awaitTerminalInterrupt(sessionID, observeRejectedTurn, rejectedRevision)
 	}
 	if observeStopTurn != "" {
 		go s.awaitTerminalStop(sessionID, observeStopTurn, observeStopSequence, observeStopRevision)
@@ -1997,6 +1999,7 @@ func (s *Supervisor) Detach(sessionID, clientID string) (wasWriter bool, err err
 		ms.info.ActiveWriterClientID = ""
 		ms.info.Attached = false
 		ms.info.AttachedClientID = ""
+		s.resumeTerminalObservationLocked(ms)
 		wasWriter = true
 	}
 	ms.info.ObserverCount = s.countObservers(ms)
@@ -2350,6 +2353,7 @@ func (s *Supervisor) ReleaseWriter(sessionID, clientID string) error {
 	ms.info.ActiveWriterClientID = ""
 	ms.info.Attached = false
 	ms.info.AttachedClientID = ""
+	s.resumeTerminalObservationLocked(ms)
 	ms.info.ObserverCount = s.countObservers(ms)
 	if len(ms.observers) == 0 && ms.info.State == SessionStateAttached {
 		ms.info.State = SessionStateRunning
