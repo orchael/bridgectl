@@ -41,10 +41,13 @@ func (c *ResponseClient) recordTurnLocked(p rpcResult, turn string) {
 }
 
 func (c *ResponseClient) currentOwnerLocked(t *ownerTurn) bool {
+	return os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" && c.liveOwnerLocked(t)
+}
+func (c *ResponseClient) liveOwnerLocked(t *ownerTurn) bool {
 	return t != nil && t == c.acknowledged && !c.closed && !c.journalFailed && c.conn != nil && c.conn == t.owner &&
 		c.sessionID == t.session && c.state.threadID == t.thread && c.turnID == t.turn && c.turnGeneration == t.generation &&
 		c.activeTaskID == t.task && c.activePromptID == t.prompt && c.state.status.Type == threadStatusActive &&
-		os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" && c.peer.live != nil && c.peer.live()
+		c.peer.live != nil && c.peer.live()
 }
 
 func (c *ResponseClient) reviewReasonLocked(env envelope, p commandApprovalParams) string {

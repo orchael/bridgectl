@@ -16,11 +16,11 @@ import (
 // session-owned directory. TCP URLs remain supported for deterministic test
 // servers, but production callers supply unix:// endpoints.
 func DialAppServer(ctx context.Context, endpoint string) (*websocket.Conn, error) {
-	conn, _, err := dialOwner(ctx, endpoint)
+	conn, _, err := dialOwner(ctx, endpoint, false)
 	return conn, err
 }
 
-func dialOwner(ctx context.Context, endpoint string) (*websocket.Conn, peerProof, error) {
+func dialOwner(ctx context.Context, endpoint string, direct bool) (*websocket.Conn, peerProof, error) {
 	if !strings.HasPrefix(endpoint, "unix://") {
 		conn, _, err := websocket.Dial(ctx, endpoint, nil)
 		return conn, peerProof{}, err
@@ -30,7 +30,7 @@ func dialOwner(ctx context.Context, endpoint string) (*websocket.Conn, peerProof
 		return nil, peerProof{}, fmt.Errorf("codex app-server requires an absolute Unix socket path")
 	}
 	var verify func(net.Conn) peerProof
-	if os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" {
+	if direct || os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" {
 		var err error
 		verify, err = preparePeer(ctx, path)
 		if err != nil {

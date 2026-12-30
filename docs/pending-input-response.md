@@ -287,3 +287,9 @@ waiting-for-approval, received the remote decision, and emitted authoritative
 working/idle transitions. Both harness runs passed and asserted one dispatch
 including the browser's identical-command retry. See the paired Bridge PR #18
 for UI/audit evidence; bridgectl PR #254 contains the provider path.
+
+## Direct structured recovery
+
+See [local review and recovery](codex-local-review.md) for the foreground
+operator console, its trust boundary, safe cancellation and independent
+native DEV acceptance with the remote gate closed.

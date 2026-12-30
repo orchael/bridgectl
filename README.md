@@ -10,6 +10,8 @@ A standalone gRPC daemon and SDK that manages AI agent subprocess lifecycles and
 
 Supported providers: **Claude**, **Codex**, **OpenCode**, **Gemini**
 
+For a waiting direct Codex turn on a console-enabled daemon, see [local review and recovery](docs/codex-local-review.md).
+
 To start an agent, run `bridgectl "$PWD"` or just `bridgectl`. If a local session
 already runs in that directory, bridgectl shows its status and asks whether
 to use it or start another. `bridgectl session start` always creates a new

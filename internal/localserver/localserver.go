@@ -310,6 +310,8 @@ type Config struct {
 	// writes session metadata and PTY chunks to the file and rehydrates
 	// them on startup via LoadHistory.
 	DBPath string
+	// ReviewConsole is an in-process foreground CLI option only.
+	ReviewConsole bool
 
 	// ProviderFallbacks maps each provider ID to an ordered list of
 	// fallback provider IDs to try when the primary is unavailable.
@@ -791,6 +793,14 @@ func Start(cfg Config) (*Server, error) {
 		logger.Debug("echo provider already registered", "error", err)
 	}
 
+	if cfg.ReviewConsole {
+		for _, id := range registry.List() {
+			p, _ := registry.Get(id)
+			if modes, ok := p.(*provider.ExecutionModeProvider); ok {
+				modes.EnableConsoleVerification()
+			}
+		}
+	}
 	// Policy
 	effectiveAllowedPaths, allowedPathsErr := EffectiveAllowedPaths(cfg.AllowedPaths)
 	if allowedPathsErr != nil {

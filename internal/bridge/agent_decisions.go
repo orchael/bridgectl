@@ -115,12 +115,16 @@ type ExactApprovalDecider interface {
 }
 
 func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentApprovalDecision) (AgentApprovalDecision, error) {
+	return s.decideApproval(ctx, request, nil)
+}
+
+func (s *Supervisor) decideApproval(ctx context.Context, request AgentApprovalDecision, local *LocalReview) (AgentApprovalDecision, error) {
 	store, ok := s.store.(AgentDecisionStore)
 	if !ok {
 		return AgentApprovalDecision{}, ErrRemoteResponseUnsupported
 	}
 	validatePrevious := func(previous AgentApprovalDecision) (AgentApprovalDecision, error) {
-		if previous.Digest != request.Digest || previous.Revision != request.Revision || previous.Decision != request.Decision || previous.IdempotencyKey != request.IdempotencyKey {
+		if local != nil || previous.Digest != request.Digest || previous.Revision != request.Revision || previous.Decision != request.Decision || previous.IdempotencyKey != request.IdempotencyKey {
 			return AgentApprovalDecision{}, ErrDecisionConflict
 		}
 		return previous, nil
@@ -152,29 +156,9 @@ func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentAppro
 	if ms.info.State != SessionStateRunning && ms.info.State != SessionStateAttached {
 		return AgentApprovalDecision{}, ErrSessionNotRunning
 	}
-	provider, ok := ms.provider.(ExactApprovalDecider)
-	if !ok {
-		return AgentApprovalDecision{}, ErrRemoteResponseUnsupported
-	}
-	getter, ok := ms.provider.(AgentPendingRequestProvider)
-	if !ok {
-		return AgentApprovalDecision{}, ErrRemoteResponseUnsupported
-	}
-	pending, err := getter.GetAgentPendingRequest(request.SessionID)
+	dispatch, err := approvalDispatch(ms, request, local)
 	if err != nil {
 		return AgentApprovalDecision{}, err
-	}
-	if pending == nil || pending.Type != PendingRequestApproval || pending.ID != request.RequestID || pending.Revision != request.Revision || pending.Digest != request.Digest {
-		return AgentApprovalDecision{}, ErrStaleAgentRequest
-	}
-	allowed := false
-	for _, choice := range pending.AvailableDecisions {
-		if choice == request.Decision {
-			allowed = true
-		}
-	}
-	if !allowed {
-		return AgentApprovalDecision{}, ErrRemoteResponseUnsupported
 	}
 	if err := ctx.Err(); err != nil {
 		return AgentApprovalDecision{}, err
@@ -192,7 +176,7 @@ func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentAppro
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err = provider.DecideExactApproval(callCtx, request.SessionID, request.RequestID, request.Revision, request.Digest, request.Decision)
+	err = dispatch(callCtx)
 	if current, found, readErr := store.GetAgentDecision(request.SessionID, request.RequestID); readErr != nil {
 		return decision, readErr
 	} else if found && current.ProviderAcknowledged {
@@ -208,4 +192,42 @@ func (s *Supervisor) DecideAgentApproval(ctx context.Context, request AgentAppro
 	}
 	current, _, err := store.GetAgentDecision(request.SessionID, request.RequestID)
 	return current, err
+}
+
+func approvalDispatch(ms *managedSession, request AgentApprovalDecision, local *LocalReview) (func(context.Context) error, error) {
+	if local != nil {
+		p, current, err := localReviewLocked(ms, request.SessionID)
+		if err != nil || current != *local || current.Parameters == "" {
+			return nil, ErrStaleAgentRequest
+		}
+		return func(ctx context.Context) error { return p.ResolveLocal(ctx, current, request.Decision) }, nil
+	}
+	provider, ok := ms.provider.(ExactApprovalDecider)
+	if !ok {
+		return nil, ErrRemoteResponseUnsupported
+	}
+	getter, ok := ms.provider.(AgentPendingRequestProvider)
+	if !ok {
+		return nil, ErrRemoteResponseUnsupported
+	}
+	pending, err := getter.GetAgentPendingRequest(request.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if pending == nil || pending.Type != PendingRequestApproval || pending.ID != request.RequestID || pending.Revision != request.Revision || pending.Digest != request.Digest {
+		return nil, ErrStaleAgentRequest
+	}
+	allowed := false
+	for _, choice := range pending.AvailableDecisions {
+		if choice == request.Decision {
+			allowed = true
+		}
+	}
+	if !allowed {
+		return nil, ErrRemoteResponseUnsupported
+	}
+
+	return func(callCtx context.Context) error {
+		return provider.DecideExactApproval(callCtx, request.SessionID, request.RequestID, request.Revision, request.Digest, request.Decision)
+	}, nil
 }

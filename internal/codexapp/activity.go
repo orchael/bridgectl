@@ -358,7 +358,18 @@ func (c *ResponseClient) startTurn(ctx context.Context, text, taskID, promptID s
 // successful RPC only means Codex accepted the request; turn/completed with
 // status interrupted is the authoritative outcome.
 func (c *ResponseClient) Interrupt(ctx context.Context, expectedTurnID string) error {
+	return c.interrupt(ctx, expectedTurnID, nil)
+}
+
+func (c *ResponseClient) interrupt(ctx context.Context, expectedTurnID string, local *bridge.LocalReview) error {
 	c.mu.Lock()
+	if local != nil {
+		current, err := c.localReviewLocked(local.SessionID)
+		if err != nil || current != *local || current.Parameters != "" {
+			c.mu.Unlock()
+			return bridge.ErrStaleAgentRequest
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
 		return err

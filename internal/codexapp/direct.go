@@ -15,8 +15,12 @@ import (
 // Direct owns one app-server thread without a terminal client. This is the
 // structured execution mode; the interactive relay remains a separate path.
 func Direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error) (*ResponseClient, error) {
+	return direct(ctx, endpoint, sessionID, repoPath, sink, false)
+}
+
+func direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error, verifyConsole bool) (*ResponseClient, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	conn, peer, err := dialOwner(dialCtx, endpoint)
+	conn, peer, err := dialOwner(dialCtx, endpoint, verifyConsole)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -51,7 +55,7 @@ func Direct(ctx context.Context, endpoint, sessionID, repoPath string, sink func
 		break
 	}
 	updates := make(chan bridge.Interaction, 64)
-	client := &ResponseClient{conn: conn, peer: peer, sessionID: sessionID, state: observerState{threadID: started.Thread.ID, status: started.Thread.Status}, Updates: updates, everConnected: true, eventSink: sink}
+	client := &ResponseClient{receipts: make(map[receiptKey]directReceipt), conn: conn, peer: peer, sessionID: sessionID, state: observerState{threadID: started.Thread.ID, status: started.Thread.Status}, Updates: updates, everConnected: true, eventSink: sink}
 	client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "session.started"})
 	if started.Thread.Status.Type == threadStatusIdle {
 		updates <- statusToInteraction(&client.state, started.Thread.Status)
@@ -68,6 +72,8 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		c.closed, c.conn, c.turnID = true, nil, ""
 		c.binding, c.acknowledged = nil, nil
 		c.deferred = nil
+		c.localReview = nil
+		c.receipts = nil
 		c.peer = peerProof{}
 		c.pendingDetail, c.state.pending = nil, nil
 		c.state.status = threadStatusPayload{Type: threadStatusNotLoaded}
@@ -82,6 +88,9 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 		}
 		var env envelope
 		if json.Unmarshal(data, &env) != nil {
+			c.mu.Lock()
+			c.localReview = nil
+			c.mu.Unlock()
 			continue
 		}
 		c.mu.Lock()
@@ -90,12 +99,24 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 			c.mu.Unlock()
 			continue
 		}
+		if c.foreignRequestLocked(env) {
+			c.mu.Unlock()
+			continue
+		}
 		turnChanged := c.observeActivityLocked(env)
 		interaction, emit := handleMessage(&c.state, env, slog.Default())
 		if !emit && turnChanged && c.state.status.Type != "" {
 			interaction, emit = statusToInteraction(&c.state, c.state.status), true
 		}
+		if env.Method == "serverRequest/resolved" && !bridge.ValidReviewJSON(data) {
+			c.localReview = nil
+			c.mu.Unlock()
+			continue
+		}
 		c.directPendingLocked(env)
+		if env.Method == methodItemCommandExecApproval && (len(data) > 26*1024 || !bridge.ValidReviewJSON(data) || !validLocalEnvelope(data)) {
+			c.localReview = nil
+		}
 		if emit {
 			switch interaction.State {
 			case bridge.InteractionIdle:
@@ -178,7 +199,31 @@ func (c *ResponseClient) directRPCResultLocked(env envelope, updates chan bridge
 	}
 }
 
+// Filter before both the interaction observer and pending-request mutation.
+// Only an unambiguous, explicit foreign thread can be ignored safely.
+func (c *ResponseClient) foreignRequestLocked(env envelope) bool {
+	if env.Method == "" || len(env.ID) == 0 {
+		return false
+	}
+	var identity struct {
+		ThreadID string `json:"threadId"`
+	}
+	return json.Unmarshal(env.Params, &identity) == nil && identity.ThreadID != "" && identity.ThreadID != c.state.threadID && bridge.ValidReviewJSON(env.Params)
+}
+
 func (c *ResponseClient) directPendingLocked(env envelope) {
+	if c.foreignRequestLocked(env) {
+		return
+	}
+	if len(env.ID) > 0 && env.Method != "" {
+		// New requests never inherit an earlier submission, even for a tool
+		// without a response adapter. Outstanding receipts are independent.
+		if _, answered := c.answered[c.conn][string(env.ID)]; answered {
+			c.localReview = nil
+			return
+		}
+		c.clearDirectRequestLocked()
+	}
 	if env.Method == methodItemToolRequestUserInput {
 		var p toolRequestUserInputParams
 		if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == c.state.threadID && len(p.Questions) == 1 && p.Questions[0].ID != "" && !p.Questions[0].IsSecret && len(env.ID) > 0 {
@@ -197,6 +242,7 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 			c.approvalReason = c.reviewReasonLocked(env, p)
 			c.exactApproval = c.approvalReason == ""
 			c.captureApprovalLocked(env, p)
+			c.captureLocalReviewLocked(env, p)
 		}
 	}
 	if env.Method == "serverRequest/resolved" {
@@ -204,33 +250,59 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 			ThreadID  string          `json:"threadId"`
 			RequestID json.RawMessage `json:"requestId"`
 		}
-		if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == c.state.threadID && string(p.RequestID) == string(c.requestID) {
-			if c.pendingDetail != nil && c.remoteSubmitted {
-				requestID := c.pendingDetail.ID
-				c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "response.acknowledged", TurnID: c.turnID, RequestID: requestID})
-				if c.pendingDetail.Type == bridge.PendingRequestApproval && c.remoteDecision != "" {
-					kind := "approval.approved"
-					if c.remoteDecision == "cancel" || c.remoteDecision == "decline" {
-						kind = "approval.rejected"
-					}
-					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: kind, TurnID: c.turnID, RequestID: requestID})
-				} else if c.pendingDetail.Type == bridge.PendingRequestInput {
-					c.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.answered", TurnID: c.turnID, RequestID: requestID})
-				}
-			}
-			c.binding = nil
-			c.deferred = nil
-			c.questionID, c.pendingDetail, c.approval, c.exactApproval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, false, "", "", nil, true
+		if json.Unmarshal(env.Params, &p) != nil || p.ThreadID != c.state.threadID || len(p.RequestID) == 0 {
+			return
+		}
+		c.resolveReceiptLocked(string(p.RequestID))
+		if string(p.RequestID) == string(c.requestID) {
+			c.clearDirectRequestLocked()
 		}
 	}
 }
 
+func (c *ResponseClient) clearDirectRequestLocked() {
+	c.localReview, c.binding, c.deferred = nil, nil, nil
+	c.questionID, c.pendingDetail, c.approval, c.exactApproval, c.remoteSubmitted, c.remoteDecision, c.rejectDecision, c.requestID, c.submitted = "", nil, false, false, false, "", "", nil, false
+}
+
+// The answer history bounds this table to remoteAnswerCap per connection.
+// Retain only correlation metadata, never a command or permission profile.
+type receiptKey struct {
+	owner *websocket.Conn
+	rpc   string
+}
+type directReceipt struct {
+	thread, session, kind string
+	local                 bool
+	event                 bridge.AgentEvent
+}
+
+func (c *ResponseClient) rememberReceiptLocked(kind string, local bool) {
+	if c.receipts == nil || c.pendingDetail == nil {
+		return
+	}
+	event := bridge.AgentEvent{Source: "provider", Type: "response.acknowledged", TurnID: c.turnID, TaskID: c.activeTaskID, PromptID: c.activePromptID, RequestID: c.pendingDetail.ID}
+	c.receipts[receiptKey{c.conn, string(c.requestID)}] = directReceipt{c.state.threadID, c.sessionID, kind, local, event}
+}
+
+func (c *ResponseClient) resolveReceiptLocked(rpc string) {
+	key := receiptKey{c.conn, rpc}
+	r, ok := c.receipts[key]
+	if !ok || c.closed || c.conn == nil || r.thread != c.state.threadID || r.session != c.sessionID || (r.local && (c.peer.live == nil || !c.peer.live())) {
+		return
+	}
+	delete(c.receipts, key)
+	c.emitEventLocked(r.event)
+	r.event.Type = r.kind
+	c.emitEventLocked(r.event)
+}
+
 // DirectStart waits for the app-server socket and then establishes the owner.
-func DirectStart(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error) (*ResponseClient, error) {
+func DirectStart(ctx context.Context, endpoint, sessionID, repoPath string, sink func(bridge.AgentEvent) error, verifyConsole bool) (*ResponseClient, error) {
 	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
 	for {
-		client, err := Direct(ctx, endpoint, sessionID, repoPath, sink)
+		client, err := direct(ctx, endpoint, sessionID, repoPath, sink, verifyConsole)
 		if err == nil {
 			return client, nil
 		}

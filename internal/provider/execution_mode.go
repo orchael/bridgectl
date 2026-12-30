@@ -265,3 +265,25 @@ func (p *ExecutionModeProvider) TerminalComposerClearTitleSequence(id string) []
 	}
 	return nil
 }
+
+// EnableConsoleVerification configures only direct owners before the registry is published.
+func (p *ExecutionModeProvider) EnableConsoleVerification() {
+	if direct, ok := p.structured.(*CodexDirectProvider); ok {
+		direct.verifyConsole = true
+	}
+}
+
+func (p *ExecutionModeProvider) LocalReview(id string) (bridge.LocalReview, error) {
+	direct, ok := p.selected(id).(*CodexDirectProvider)
+	if !ok || direct != p.structured {
+		return bridge.LocalReview{}, bridge.ErrRemoteResponseUnsupported
+	}
+	return direct.LocalReview(id)
+}
+func (p *ExecutionModeProvider) ResolveLocal(ctx context.Context, r bridge.LocalReview, choice string) error {
+	direct, ok := p.selected(r.SessionID).(*CodexDirectProvider)
+	if !ok || direct != p.structured {
+		return bridge.ErrRemoteResponseUnsupported
+	}
+	return direct.ResolveLocal(ctx, r, choice)
+}
