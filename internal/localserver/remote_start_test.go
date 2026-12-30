@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -89,5 +90,103 @@ func TestRemoteStartUsesSessionRPCOnIsolatedServer(t *testing.T) {
 	remote := newRemoteStartFunc(srv.supervisor, srv.stateDir, testLogger(), "test", global, nil, shared)
 	if code := status.Code(remote(ctx, request)); code != codes.ResourceExhausted {
 		t.Fatalf("shared global budget: %s", code)
+	}
+}
+
+func TestRemoteDesktopWorkspaceRequiresRealDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux desktop policy")
+	}
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	if code := status.Code(checkDesktopWorkspace(workspace, workspace)); code != codes.PermissionDenied {
+		t.Fatalf("missing directory: %s", code)
+	}
+	if err := os.Symlink(t.TempDir(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	if code := status.Code(checkDesktopWorkspace(workspace, workspace)); code != codes.PermissionDenied {
+		t.Fatalf("redirected directory: %s", code)
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDesktopWorkspace(dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if code := status.Code(checkDesktopWorkspace(dir, dir)); code != codes.PermissionDenied {
+		t.Fatalf("publicly writable directory: %s", code)
+	}
+}
+
+func TestRemoteWorkspaceBoundaries(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux desktop policy")
+	}
+	parent := t.TempDir()
+	root := filepath.Join(parent, "workspace")
+	other := filepath.Join(parent, "workspace-other")
+	target := t.TempDir()
+	for _, path := range []string{other, filepath.Join(target, "repo")} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, root); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{root + "/", root + "/.", root + "//repo", parent + "/./workspace", target, target + "/repo"} {
+		if code := status.Code(checkDesktopWorkspace(root, path)); code != codes.PermissionDenied {
+			t.Fatalf("redirected root accepted %q: %s", path, code)
+		}
+	}
+	if err := checkDesktopWorkspace(root, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if code := status.Code(checkDesktopWorkspace(root, root+"/escape")); code != codes.PermissionDenied {
+		t.Fatalf("escaped root: %s", code)
+	}
+	if err := os.Mkdir(filepath.Join(root, "repo"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDesktopWorkspace(root, root+"/./repo"); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(parent, "alias")
+	if err := os.Symlink("workspace", alias); err != nil {
+		t.Fatal(err)
+	}
+	indirect := filepath.Join(parent, "indirect")
+	if err := os.Symlink(alias+"/escape", indirect); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{alias + "/escape", indirect} {
+		if code := status.Code(checkDesktopWorkspace(root, path)); code != codes.PermissionDenied {
+			t.Fatalf("workspace escape via %q: %s", path, code)
+		}
+	}
+	for _, path := range []string{alias + "/repo", other} {
+		if err := checkDesktopWorkspace(root, path); err != nil {
+			t.Fatalf("valid path %q: %v", path, err)
+		}
+	}
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if code := status.Code(checkDesktopWorkspace(root, root+"/repo")); code != codes.PermissionDenied {
+		t.Fatalf("publicly writable root: %s", code)
 	}
 }

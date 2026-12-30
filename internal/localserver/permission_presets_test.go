@@ -64,7 +64,11 @@ func TestAgentPermissionPresets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := append(tc.want, "--", "prompt")
+			want := tc.want
+			if tc.agent == "codex" {
+				want = append(want, "-c", "check_for_update_on_startup=false")
+			}
+			want = append(want, "--", "prompt")
 			if !reflect.DeepEqual(cmd.Args[1:], want) {
 				t.Fatalf("launch args = %v, want %v", cmd.Args[1:], want)
 			}

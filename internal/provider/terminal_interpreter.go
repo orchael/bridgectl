@@ -80,6 +80,11 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 	// Claude renders the stop hint in provider chrome below the lower
 	// separator while a turn is active. Transcript text cannot set this.
 	working := bottom+1 < len(lines) && strings.Contains(lines[bottom+1], "esc to interrupt")
+	// Claude Code 2.1.332 sometimes leaves this exact footer behind. It
+	// remains a working indicator. Only the correlated Stop and interrupt
+	// reconcilers may distinguish a footer from independent activity.
+	footerOnly := bottom+2 == int(snapshot.Rows) &&
+		strings.TrimSpace(footer) == "⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"
 	for row := first - 6; row < first-1; row++ {
 		if row < 0 {
 			continue
@@ -87,6 +92,7 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		status := strings.TrimSpace(lines[row])
 		if strings.Contains(status, "…") && (strings.HasPrefix(status, "✻") || strings.HasPrefix(status, "✽") || strings.HasPrefix(status, "✢") || strings.HasPrefix(status, "✳") || strings.HasPrefix(status, "·") || strings.HasPrefix(status, "*") || strings.Contains(status, "tokens")) {
 			working = true
+			footerOnly = false
 		}
 	}
 	manualTitle := manualMode && !shortManualMode && snapshot.AltScreen &&
@@ -107,6 +113,8 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		}
 	}
 	return bridge.TerminalObservation{
+		InterruptFooterOnly:  footerOnly,
+		AutoStopHint:         footerOnly && claudeFinishedLine(lines[:first-1]),
 		ManualInterruptHint:  interruptHint,
 		RequireEmptyComposer: manualMode,
 		WrappedManualDraft:   shortManualMode,
@@ -117,4 +125,18 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		ComposerRecognized: true, ComposerHasInput: strings.TrimSpace(content) != "",
 		ComposerContent: content,
 		ComposerDigest:  hex.EncodeToString(sum[:]), WorkingIndicator: working, Evidence: "claude-pty-composer"}
+}
+
+// Look only at the last non-blank row above the composer. The text
+// corroborates a verified Stop hook and never supplies an answer.
+func claudeFinishedLine(rows []string) bool {
+	for i := len(rows) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(rows[i])
+		if line == "" {
+			continue
+		}
+		return strings.HasPrefix(line, "✻ ") && strings.Contains(line, " for ") &&
+			strings.Contains(line, " · done ") && !strings.Contains(line, "…")
+	}
+	return false
 }

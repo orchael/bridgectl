@@ -16,10 +16,10 @@ func TestCodexObserverPreservesLaunchArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"/usr/bin/node", filepath.Join(root, "codex.js"), "--model", "test-model", "-c", "features.example=true", "--no-alt-screen"}; !reflect.DeepEqual(tui.Args, want) {
+	if want := []string{"/usr/bin/node", filepath.Join(root, "codex.js"), "--model", "test-model", "-c", "features.example=true", "--no-alt-screen", "-c", "check_for_update_on_startup=false"}; !reflect.DeepEqual(tui.Args, want) {
 		t.Fatalf("TUI args=%v, want %v", tui.Args, want)
 	}
-	if want := []string{"/usr/bin/node", filepath.Join(root, "codex.js"), "app-server", "--listen", "ws://127.0.0.1:12345", "-c", "features.example=true"}; !reflect.DeepEqual(app.Args, want) {
+	if want := []string{"/usr/bin/node", filepath.Join(root, "codex.js"), "app-server", "--listen", "ws://127.0.0.1:12345", "-c", "features.example=true", "-c", "check_for_update_on_startup=false"}; !reflect.DeepEqual(app.Args, want) {
 		t.Fatalf("app args=%v, want %v", app.Args, want)
 	}
 	if got := envValue(tui.Env, "TERM"); got != "xterm-256color" {

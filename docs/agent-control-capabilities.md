@@ -265,3 +265,54 @@ be unavailable to the account. The session's `model` option overrides it.
   exposure, authorization, controller leases, persistent orchestration and
   audit. Bridgectl owns the provider process, exact pending requests and
   event sequence. Bridge currently lacks the new MCP operations.
+
+## Preparing a managed Linux desktop
+
+Run the following as the account that owns Claude Code's state, before
+starting Claude or the Bridge daemon. Use a dedicated, empty directory.
+Review its ownership and the people who can add future hooks before opting in.
+
+```sh
+bridgectl provider trust-claude-workspace /workspace
+```
+
+The command records trust for exactly that directory in the user's default
+`~/.claude.json`. If the managed image gives group or ACL writers access to
+`/workspace`, review those writers first. Only when all are trusted, pass
+`--allow-shared-workspace` for that exact path. The command rejects unsafe
+paths and state, other configured Claude homes, and conflicting trust decisions.
+It preserves existing settings and works when run again. It does not grant a
+Bridge project, change a sandbox or approve a tool. A Codex read-only profile
+still prevents edits. Choose a profile with the intended workspace access
+during provisioning and keep approval checks for operations outside that scope.
+
+On Linux, remote starts in `/workspace` require a real root directory
+without world-write permission. A subdirectory must resolve inside that
+root. The checks include equivalent paths and apply to
+both manual and service-account project approvals. Keep its parent and
+all workspace writers under trusted administration.
+
+For launches managed by bridgectl, Codex gets
+`-c check_for_update_on_startup=false`, Claude gets `DISABLE_AUTOUPDATER=1`
+and OpenCode gets `OPENCODE_DISABLE_AUTOUPDATE=1`. These settings apply to
+the child processes. Keep version changes explicit with `bridgectl update agents`.
+No automatic keypress dismisses login, trust, permission or upgrade dialogs.
+
+## Verifying a fresh session
+
+Wait for idle and `structuredPromptSupported` before sending the first
+prompt. A running process can still be initializing. Verify the exact turn
+result before sending another prompt.
+
+Claude Code can leave `esc to interrupt` in its footer after finishing.
+The adapter checks a verified submission, the Stop hook's final message
+and a stable final screen. A terminal interrupt receipt only confirms the
+write. For an observed interruption, bridgectl can also recognize an exact
+restored draft after a clean, hook-verified submission. A different draft
+must remain untouched.
+
+If evidence stays inconclusive, look for `terminal_stop_unconfirmed`
+or `terminal_interrupt_unconfirmed` in the event journal. The exact result
+is then `unknown`. The original turn keeps the input lock until reconciled.
+Inspect the session before retrying work. Do not replay a write based on
+a timeout.

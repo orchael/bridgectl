@@ -55,7 +55,8 @@ func (s *Supervisor) GetAgentTurnResult(sessionID, turnID string) (AgentTurnResu
 			}
 			switch event.Type {
 			case "agent.error":
-				if event.Payload["code"] == "local_takeover" {
+				switch event.Payload["code"] {
+				case "local_takeover", "terminal_stop_unconfirmed", "terminal_interrupt_unconfirmed":
 					result.Status = "unknown"
 				}
 			case "turn.started":
@@ -99,11 +100,18 @@ func (s *Supervisor) GetAgentTurnResult(sessionID, turnID string) (AgentTurnResu
 		// in-flight turn completed. Keep the last known output, but do not
 		// present a live running turn to Bridge after ownership was lost.
 		s.mu.RLock()
-		_, active := s.sessions[sessionID]
+		ms := s.sessions[sessionID]
 		s.mu.RUnlock()
-		info, err := s.Get(sessionID)
-		if err != nil || !active || info.State == SessionStateFailed || info.State == SessionStateStopped || info.Recovered {
+		if ms == nil {
 			result.Status = "unknown"
+		} else {
+			ms.mu.Lock()
+			turn := ms.terminalTurn
+			if ms.info.State == SessionStateFailed || ms.info.State == SessionStateStopped || ms.info.Recovered ||
+				(turn != nil && turn.turnID == turnID && turn.timedOut) {
+				result.Status = "unknown"
+			}
+			ms.mu.Unlock()
 		}
 	}
 	return result, nil

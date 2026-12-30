@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,7 +122,29 @@ func (p *StdioProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConf
 	} else {
 		cmd.Env = FilterEnv(os.Environ())
 	}
+	suppressAgentUpdates(cmd, p.configuredAgent())
 	return cmd, nil
+}
+
+// Managed launches and their startup probes must never compete with
+// bridgectl update agents. Keep these settings local to the child process.
+func suppressAgentUpdates(cmd *exec.Cmd, agent string) {
+	switch agent {
+	case "claude", "claude-chat":
+		cmd.Env = setEnvValue(cmd.Env, "DISABLE_AUTOUPDATER", "1")
+	case "opencode", "opencode-server":
+		cmd.Env = setEnvValue(cmd.Env, "OPENCODE_DISABLE_AUTOUPDATE", "1")
+	case "codex", "codex-app-server":
+		// Last override wins. Keep the executable and any Node launcher
+		// intact and leave positional text after -- untouched. The relay
+		// forwards -c overrides to the companion and direct app-server.
+		at := len(cmd.Args)
+		prefix := codexLauncherPrefix(cmd)
+		if separator := slices.Index(cmd.Args[prefix:], "--"); separator >= 0 {
+			at = prefix + separator
+		}
+		cmd.Args = slices.Insert(cmd.Args, at, "-c", "check_for_update_on_startup=false")
+	}
 }
 
 func (p *StdioProvider) validatePresetMode() error {
@@ -144,10 +167,10 @@ func (p *StdioProvider) commandArgs() ([]string, error) {
 	if p.cfg.PermissionPresetAgent != "" {
 		return resolveCommandArgs(p.cfg.DefaultArgs, p.cfg.ProviderRoot)
 	}
-	return commandArgsForProvider(p.unprotectedAgent(), p.cfg.DefaultArgs, p.cfg.ProviderRoot)
+	return commandArgsForProvider(p.configuredAgent(), p.cfg.DefaultArgs, p.cfg.ProviderRoot)
 }
 
-func (p *StdioProvider) unprotectedAgent() string {
+func (p *StdioProvider) configuredAgent() string {
 	if p.cfg.Agent != "" {
 		return p.cfg.Agent
 	}
@@ -213,7 +236,7 @@ func (p *StdioProvider) HealthWithEnv(ctx context.Context, env []string) error {
 	if err := p.validatePresetMode(); err != nil {
 		return err
 	}
-	if err := validateProviderUnprotectedEnv(p.unprotectedAgent(), env); err != nil {
+	if err := validateProviderUnprotectedEnv(p.configuredAgent(), env); err != nil {
 		return err
 	}
 	path, err := resolveBinaryPath(p.cfg.Binary, p.cfg.ProviderRoot)

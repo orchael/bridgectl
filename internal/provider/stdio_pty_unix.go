@@ -34,6 +34,7 @@ func (p *StdioProvider) validateStartupPrompt(ctx context.Context, env []string)
 	cmd := exec.CommandContext(probeCtx, binPath, args...)
 	cmd.Dir = wd
 	cmd.Env = env
+	suppressAgentUpdates(cmd, p.configuredAgent())
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 120, Rows: 40})
 	if err != nil {
@@ -85,6 +86,7 @@ func (p *StdioProvider) validateStartupOutput(ctx context.Context, env []string)
 	cmd := exec.CommandContext(probeCtx, binPath, args...)
 	cmd.Dir = wd
 	cmd.Env = env
+	suppressAgentUpdates(cmd, p.configuredAgent())
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 120, Rows: 40})
 	if err != nil {

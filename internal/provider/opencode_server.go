@@ -152,6 +152,8 @@ func (p *OpenCodeServerProvider) BuildCommand(ctx context.Context, cfg bridge.Se
 		cmd.Env = FilterEnv(os.Environ())
 	}
 
+	suppressAgentUpdates(cmd, "opencode")
+
 	baseURL := "http://" + net.JoinHostPort(p.cfg.Hostname, fmt.Sprintf("%d", port))
 
 	p.mu.Lock()
