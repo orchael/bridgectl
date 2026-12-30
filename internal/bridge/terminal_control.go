@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // TerminalSnapshot is a bounded view of the current emulated PTY screen. The
@@ -254,6 +256,7 @@ type terminalTurnCorrelation struct {
 	interruptWrittenAt time.Time
 	interruptActivity  time.Time
 	renderedDigest     string
+	timedOut           bool // unconfirmed even if the local journal is unavailable
 }
 
 // A stable, idle manual-mode title can corroborate a verified Stop without
@@ -363,30 +366,60 @@ func (s *Supervisor) awaitTerminalStop(sessionID, turnID string, stopSequence, s
 // Keep the input fence and the original delivery receipt. A later provider
 // event can still settle the exact turn. Ignore superseded timers.
 func (s *Supervisor) recordTerminalTimeout(sessionID, turnID string, revision uint64, stop bool) {
+	// Retry only the journal append. Reuse its ID in case the store committed
+	// the previous write before returning an error.
+	id := uuid.NewString()
+	var original *terminalTurnCorrelation
+	delay := 100 * time.Millisecond
+	for {
+		turn, err := s.appendTerminalTimeout(sessionID, turnID, revision, stop, id, original)
+		if err == nil || errors.Is(err, ErrRemoteResponseUnsupported) ||
+			errors.Is(err, ErrAgentEventInvalid) || errors.Is(err, ErrAgentEventConflict) {
+			return
+		}
+		original = turn
+		select {
+		case <-s.done:
+			return
+		case <-time.After(delay):
+			delay = min(2*delay, 5*time.Second)
+		}
+	}
+}
+
+func (s *Supervisor) appendTerminalTimeout(sessionID, turnID string, revision uint64, stop bool, id string, original *terminalTurnCorrelation) (*terminalTurnCorrelation, error) {
 	s.mu.RLock()
 	ms := s.sessions[sessionID]
 	s.mu.RUnlock()
 	if ms == nil {
-		return
+		return nil, nil
 	}
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	select {
+	case <-s.done:
+		return nil, nil
+	default:
+	}
 	t := ms.terminalTurn
-	if t == nil || t.turnID != turnID || t.stopPending != stop {
-		return
+	if t == nil || t.turnID != turnID || t.stopPending != stop || (original != nil && original != t) ||
+		(ms.info.State != SessionStateRunning && ms.info.State != SessionStateAttached) || ms.info.ExitRecorded || ms.recovered {
+		return nil, nil
 	}
 	code := "terminal_interrupt_unconfirmed"
 	if stop {
 		if t.stopRevision != revision {
-			return
+			return nil, nil
 		}
 		code = "terminal_stop_unconfirmed"
 	} else if !t.interruptRequested || t.interruptRevision != revision {
-		return
+		return nil, nil
 	}
-	_, _ = s.AppendAgentEvent(AgentEvent{SessionID: sessionID, Provider: ms.info.Provider,
+	t.timedOut = true
+	_, err := s.AppendAgentEvent(AgentEvent{EventID: id, SessionID: sessionID, Provider: ms.info.Provider,
 		TaskID: t.taskID, PromptID: t.promptID, TurnID: t.turnID, Type: "agent.error",
 		Source: "bridgectl", Verification: "local", Payload: map[string]string{"code": code}})
+	return t, err
 }
 
 // restoredAutoDraftLocked handles Claude Code 2.1.332 retaining the auto-mode

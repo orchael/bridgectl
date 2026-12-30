@@ -240,44 +240,91 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 	}), nil
 }
 
-// Check the approved /workspace root before the RPC canonicalizes allowed
-// paths. Match path components, including aliases and descendants, and keep
-// a workspace child from resolving into a separately allowed directory.
+// Check the approved Linux workspace before the RPC canonicalizes allowed
+// paths. Entering through an alias must impose the same boundary as entering
+// by name, even if the final destination has a separate approval.
 func checkDesktopWorkspace(root, directory string) error {
-	denied := status.Error(codes.PermissionDenied, "remote workspace must be a real directory without public write access")
+	denied := status.Error(codes.PermissionDenied, "unsafe remote workspace path")
 	abs, err := filepath.Abs(directory)
 	if err != nil {
 		return denied
 	}
-	under := func(path, parent string) bool {
-		return path == parent || strings.HasPrefix(path, strings.TrimSuffix(parent, "/")+"/")
-	}
-	requested := under(abs, root)
 	info, statErr := os.Lstat(root)
+	if os.IsNotExist(statErr) && !inDesktopWorkspace(abs, root) {
+		return nil // ordinary host without a desktop workspace
+	}
 	if statErr != nil {
-		if requested {
-			return denied
-		}
-		return nil
-	}
-	safe := info.IsDir() && info.Mode().Perm()&0o002 == 0
-	if !requested && safe {
-		return nil
-	}
-	if requested && !safe {
 		return denied
 	}
 	resolved, err := filepath.EvalSymlinks(abs)
-	if requested {
-		if err != nil || !under(resolved, root) {
-			return denied
+	if err != nil {
+		// Leave unrelated missing paths to normal RPC validation and rate limits.
+		if os.IsNotExist(err) && !inDesktopWorkspace(abs, root) && !crossesDesktopWorkspace(abs, root) {
+			return nil
 		}
-	} else if err == nil {
-		if target, err := filepath.EvalSymlinks(root); err == nil && under(resolved, target) {
+		return denied
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o002 != 0 {
+		target, err := filepath.EvalSymlinks(root)
+		if inDesktopWorkspace(abs, root) || (err == nil && inDesktopWorkspace(resolved, target)) {
 			return denied
 		}
 	}
+	if abs == resolved || inDesktopWorkspace(resolved, root) {
+		return nil
+	}
+	// The destination is outside. Follow intermediate links too, since
+	// EvalSymlinks alone would lose e.g. alias -> workspace -> outside.
+	if crossesDesktopWorkspace(abs, root) {
+		return denied
+	}
 	return nil
+}
+
+func inDesktopWorkspace(path, root string) bool {
+	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
+}
+
+// Walk Linux path components in lookup order. Do not clean a link target
+// before resolving its components: a symlink followed by ".." has to be
+// expanded first. A missing suffix cannot add any more aliases.
+func crossesDesktopWorkspace(abs, root string) bool {
+	current := "/"
+	pending := strings.Split(abs, "/")
+	links := 0
+	for len(pending) > 0 {
+		part := pending[0]
+		pending = pending[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			current = filepath.Dir(current)
+			continue
+		}
+		next := filepath.Join(current, part)
+		if next == root {
+			return true
+		}
+		info, err := os.Lstat(next)
+		if err != nil {
+			return !os.IsNotExist(err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			current = next
+			continue
+		}
+		links++
+		target, err := os.Readlink(next)
+		if err != nil || links > 40 {
+			return true
+		}
+		if filepath.IsAbs(target) {
+			current = "/"
+		}
+		pending = append(strings.Split(target, "/"), pending...)
+	}
+	return false
 }
 
 func newRemoteStartFunc(sup *bridge.Supervisor, stateDir string, logger *slog.Logger, version string, limits server.RateLimitConfig, fallbacks map[string][]string, shared *server.RateLimiters) func(context.Context, bridgecontrol.StartRequest) error {

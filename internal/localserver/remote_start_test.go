@@ -165,6 +165,24 @@ func TestRemoteWorkspaceBoundaries(t *testing.T) {
 	if err := checkDesktopWorkspace(root, root+"/./repo"); err != nil {
 		t.Fatal(err)
 	}
+	alias := filepath.Join(parent, "alias")
+	if err := os.Symlink("workspace", alias); err != nil {
+		t.Fatal(err)
+	}
+	indirect := filepath.Join(parent, "indirect")
+	if err := os.Symlink(alias+"/escape", indirect); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{alias + "/escape", indirect} {
+		if code := status.Code(checkDesktopWorkspace(root, path)); code != codes.PermissionDenied {
+			t.Fatalf("workspace escape via %q: %s", path, code)
+		}
+	}
+	for _, path := range []string{alias + "/repo", other} {
+		if err := checkDesktopWorkspace(root, path); err != nil {
+			t.Fatalf("valid path %q: %v", path, err)
+		}
+	}
 	if err := os.Chmod(root, 0o777); err != nil {
 		t.Fatal(err)
 	}
