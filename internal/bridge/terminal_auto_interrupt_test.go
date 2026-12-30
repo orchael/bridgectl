@@ -15,19 +15,45 @@ func TestRestoredAutoDraftRequiresCorrelatedEvidence(t *testing.T) {
 		name   string
 		change func(*managedSession, *terminalTurnCorrelation, *TerminalObservation)
 	}{
-		{"preexisting draft", func(_ *managedSession, turn *terminalTurnCorrelation, _ *TerminalObservation) { turn.interruptActivity = time.Time{} }},
-		{"new hook", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { ms.info.Interaction.LastActivityAt = now.Add(time.Second) }},
-		{"tool active", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { ms.info.Interaction.Evidence.Signal = "PreToolUse" }},
-		{"new stop", func(_ *managedSession, turn *terminalTurnCorrelation, _ *TerminalObservation) { turn.stopPending = true }},
-		{"writer", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { ms.info.ActiveWriterClientID = "local" }},
-		{"dirty input", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { ms.terminalInputDirty = true }},
-		{"pending", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { ms.info.Interaction.Pending = &PendingRequest{ID: "q"} }},
-		{"wrong draft", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) { v.ComposerDigest = "other" }},
-		{"unverified", func(_ *managedSession, turn *terminalTurnCorrelation, _ *TerminalObservation) { turn.promptVerified = false }},
-		{"stale screen", func(_ *managedSession, turn *terminalTurnCorrelation, _ *TerminalObservation) { turn.interruptSequence = 2 }},
-		{"spinner", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) { v.InterruptFooterOnly = false }},
-		{"empty", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) { v.ComposerHasInput = false }},
-		{"manual", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) { v.RequireEmptyComposer = true }},
+		{"preexisting draft", func(_ *managedSession, turn *terminalTurnCorrelation, _ *TerminalObservation) {
+			turn.interruptActivity = time.Time{}
+		}},
+		{"new hook", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			ms.info.Interaction.LastActivityAt = now.Add(time.Second)
+		}},
+		{"tool active", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			ms.info.Interaction.Evidence.Signal = "PreToolUse"
+		}},
+		{"new stop", func(_ *managedSession, turn *terminalTurnCorrelation, _ *TerminalObservation) {
+			turn.stopPending = true
+		}},
+		{"writer", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			ms.info.ActiveWriterClientID = "local"
+		}},
+		{"dirty input", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			ms.terminalInputDirty = true
+		}},
+		{"pending", func(ms *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			ms.info.Interaction.Pending = &PendingRequest{ID: "q"}
+		}},
+		{"wrong draft", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) {
+			v.ComposerDigest = "other"
+		}},
+		{"unverified", func(_ *managedSession, turn *terminalTurnCorrelation, _ *TerminalObservation) {
+			turn.promptVerified = false
+		}},
+		{"stale screen", func(_ *managedSession, turn *terminalTurnCorrelation, _ *TerminalObservation) {
+			turn.interruptSequence = 2
+		}},
+		{"spinner", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) {
+			v.InterruptFooterOnly = false
+		}},
+		{"empty", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) {
+			v.ComposerHasInput = false
+		}},
+		{"manual", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) {
+			v.RequireEmptyComposer = true
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ms := &managedSession{info: SessionInfo{Interaction: Interaction{
@@ -55,7 +81,7 @@ func TestRestoredAutoDraftRequiresCorrelatedEvidence(t *testing.T) {
 type autoDraftProbe struct{ terminalControlProbe }
 
 func (*autoDraftProbe) ArmTerminalPrompt(string, string, string) error { return nil }
-func (*autoDraftProbe) CancelTerminalPrompt(string, string)           {}
+func (*autoDraftProbe) CancelTerminalPrompt(string, string)            {}
 
 func (*autoDraftProbe) ObserveTerminal(s TerminalSnapshot) TerminalObservation {
 	v := TerminalObservation{ComposerRecognized: true}

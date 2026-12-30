@@ -25,15 +25,29 @@ func TestAutoStopRequiresCorroboration(t *testing.T) {
 	}{
 		{"unverified", func(_ *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) { c.promptVerified = false }},
 		{"missing answer", func(_ *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) { c.stopCandidate = "" }},
-		{"interrupted", func(_ *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) { c.interruptRequested = true }},
+		{"interrupted", func(_ *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) {
+			c.interruptRequested = true
+		}},
 		{"old screen", func(_ *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) { c.stopSequence = 5 }},
-		{"resumed", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { m.info.Interaction.State = InteractionWorking }},
-		{"notification", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { m.info.Interaction.Evidence.Signal = "Notification" }},
-		{"pending", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { m.info.Interaction.Pending = &PendingRequest{ID: "pending"} }},
-		{"attached", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { m.info.ActiveWriterClientID = "writer" }},
-		{"dirty", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) { m.terminalInputDirty = true }},
+		{"resumed", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			m.info.Interaction.State = InteractionWorking
+		}},
+		{"notification", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			m.info.Interaction.Evidence.Signal = "Notification"
+		}},
+		{"pending", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			m.info.Interaction.Pending = &PendingRequest{ID: "pending"}
+		}},
+		{"attached", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			m.info.ActiveWriterClientID = "writer"
+		}},
+		{"dirty", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
+			m.terminalInputDirty = true
+		}},
 		{"draft", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) { v.ComposerHasInput = true }},
-		{"busy", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) { v.InterruptFooterOnly = false }},
+		{"busy", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) {
+			v.InterruptFooterOnly = false
+		}},
 		{"no final frame", func(_ *managedSession, _ *terminalTurnCorrelation, v *TerminalObservation) { v.AutoStopHint = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,7 +82,7 @@ func TestAutoStopCommitsOnlyVerifiedAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ms := &managedSession{screen: newLiveScreen(), provider: autoStopFrame(), buf: NewByteBuffer(1024),
-		info: SessionInfo{SessionID: "s", State: SessionStateRunning, Provider: "claude", Cols: 80, Rows: 24},
+		info:         SessionInfo{SessionID: "s", State: SessionStateRunning, Provider: "claude", Cols: 80, Rows: 24},
 		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p"}}
 	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
 	ms.screen.apply(OutputChunk{Seq: 1, Payload: []byte("working"), Cols: 80, Rows: 24})

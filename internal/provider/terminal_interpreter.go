@@ -113,8 +113,8 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		}
 	}
 	return bridge.TerminalObservation{
-		InterruptFooterOnly: footerOnly,
-		AutoStopHint:        footerOnly && claudeFinishedLine(lines[:first-1]),
+		InterruptFooterOnly:  footerOnly,
+		AutoStopHint:         footerOnly && claudeFinishedLine(lines[:first-1]),
 		ManualInterruptHint:  interruptHint,
 		RequireEmptyComposer: manualMode,
 		WrappedManualDraft:   shortManualMode,
