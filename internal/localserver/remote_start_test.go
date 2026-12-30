@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -89,5 +90,35 @@ func TestRemoteStartUsesSessionRPCOnIsolatedServer(t *testing.T) {
 	remote := newRemoteStartFunc(srv.supervisor, srv.stateDir, testLogger(), "test", global, nil, shared)
 	if code := status.Code(remote(ctx, request)); code != codes.ResourceExhausted {
 		t.Fatalf("shared global budget: %s", code)
+	}
+}
+
+func TestRemoteDesktopWorkspaceRequiresRealDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux desktop policy")
+	}
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	if code := status.Code(checkDesktopWorkspace(workspace)); code != codes.PermissionDenied {
+		t.Fatalf("missing directory: %s", code)
+	}
+	if err := os.Symlink(t.TempDir(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	if code := status.Code(checkDesktopWorkspace(workspace)); code != codes.PermissionDenied {
+		t.Fatalf("redirected directory: %s", code)
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDesktopWorkspace(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if code := status.Code(checkDesktopWorkspace(dir)); code != codes.PermissionDenied {
+		t.Fatalf("publicly writable directory: %s", code)
 	}
 }

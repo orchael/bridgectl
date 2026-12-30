@@ -286,6 +286,11 @@ Bridge project, change a sandbox or approve a tool. A Codex read-only profile
 still prevents edits. Choose a profile with the intended workspace access
 during provisioning and keep approval checks for operations outside that scope.
 
+On Linux, remote starts for the literal `/workspace` require an existing
+directory without a symlink or world-write permission. This applies to
+both manual and service-account project approvals. Keep its parent and
+all workspace writers under trusted administration.
+
 For launches managed by bridgectl, Codex gets
 `-c check_for_update_on_startup=false`, Claude gets `DISABLE_AUTOUPDATER=1`
 and OpenCode gets `OPENCODE_DISABLE_AUTOUPDATE=1`. These settings apply to

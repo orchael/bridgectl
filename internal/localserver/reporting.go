@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
@@ -238,6 +239,17 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 	}), nil
 }
 
+// An enrollment policy can approve the literal /workspace on Linux.
+// Reject a redirect before the session RPC canonicalizes both the request
+// and its allowed path. The parent of this fixed directory is the host root.
+func checkDesktopWorkspace(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o002 != 0 {
+		return status.Error(codes.PermissionDenied, "remote workspace must be a real directory without public write access")
+	}
+	return nil
+}
+
 func newRemoteStartFunc(sup *bridge.Supervisor, stateDir string, logger *slog.Logger, version string, limits server.RateLimitConfig, fallbacks map[string][]string, shared *server.RateLimiters) func(context.Context, bridgecontrol.StartRequest) error {
 	rpc := server.New(sup, nil, logger, limits, "", fallbacks, nil, "", version)
 	rpc.SetDiagnoseStateDir(stateDir)
@@ -247,6 +259,11 @@ func newRemoteStartFunc(sup *bridge.Supervisor, stateDir string, logger *slog.Lo
 	return func(ctx context.Context, req bridgecontrol.StartRequest) error {
 		if sup == nil {
 			return bridge.ErrSessionNotFound
+		}
+		if runtime.GOOS == "linux" && req.Directory == "/workspace" {
+			if err := checkDesktopWorkspace(req.Directory); err != nil {
+				return err
+			}
 		}
 		ctx = auth.ContextWithClaims(ctx, &auth.BridgeClaims{ProjectID: req.ProjectID, RegisteredClaims: jwt.RegisteredClaims{Subject: req.UserID}})
 		_, err := rpc.StartSession(ctx, &bridgev1.StartSessionRequest{SessionId: req.SessionID, ProjectId: req.ProjectID, RepoPath: req.Directory, Provider: req.Provider})
