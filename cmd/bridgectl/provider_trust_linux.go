@@ -157,7 +157,7 @@ func provisionClaudeTrust(home, workspace string, allowShared bool) error {
 		return err
 	}
 	if !bytes.Equal(before, current) {
-		return errors.New("Claude state changed during provisioning")
+		return errors.New("the Claude state changed during provisioning")
 	}
 	return os.Rename(tmp.Name(), path)
 }

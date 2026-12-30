@@ -264,14 +264,14 @@ func terminalStopReadyLocked(ms *managedSession, turn *terminalTurnCorrelation, 
 		return false
 	}
 	if view.WorkingIndicator {
-		// An auto-mode footer may lag the completed turn. Require a fresh
+		// An auto-mode footer may lag the completed turn. Require a stable
 		// final frame, the exact hook-verified submission and a nonempty
 		// answer. Never extend this exception to the prompt input path.
 		i := ms.info.Interaction
 		return view.InterruptFooterOnly && view.AutoStopHint && view.ComposerRecognized &&
 			view.ReadyForPrompt && !view.ComposerHasInput && !turn.interruptRequested &&
 			turn.acked && turn.promptVerified && turn.stopPending && turn.stopCandidate != "" &&
-			snapshot.Sequence > turn.stopSequence && i.EffectiveState() == InteractionIdle &&
+			snapshot.Sequence >= turn.stopSequence && i.EffectiveState() == InteractionIdle &&
 			i.Evidence.Source == "claude-hooks" && i.Evidence.Signal == "Stop"
 	}
 	if view.ManualStopHint {
@@ -370,7 +370,7 @@ func (s *Supervisor) recordTerminalTimeout(sessionID, turnID string, revision ui
 }
 
 // restoredAutoDraftLocked handles Claude Code 2.1.332 retaining the auto-mode
-// interrupt hint after it restores the submitted text. Require a fresh transition
+// interrupt hint after it restores the submitted text. Require a stable transition
 // from an empty composer to the exact pre-Enter rendering of a hook-verified
 // prompt. A later hook (including a repeated working report) invalidates this
 // proof. The caller must additionally observe the same frame for two seconds.

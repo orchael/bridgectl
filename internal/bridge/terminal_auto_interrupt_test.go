@@ -112,7 +112,7 @@ func TestAutoInterruptRestoresWrappedDraftAndAcceptsFollowUp(t *testing.T) {
 	}
 	defer func() { _ = read.Close() }()
 	defer func() { _ = write.Close() }()
-	ms := &managedSession{screen: newLiveScreen(), ptmx: write, provider: &autoDraftProbe{},
+	ms := &managedSession{screen: newLiveScreen(), buf: NewByteBuffer(1024), ptmx: write, provider: &autoDraftProbe{},
 		info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning, Cols: 80, Rows: 24,
 			Interaction: Interaction{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks"}}}}
 	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}

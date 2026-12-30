@@ -28,7 +28,7 @@ func TestAutoStopRequiresCorroboration(t *testing.T) {
 		{"interrupted", func(_ *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) {
 			c.interruptRequested = true
 		}},
-		{"old screen", func(_ *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) { c.stopSequence = 5 }},
+		{"old screen", func(_ *managedSession, c *terminalTurnCorrelation, _ *TerminalObservation) { c.stopSequence = 6 }},
 		{"resumed", func(m *managedSession, _ *terminalTurnCorrelation, _ *TerminalObservation) {
 			m.info.Interaction.State = InteractionWorking
 		}},
@@ -68,6 +68,12 @@ func TestAutoStopRequiresCorroboration(t *testing.T) {
 }
 
 func TestAutoStopCommitsOnlyVerifiedAnswer(t *testing.T) {
+	t.Run("Stop before final frame", func(t *testing.T) { testAutoStopOrder(t, false) })
+	t.Run("final frame before Stop without further output", func(t *testing.T) { testAutoStopOrder(t, true) })
+}
+
+func testAutoStopOrder(t *testing.T, frameFirst bool) {
+	t.Helper()
 	store, err := NewBoltSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -86,20 +92,28 @@ func TestAutoStopCommitsOnlyVerifiedAnswer(t *testing.T) {
 		terminalTurn: &terminalTurnCorrelation{taskID: "task", promptID: "p", turnID: "p"}}
 	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
 	ms.screen.apply(OutputChunk{Seq: 1, Payload: []byte("working"), Cols: 80, Rows: 24})
+	renderFinal := func() {
+		ms.mu.Lock()
+		defer ms.mu.Unlock()
+		ms.screen.apply(OutputChunk{Seq: 2, Payload: []byte("done"), Cols: 80, Rows: 24})
+	}
 	for _, i := range []Interaction{
 		{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "UserPromptSubmit", PromptVerified: true}},
 		{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "blocked"}},
 		{State: InteractionWorking, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "PreToolUse"}},
 		{State: InteractionIdle, Evidence: InteractionEvidence{Source: "claude-hooks", Signal: "Stop", FinalMessage: "final"}},
 	} {
+		if frameFirst && i.Evidence.FinalMessage == "final" {
+			renderFinal()
+		}
 		if err := sup.UpdateInteraction("s", i); err != nil {
 			t.Fatal(err)
 		}
 	}
 	sup.recordTerminalTimeout("s", "p", 1, true)
-	ms.mu.Lock()
-	ms.screen.apply(OutputChunk{Seq: 2, Payload: []byte("done"), Cols: 80, Rows: 24})
-	ms.mu.Unlock()
+	if !frameFirst {
+		renderFinal()
+	}
 	deadline := time.Now().Add(6 * time.Second)
 	for {
 		got, err := sup.GetAgentTurnResult("s", "p")
@@ -127,7 +141,7 @@ func TestTerminalTimeoutPreservesFenceAndLateEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = store.Close() }()
-		ms := &managedSession{info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning},
+		ms := &managedSession{buf: NewByteBuffer(1024), info: SessionInfo{SessionID: "s", Provider: "claude", State: SessionStateRunning},
 			terminalTurn: &terminalTurnCorrelation{turnID: "t", promptID: "p", taskID: "task", interruptRequested: !stop, stopPending: stop, stopRevision: 1}}
 		sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
 		event := AgentEvent{SessionID: "s", TurnID: "t", Provider: "claude", Source: "observation", Type: "turn.started"}
