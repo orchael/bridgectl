@@ -201,7 +201,8 @@ func (s *Supervisor) InterruptTurnWithReceipt(ctx context.Context, sessionID, tu
 		if err != nil {
 			return InterruptReceipt{}, err
 		}
-		if !terminal.ObserveTerminal(snapshot).WorkingIndicator {
+		view := terminal.ObserveTerminal(snapshot)
+		if !view.WorkingIndicator {
 			return InterruptReceipt{}, ErrTerminalStateUnknown
 		}
 		sequence := interrupter.TerminalInterruptSequence(sessionID)
@@ -216,6 +217,12 @@ func (s *Supervisor) InterruptTurnWithReceipt(ctx context.Context, sessionID, tu
 		turn.interruptWrittenAt = writtenAt
 		turn.interruptRequested = true
 		turn.interruptSequence = snapshot.Sequence
+		// Record a clean, empty composer at the exact interrupt write. An
+		// already populated draft cannot later prove remote restoration.
+		if view.ComposerRecognized && view.ReadyForPrompt && !view.ComposerHasInput &&
+			!ms.terminalInputDirty && ms.info.Interaction.Pending == nil {
+			turn.interruptActivity = ms.info.Interaction.LastActivityAt
+		}
 		go s.awaitTerminalInterrupt(sessionID, turnID)
 		return InterruptReceipt{TerminalInputDelivered: true, Verification: "terminal_write"}, nil
 	}

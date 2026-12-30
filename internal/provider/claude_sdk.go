@@ -185,6 +185,7 @@ func (p *ClaudeSDKProvider) BuildCommand(ctx context.Context, cfg bridge.Session
 	filtered = append(filtered, "BRIDGECTL_CLAUDE_PERMISSION_MODE="+permissionMode)
 	cmd := exec.CommandContext(ctx, node, script.Name())
 	cmd.Dir, cmd.Env = cfg.RepoPath, filtered
+	suppressAgentUpdates(cmd, "claude")
 	session := &claudeSDKSession{endpoint: fmt.Sprintf("http://127.0.0.1:%d", port), token: token, client: &http.Client{Timeout: 5 * time.Second}, updates: make(chan bridge.Interaction, 32)}
 	p.mu.Lock()
 	p.sessions[cfg.SessionID] = session

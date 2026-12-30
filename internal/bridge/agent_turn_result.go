@@ -55,7 +55,8 @@ func (s *Supervisor) GetAgentTurnResult(sessionID, turnID string) (AgentTurnResu
 			}
 			switch event.Type {
 			case "agent.error":
-				if event.Payload["code"] == "local_takeover" {
+				switch event.Payload["code"] {
+				case "local_takeover", "terminal_stop_unconfirmed", "terminal_interrupt_unconfirmed":
 					result.Status = "unknown"
 				}
 			case "turn.started":

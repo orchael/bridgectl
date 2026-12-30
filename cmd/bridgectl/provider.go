@@ -16,9 +16,10 @@ import (
 func newProviderCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "provider",
-		Short: "Inspect local or remote providers",
+		Short: "Manage local providers and inspect remote providers",
 	}
 	cmd.AddCommand(newProviderListCmd())
+	addClaudeWorkspaceTrustCmd(cmd)
 	return cmd
 }
 
