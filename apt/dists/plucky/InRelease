@@ -8,44 +8,44 @@ Codename: plucky
 Architectures: amd64 arm64
 Components: main
 Description: Apt repository for bridgectl
-Date: Tue, 29 Dec 2026 04:49:44 +0000
+Date: Wed, 30 Dec 2026 20:57:20 +0000
 MD5Sum:
- 91ab9d6f3027c9f1f5496067ccaf9fee              202 Release
- 96c981f8a6d6e6cd2a8c4b7ca1b95738            41318 main/binary-amd64/Packages
- 87a8a96e39b3f3921b90a403a1be87d2             7264 main/binary-amd64/Packages.gz
- a5fb4a325257a92fa6ea2f621814bce3            41318 main/binary-arm64/Packages
- dec1858def5e1f155800b2d8944bc7ae             7239 main/binary-arm64/Packages.gz
+ 360b0c44351c63ab168c6c218d782b6c              202 Release
+ d519905608e4c07154a7eb02570b7bc5            41945 main/binary-amd64/Packages
+ a7d9f1616f9facfcb3d1e3e7bb47d428             7366 main/binary-amd64/Packages.gz
+ 2cafcf3601893587ec3f9708db76b7dd            41945 main/binary-arm64/Packages
+ dd3f6d4c21a8239ea4ab1afd965b0872             7345 main/binary-arm64/Packages.gz
 SHA1:
- b434b1d4e95089b2a7b4aaf85dfdfde78f7fc1e6              202 Release
- 7ef3d81e5bb34a38e3c74b05d4a740bedff7527f            41318 main/binary-amd64/Packages
- 7a55ddc1104fb90ed845e8417c0f128a2ddc1e8c             7264 main/binary-amd64/Packages.gz
- e298cc2972f6b23b44899b8d4f13041177d3affd            41318 main/binary-arm64/Packages
- 7c50841580a94fa8cfe8bf6e09c69066bd493bb6             7239 main/binary-arm64/Packages.gz
+ 6afe3ffad8b7fb696be7daccc4197b645ac19b5c              202 Release
+ cbd6d19d88e5cb6e9bc863655428fd56188c1966            41945 main/binary-amd64/Packages
+ 1e49a5fd62f1853a6e57670e9b0ffec271f1fb31             7366 main/binary-amd64/Packages.gz
+ 2883e205028946801f07d8af17fe56a8c8438009            41945 main/binary-arm64/Packages
+ a77b2b3f94f84b99052653eff254cf43c049bcbc             7345 main/binary-arm64/Packages.gz
 SHA256:
- 1e4f7b7e0e8fb58695c55153344e11f7c60ebb41cef604454f7934a3203d764b              202 Release
- 602c7c155b876dec55cadbfcaeee9dc427d2a391860dcb1c09f58c9fad72f18b            41318 main/binary-amd64/Packages
- 20ef3ca330ef986973cff18a4a4f7ea1338c47cbf0881aca4ebb9fd3b7a9bedb             7264 main/binary-amd64/Packages.gz
- ae2484f835fcad2b54fa4df7b2a82c7a255f7f0150f30178c5dc2b4aad3bae54            41318 main/binary-arm64/Packages
- fe8eb880602db38501ec0414c672685ce8bef786b301eec4ef27c0709069c3f9             7239 main/binary-arm64/Packages.gz
+ a89a5181f3d8bdc6ba06a6f90a84156f51b4b5318052d8a073a1319d9a562848              202 Release
+ 0534082201b1acbacc212f8f94cdb80452ca0530ff8925be257c40eca52cea46            41945 main/binary-amd64/Packages
+ 528090bee54d19320758c3010fe1e28e8202a301949480caea5e2ea285ea136f             7366 main/binary-amd64/Packages.gz
+ de7afe064a688585627ce4af06a23b0ebb25364138d425dbf3a1869be186918b            41945 main/binary-arm64/Packages
+ f49b6a0ad8dc4d2371a72ae794ca2ad292cb8d7ed4b47ae2d7b18985cfbccc3c             7345 main/binary-arm64/Packages.gz
 SHA512:
- 4c84862e43cd539ce37248e62157f750590e85b085e80576eb3e49b90067956b772b5af6cde044e04a6d401beeeb4d04c305933056b01bf56c5f1bc4cb1b40f0              202 Release
- b83c41507debdefb89d152c9ca8afc5dd55bfad64588f01af87e56bbf2a8eb331693efdfd5d833cc88ba12626ddb77eb525e263c831f7b16bcc226910ec57efb            41318 main/binary-amd64/Packages
- dde3ed8fb5054dac230fe65964ddec1752cdbc21a16cb219ae195526a0e2c0026759a818fea566d3e3a1f47f85a4b0c1859a75a5b511639dd53cfdc82d702533             7264 main/binary-amd64/Packages.gz
- 6163d1765c46b9711171e053b51afe50eed42b6664c1a002a6e8f0ac0767b0fc4e7e9c35ca71859f73b6620a86e152b8b832c43bc061f2bc8b725005f0c766c8            41318 main/binary-arm64/Packages
- 06f99d936726254a9c6acb8a11a2787f9e83022b2a85f0c3976b7d5a64172f42d8ba01b7dbc81b3ff1d0546b0a7165eaedd1f7854fcc35756d57820cf368d9f2             7239 main/binary-arm64/Packages.gz
+ d3d26b637becfe7d70e1014010e59dff389d583de8ed6302283a2866236ce94f91ea6b25a8a31f95c9d0a85e20562616f2f219ea6889bead449129f879428c7e              202 Release
+ 5a89f60ec699ec49d295f93ee1b653e565998779136ab07c687765f8114659ed44a0978b4979c33bb9158e9406ec635895cd98e79c554c310c2e1a03edec14c5            41945 main/binary-amd64/Packages
+ 4f8210b4e3d35a55a594ffdbf1e44bb000ce42693a43eef8bd7e3c12e257346dd875a76525f53c6a1c41b5c50963d2529055db3297895b3b3b8aeae3b5e1bd9e             7366 main/binary-amd64/Packages.gz
+ 116a4a046f0473c06369e1f94f9cf758ce65960b45781ebc4c6612a78c255248ec88a6e10479f13ee6196a985e3f9ad414b22a93a072f1f15da59c2e43423dd4            41945 main/binary-arm64/Packages
+ c74d2aeaf2d0365bf642a1110ef820de335e60cdf72fab143151e3d0b3f1dc305961cf3cc7aacd7c655c22585a3bf67166e0f8ee1a1b8390b2273c0e2207c050             7345 main/binary-arm64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEJ/vldf8Pl4EG5TldeopEzp6EAc8FAmszO+gACgkQeopEzp6E
-Ac96yRAAzxFYyHmzyAkD6NMxO1UWnGYhqKyXuQimiIdz4rzD7NuiP8bK7p1rzFJw
-9izl+GLQIY0b8IEYDMhB7XMbYddVvSXCFJ8Za2iKn9xcUZBkNnwqnsnpho25EWzc
-qyqeb2kZ2hyCmmn/66tMm67yjio3rGZbfw7oo2gODu1Grkk4n5AJuQj6h2+zS9Z3
-E+S75KdpnYbhFa7YuoMSrlZ9vUlGSQg7Pjw2MxVgTbVt58jzI05O07laYUsHZPca
-q3/qnqxymOlVYNaCkodnH71Zc5fOaDv7uljJUPNMa1JeLnTQ9ln2x75aCMfMV+fI
-7Zq1225EzpZMWTRNCqTFJ7vPogtjKisf1N/MfqikT9SUQbU1AISGRBbMHJkVtHIH
-Do5jLlttDUKATEwgMk+r126b41cfRmSh/jLnSTZnYAfh8UyWUtQP4TOH0I2ubcrC
-MdE9kjdQrjEGTnidPN/mkcKEFdZbObN6FmKb5xDpy5Ld5z/ucuHND7WDR9TtoJq2
-ZHTjR4M9Iyive5syUlH8L36OVw2eajbhJm82vCgrBCTFeCn9qcJ55O0Zq7t/QEqo
-HYTxB2LETYKpdCeAHg/0Hq87sk7Yxe9NdFoRq2WkG8n0vWiJNu48drtElRc9ZOve
-U/yyW7SpmZNKTEHHWFMMfdUi0oNXyJJcz/nGlVeaNrPEGjrJHqg=
-=BPy2
+iQIzBAEBCgAdFiEEJ/vldf8Pl4EG5TldeopEzp6EAc8FAms1cDAACgkQeopEzp6E
+Ac88sRAArysVl8L2qxUMxlht4dKuEbg6xi81hcW6BDEFBGbc3X8OT3TAW4GsY3au
+D4BfAewEcOVZ1vg7sJT9I8JCzzFj5MrODIyA6ZbQrar8O8QJhBFV4QSV7JSgSXtp
+5dAqfGdIVB24dU9nla1jgFsqZcfwa+fKHiMOyl4jWVTN89ZYid2mtXSL0HgBOWIC
+rV8EY50ITQI/hiPCfYr51iF/n/pzPmEScstPfXL4i31JuZhki7LWnOAKA6peXzQF
+2djHqXKpIhR1Lw8I0+Bge3gfi4FwR++LxO/UBszniCjlTG2eD2FV7jqTcilSp9Ey
+RjavxWkfAKKPSyGaCmj/04dvR84eMQtkcGfHkylwqZOYeTJM0CjAAUzbNSgQkwlI
+SkEy6mn7hIa8QuUnwyEZ2Ubm7YgtpyZIkDHRZyr22RFGu9mfWzE7n2jJ2DSQVX+0
+x+Z9mG2T5P++Xr2n6BluhFF5y4nqmTMnZG3OhL4WEq8vLR6bO8czVDL3w+zllgAq
+WyEuNPotX3bEtGEOfnE3aCp0KW/8q9l7stFQ7rqOJIoR1rw5DlCBt8ApAqZeqCEX
+QNzc5a5/fG7r4rly5euYjf3kn8DlDPr0CrDhUXOw6l2HwWt+4E/0pP2gmEEpRy2M
+B5kXmruwPsZr+k5TBmhiF8OL1o6bfeZxttKkSB42st5jVAOp5/g=
+=Yau+
 -----END PGP SIGNATURE-----

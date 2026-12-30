@@ -609,6 +609,23 @@ Description: AI Agent Bridge
  Enable with: systemctl --user enable --now bridgectl
 
 Package: bridgectl
+Version: 1.14.1
+Architecture: arm64
+Maintainer: Mark Callen <opensource@markcallen.com>
+Depends: ca-certificates
+Filename: pool/main/bridgectl_1.14.1_arm64.deb
+Size: 24064326
+MD5sum: 2095f92cc1b73b0d6fb832fe2ec30728
+SHA1: 830613c1638377e97c97213bf90ae992eb603d33
+SHA256: 399401bc411fa421034cc294f044d691ab95b029d2132ed1054d9bada647b1f7
+Section: admin
+Priority: optional
+Description: AI Agent Bridge
+ gRPC server and SDK bridge for supervising AI agent subprocesses inside a
+ login session. Installs bridgectl, a default config, and a systemd user unit.
+ Enable with: systemctl --user enable --now bridgectl
+
+Package: bridgectl
 Version: 1.2.0
 Architecture: arm64
 Maintainer: Mark Callen <opensource@markcallen.com>
