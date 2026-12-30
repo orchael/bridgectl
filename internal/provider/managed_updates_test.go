@@ -90,3 +90,27 @@ func TestManagedUpdateSettingsForNativeLaunchers(t *testing.T) {
 		t.Fatalf("unexpected direct app-server flags: %v", cmd.Args)
 	}
 }
+
+func TestCodexNodeSeparatorStaysInLauncher(t *testing.T) {
+	clearUnprotectedEnv(t)
+	root := t.TempDir()
+	cfg := bridge.SessionConfig{Env: []string{"HOME=" + root, "OPENAI_API_KEY=test-only"}}
+	for _, launcher := range [][]string{
+		{"--", "/opt/codex.js"},
+		{"--no-warnings", "--", "/opt/codex.js"},
+		{"-r", "setup", "--", "/opt/codex.js"},
+		{"--require", "setup", "/opt/codex.js"},
+	} {
+		p := NewCodexAppServerProvider(StdioConfig{ProviderID: "codex", Binary: "/usr/bin/node",
+			DefaultArgs: append(slices.Clone(launcher), "--", "prompt", "--")})
+		app, tui, err := p.launchCommands(t.Context(), cfg, "unix:///test.sock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantTUI := append(slices.Clone(launcher), "-c", "check_for_update_on_startup=false", "--", "prompt", "--")
+		wantApp := append(slices.Clone(launcher), "app-server", "--listen", "unix:///test.sock", "-c", "check_for_update_on_startup=false")
+		if !slices.Equal(tui.Args[1:], wantTUI) || !slices.Equal(app.Args[1:], wantApp) {
+			t.Fatalf("launcher %v: TUI %v, companion %v", launcher, tui.Args, app.Args)
+		}
+	}
+}

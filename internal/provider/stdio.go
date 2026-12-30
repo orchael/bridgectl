@@ -139,8 +139,9 @@ func suppressAgentUpdates(cmd *exec.Cmd, agent string) {
 		// intact and leave positional text after -- untouched. The relay
 		// forwards -c overrides to the companion and direct app-server.
 		at := len(cmd.Args)
-		if separator := slices.Index(cmd.Args, "--"); separator >= 0 {
-			at = separator
+		prefix := codexLauncherPrefix(cmd)
+		if separator := slices.Index(cmd.Args[prefix:], "--"); separator >= 0 {
+			at = prefix + separator
 		}
 		cmd.Args = slices.Insert(cmd.Args, at, "-c", "check_for_update_on_startup=false")
 	}

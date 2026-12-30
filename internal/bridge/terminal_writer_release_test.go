@@ -49,7 +49,13 @@ func testWriterRelease(t *testing.T, stop bool) {
 	ms := &managedSession{screen: newLiveScreen(), buf: NewByteBuffer(1024), ptmx: write, provider: &autoDraftProbe{}, terminalTurn: turn,
 		info: SessionInfo{SessionID: "s", State: SessionStateRunning, Provider: "claude", Cols: 80, Rows: 24, Interaction: interaction}}
 	sup := &Supervisor{store: store, sessions: map[string]*managedSession{"s": ms}}
-	ms.screen.apply(OutputChunk{Seq: 5, Payload: []byte("❯ "), Cols: 80, Rows: 24})
+	// Replay every frame. A sequence gap disables terminal observation.
+	for i, frame := range []string{"❯ ", "hello", "\r\n", "working", "\r\n❯ "} {
+		ms.screen.apply(OutputChunk{Seq: uint64(i + 1), Payload: []byte(frame), Cols: 80, Rows: 24})
+	}
+	if snapshot, err := sup.GetTerminalSnapshot("s"); err != nil || snapshot.Sequence != 5 {
+		t.Fatalf("unexpected terminal fixture: %+v, %v", snapshot, err)
+	}
 	if _, err := sup.Attach("s", "watcher", 0, AttachRoleWriter); err != nil {
 		t.Fatal(err)
 	}

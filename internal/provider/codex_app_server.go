@@ -146,10 +146,24 @@ func (p *CodexAppServerProvider) SetAgentEventSink(sessionID string, sink func(b
 	}
 }
 
+// Return the first provider argument. Node can consume its own "--" before
+// the script. Only a subsequent separator protects positional provider text.
 func codexLauncherPrefix(cmd *exec.Cmd) int {
 	name := strings.TrimSuffix(filepath.Base(cmd.Path), ".exe")
-	if (name == "node" || name == "nodejs") && len(cmd.Args) > 1 && !strings.HasPrefix(cmd.Args[1], "-") {
-		return 2
+	if name != "node" && name != "nodejs" {
+		return 1
+	}
+	for i := 1; i < len(cmd.Args); i++ {
+		switch cmd.Args[i] {
+		case "--":
+			return min(i+2, len(cmd.Args))
+		case "-r", "--require", "--import", "--loader", "--experimental-loader", "--conditions", "-C":
+			i++ // Node option with a separate value
+		default:
+			if !strings.HasPrefix(cmd.Args[i], "-") {
+				return i + 1
+			}
+		}
 	}
 	return 1
 }
