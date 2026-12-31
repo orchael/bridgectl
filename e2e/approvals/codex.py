@@ -22,7 +22,7 @@ ACTIONS = {"SHORT410": "short410", "APPROVE410": "approve410", "REJECT410": "rej
 
 
 def assistant(text):
-    return {"type": "message", "id": "msg_fixture", "role": "assistant",
+    return {"type": "message", "id": "msg_fixture", "role": "assistant", "phase": "final_answer",
             "content": [{"type": "output_text", "text": text}]}
 
 

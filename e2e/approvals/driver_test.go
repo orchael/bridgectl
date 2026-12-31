@@ -24,7 +24,9 @@ import (
 	"github.com/google/uuid"
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/pkg/bridgeclient"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
@@ -130,6 +132,9 @@ func (f *fixture) run() error {
 			return fmt.Errorf("%s readiness: %w", label, err)
 		}
 		if err := f.turn(ctx, c, label); err != nil {
+			if f.provider == "claude" {
+				f.debugFixture(ctx)
+			}
 			return fmt.Errorf("%s: %w", label, err)
 		}
 	}
@@ -161,7 +166,7 @@ func (f *fixture) idle(ctx context.Context, c *bridgeclient.Client) error {
 		}
 		if since.IsZero() {
 			since = time.Now()
-		} else if time.Since(since) >= 1500*time.Millisecond {
+		} else if time.Since(since) >= 3*time.Second {
 			fmt.Println(detail)
 			return nil
 		}
@@ -309,7 +314,7 @@ func (f *fixture) turn(parent context.Context, c *bridgeclient.Client, label str
 			return fmt.Errorf("unexpected turn result: %s", progress)
 		}
 		if label == "MARKER410" && strings.TrimSpace(r.Text) != "READY410" || label != "MARKER410" && decision == nil {
-			return errors.New("missing completion marker or required exact approval")
+			return fmt.Errorf("missing marker or required exact approval, result bytes=%d decision=%t", len(r.Text), decision != nil)
 		}
 		if err := f.replay(ctx, p, decision); err != nil {
 			return err
@@ -401,4 +406,36 @@ func (f *fixture) replay(ctx context.Context, p *bridgev1.AgentPromptState, d *b
 	}
 	fmt.Printf("reconnected receipt=%s provider_ack=%t conflicting_key=refused\n", receipt.Status, receipt.ProviderAcknowledged)
 	return nil
+}
+
+// Inspect only the simulated terminal inside the network-isolated test image.
+func (f *fixture) debugFixture(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, time.Second)
+	defer cancel()
+	conn, err := grpc.NewClient("unix://"+f.socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	stream, err := bridgev1.NewBridgeServiceClient(conn).AttachSession(ctx, &bridgev1.AttachSessionRequest{
+		SessionId: f.session, ClientId: uuid.NewString(), Role: bridgev1.AttachRole_ATTACH_ROLE_OBSERVER,
+	})
+	if err != nil {
+		return
+	}
+	var tail string
+	for {
+		e, err := stream.Recv()
+		if err != nil {
+			break
+		}
+		if e.Type == bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT {
+			tail += string(e.Payload)
+			if len(tail) > 8192 {
+				tail = tail[len(tail)-8192:]
+			}
+		}
+	}
+	tail = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]").ReplaceAllString(tail, "")
+	fmt.Printf("offline fixture terminal suffix %q\n", tail[max(0, len(tail)-850):])
 }

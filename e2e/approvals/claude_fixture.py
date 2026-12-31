@@ -130,6 +130,7 @@ def run(root, api):
         "BRIDGECTL_STATE_DIR": str(state), "BRIDGECTL_CLAUDE_EXACT_APPROVALS": "1",
         "ANTHROPIC_API_KEY": FIXTURE_KEY,
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server_port}",
+        "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
     }
     version = subprocess.check_output([agent, "--version"], cwd=root, env=env,

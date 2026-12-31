@@ -36,9 +36,8 @@ tar -xOzf "$tmp/claude.tgz" -- package/claude > "$out/claude"
 chmod 0555 "$out"/{claude,codex,driver}
 
 docker build -q -t "$image" -f - "$out" <<'DOCKERFILE'
-FROM ubuntu:24.04
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 git ca-certificates \
- && useradd -m -U -u 10001 -s /bin/bash worker
+FROM python:3.13-trixie
+RUN useradd -m -U -u 10001 -s /bin/bash worker
 WORKDIR /opt
 COPY bridgectl driver codex claude codex.py claude_fixture.py ./
 ENV BRIDGECTL_E2E_BINARY=/opt/bridgectl BRIDGECTL_E2E_DRIVER=/opt/driver \
