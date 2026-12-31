@@ -32,6 +32,7 @@ const dialTimeout = 10 * time.Second
 // Pending responses are JSON-RPC answers to an outstanding request. Instruct is
 // a separate explicit operation; no remote operation writes terminal bytes.
 type ResponseClient struct {
+	manual              manualState
 	localReview         *localFrame
 	receipts            map[receiptKey]directReceipt
 	deferred            *deferredReview

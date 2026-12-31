@@ -59,13 +59,13 @@ func (c *ResponseClient) captureApprovalLocked(env envelope, p commandApprovalPa
 		c.rejectDecision = "cancel"
 	}
 	scope := approvalScope(p)
-	if len(scope) <= 16384 {
+	if len(scope) <= maxReviewScope {
 		detail.PermissionScope = scope
 	}
 	if c.exactApproval && !nullOrAbsent(p.EnvironmentID) {
 		c.bindLocalLocked(detail, p)
 	}
-	if c.exactApproval && len(scope) <= 16384 {
+	if c.exactApproval && len(scope) <= maxReviewScope {
 		detail.AvailableDecisions = []string{"approve_once", "reject"}
 	}
 	c.pendingDetail = detail

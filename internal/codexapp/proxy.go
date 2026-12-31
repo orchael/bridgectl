@@ -131,6 +131,12 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 				}
 				client.mu.Lock()
 				drop := false
+				if client.conn == conn && request.Method == "turn/start" {
+					client.manual = manualState{}
+					if bridge.ValidReviewJSON(b) {
+						client.manualStartLocked(request)
+					}
+				}
 				if request.Method == "" && len(request.ID) > 0 {
 					// First answer wins: Bridge already answered this request on
 					// this relay, whether or not it is still the current pending
@@ -248,6 +254,8 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 								client.completedTurns = nil
 							}
 							client.abandonRPCsLocked()
+							client.manual = manualState{}
+							client.receipts = make(map[receiptKey]directReceipt)
 							client.state = observerState{threadID: result.Thread.ID}
 							client.turnID = ""
 							client.turnGeneration = 0
@@ -295,12 +303,19 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 						env.Params = env.Result
 					}
 				}
-				if client.conn != conn {
+				if client.conn != conn || client.replayedRequestLocked(env) {
 					client.mu.Unlock()
 					if err := tui.Write(relayCtx, typ, b); err != nil {
 						return
 					}
 					continue
+				}
+				if env.Method == "" && client.manual.rpc != "" && client.manual.rpc == string(env.ID) {
+					if bridge.ValidReviewJSON(b) {
+						client.manualResultLocked(env)
+					} else {
+						client.manual = manualState{}
+					}
 				}
 				turnChanged := client.observeActivityLocked(env)
 				if env.Method == methodThreadStatusChanged || env.Method == methodItemToolRequestUserInput {
@@ -379,39 +394,15 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 						client.remoteDecision = ""
 						client.remoteSubmitted = false
 						client.captureApprovalLocked(env, p)
+						client.manual.approvedFrame = ""
+						if client.manual.turn != "" && validLocalEnvelope(b) && bridge.ValidReviewJSON(b) {
+							client.observeManualFrameLocked(env, p)
+						}
 						slog.Debug("codexapp approval capability", "method", env.Method, "legacy_supported", client.approval, "exact_supported", client.exactApproval, "reason_code", client.approvalReason, "command_bytes", len(p.Command), "cwd_bytes", len(p.Cwd), "turn_present", p.TurnID != "", "network_present", len(p.Network) > 0 && string(p.Network) != "null", "permissions_present", len(p.Permissions) > 0 && string(p.Permissions) != "null", "decision_count", len(p.AvailableDecisions))
 					}
 				}
-				if env.Method == "serverRequest/resolved" {
-					var p struct {
-						ThreadID  string          `json:"threadId"`
-						RequestID json.RawMessage `json:"requestId"`
-					}
-					if json.Unmarshal(env.Params, &p) == nil && p.ThreadID == client.state.threadID && string(p.RequestID) == string(client.requestID) {
-						if client.pendingDetail != nil && client.remoteSubmitted {
-							requestID := client.pendingDetail.ID
-							client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "response.acknowledged", TurnID: client.turnID, RequestID: requestID})
-							if client.pendingDetail.Type == bridge.PendingRequestApproval && client.remoteDecision != "" {
-								typeName := "approval.approved"
-								if client.remoteDecision == "cancel" || client.remoteDecision == "decline" {
-									typeName = "approval.rejected"
-								}
-								client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: typeName, TurnID: client.turnID, RequestID: requestID})
-							} else if client.pendingDetail.Type == bridge.PendingRequestInput {
-								client.emitEventLocked(bridge.AgentEvent{Source: "provider", Type: "question.answered", TurnID: client.turnID, RequestID: requestID})
-							}
-						}
-						client.questionID = ""
-						client.binding = nil
-						client.deferred = nil
-						client.pendingDetail = nil
-						client.approval = false
-						client.exactApproval = false
-						client.remoteDecision = ""
-						client.remoteSubmitted = false
-						client.requestID = nil
-						client.submitted = true
-					}
+				if (env.Method != "serverRequest/resolved" || bridge.ValidReviewJSON(b)) && client.retirePendingLocked(env) {
+					interaction, emit = statusToInteraction(&client.state, client.state.status), true
 				}
 				if emit {
 					switch interaction.State {

@@ -426,3 +426,13 @@ func (p *CodexAppServerProvider) ActiveTurnID(id string) string {
 	}
 	return sess.observer.ActiveTurnID()
 }
+
+func (p *CodexAppServerProvider) ManualOrigin(id, request, digest string) *bridge.ManualOrigin {
+	p.mu.Lock()
+	sess := p.sessions[id]
+	p.mu.Unlock()
+	if sess == nil || sess.observer == nil {
+		return nil
+	}
+	return sess.observer.ManualOrigin(id, request, digest)
+}

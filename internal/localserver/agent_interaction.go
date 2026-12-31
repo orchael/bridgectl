@@ -2,6 +2,7 @@ package localserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -19,7 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const pendingDetailLimit = 32 * 1024
+const pendingDetailLimit = 128 * 1024
 
 // Keep the separation between exact bytes and a display copy. A redaction,
 // unsupported request shape or omitted detail disables remote decisions.
@@ -96,6 +97,8 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	default:
 		complete = false
 	}
+	expired := p.ExpiresAt != nil && (!p.ExpiresAt.IsValid() || !p.ExpiresAt.AsTime().After(time.Now()))
+	complete = complete && !expired
 	if !complete {
 		p.AvailableDecisions = nil
 	}
@@ -110,6 +113,9 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 				reasonCode = p.ReasonCode
 			}
 		}
+		if expired {
+			reasonCode = "expired_request"
+		}
 		if redacted {
 			reasonCode = "redacted_detail"
 		}
@@ -118,22 +124,37 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 	if err != nil {
 		return nil, false, err
 	}
+	// Hash the exact compact, HTML-escaped bytes carried in the control
+	// envelope. protojson whitespace is deliberately unstable across builds.
+	raw, err = json.Marshal(json.RawMessage(raw))
+	if err != nil {
+		return nil, false, err
+	}
 	if len(raw) > pendingDetailLimit {
 		complete = false
-		reasonCode = "detail_oversized"
+		if !redacted && (reasonCode == "" || reasonCode == "incomplete_request") {
+			reasonCode = "detail_oversized"
+		}
 		raw, err = (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(&bridgev1.AgentPendingRequest{
-			SessionId: p.SessionId, Type: p.Type,
+			SessionId: p.SessionId, Type: p.Type, RequestId: p.RequestId, Revision: p.Revision, Digest: p.Digest, TurnId: p.TurnId,
 		})
 		if err != nil {
 			return nil, false, err
 		}
 	}
+	var address string
+	if complete {
+		sum := sha256.Sum256(raw)
+		address = hex.EncodeToString(sum[:])
+	}
 	data, err := json.Marshal(struct {
-		Request    json.RawMessage `json:"request"`
-		Complete   bool            `json:"complete"`
-		Redacted   bool            `json:"redacted"`
-		ReasonCode string          `json:"reasonCode"`
-	}{raw, complete, redacted, reasonCode})
+		DetailVersion int             `json:"detailVersion"`
+		DetailSHA256  string          `json:"detailSha256,omitempty"`
+		Request       json.RawMessage `json:"request"`
+		Complete      bool            `json:"complete"`
+		Redacted      bool            `json:"redacted"`
+		ReasonCode    string          `json:"reasonCode"`
+	}{1, address, raw, complete, redacted, reasonCode})
 	return data, complete, err
 }
 

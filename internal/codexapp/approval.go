@@ -225,6 +225,13 @@ func approvalSupported(env envelope, p commandApprovalParams) bool {
 	return true
 }
 
+// commandActions and amendment proposals may repeat the entire command.
+// Keep the decoded command cap independent of its encoded representations.
+const (
+	maxReviewParams = 64 << 10
+	maxReviewScope  = 48 << 10
+)
+
 // exactApprovalReason is independent of the 200-byte legacy label. The exact
 // path is usable only when the provider's complete, unredacted request fits
 // Bridge's structured display and offers a one-time decision explicitly.
@@ -246,7 +253,7 @@ func validateExactReview(env envelope, p commandApprovalParams, owner *ownerTurn
 	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" {
 		return "unsupported_request"
 	}
-	if len(env.Params) > 24*1024 || len(p.Command) > 8192 || len(p.Cwd) > 2048 || len(p.Reason) > 2048 {
+	if len(env.Params) > maxReviewParams || len(p.Command) > 8192 || len(p.Cwd) > 2048 || len(p.Reason) > 2048 {
 		return "detail_oversized"
 	}
 	if !bridge.ValidReviewJSON(env.Params) {
@@ -301,7 +308,7 @@ func validateExactReview(env envelope, p commandApprovalParams, owner *ownerTurn
 	if owner != nil {
 		scope = localScope(p)
 	}
-	if scope == "" || len(scope) > 8192 {
+	if scope == "" || len(scope) > maxReviewScope {
 		return "detail_oversized"
 	}
 	if !exactDisplayText(p.Command) || !exactDisplayText(p.Cwd) || !exactDisplayText(p.Reason) || !exactDisplayText(scope) || !exactScopeStrings(scope) {

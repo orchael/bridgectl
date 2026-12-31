@@ -2,6 +2,8 @@ package localserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os/exec"
@@ -10,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/google/uuid"
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
@@ -336,5 +341,42 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 	raw, code := read(ctx, "GetAgentTurnResult", json.RawMessage(`{"sessionId":"`+id+`","turnId":"turn-1"}`))
 	if code != "" || !strings.Contains(string(raw), `"status":"interrupted"`) {
 		t.Fatalf("terminal result: %s %s", code, raw)
+	}
+}
+
+func TestApprovalContentAddress(t *testing.T) {
+	cmd := strings.Repeat("printf '界 <>& \\\"'\n", 320)
+	scope, _ := json.Marshal(map[string]string{"command": cmd, "proposal": cmd})
+	p := &bridgev1.AgentPendingRequest{SessionId: "s", RequestId: "r", Type: "approval", Revision: 3, Digest: strings.Repeat("a", 64), Command: cmd, WorkingDirectory: "/repo", PermissionScope: string(scope), AvailableDecisions: []string{"approve_once", "reject"}}
+	response := &bridgev1.GetAgentPendingRequestResponse{Request: p}
+	read := func() string {
+		raw, complete, err := pendingDisplay(response)
+		var d struct {
+			Request       json.RawMessage
+			DetailVersion int
+			DetailSHA256  string
+		}
+		if err != nil || !complete || json.Unmarshal(raw, &d) != nil || d.DetailVersion != 1 || len(d.Request) <= 32768 || len(d.Request) > pendingDetailLimit {
+			t.Fatalf("invalid display, size %d: %v", len(raw), err)
+		}
+		h := sha256.Sum256(d.Request)
+		var copy bridgev1.AgentPendingRequest
+		if hex.EncodeToString(h[:]) != d.DetailSHA256 || protojson.Unmarshal(d.Request, &copy) != nil || !proto.Equal(p, &copy) {
+			t.Fatal("altered review copy")
+		}
+		return d.DetailSHA256
+	}
+	first := read()
+	if first != read() {
+		t.Fatal("address unstable")
+	}
+	p.Command += "x"
+	if first == read() {
+		t.Fatal("address failed to bind command")
+	}
+	p.ExpiresAt = timestamppb.New(time.Now().Add(-time.Minute))
+	raw, ok, err := pendingDisplay(response)
+	if err != nil || ok || !strings.Contains(string(raw), "expired_request") || strings.Contains(string(raw), "detailSha256") {
+		t.Fatal("expired evidence actionable")
 	}
 }

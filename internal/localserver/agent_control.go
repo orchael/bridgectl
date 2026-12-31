@@ -58,16 +58,67 @@ func newAgentReadFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(con
 			result, err = rpc.GetAgentEvents(ctx, &req)
 		case "GetAgentPendingRequest":
 			var req bridgev1.GetAgentPendingRequestRequest
-			if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
+			var address detailAddress
+			if !bridge.ValidReviewJSON(raw) || json.Unmarshal(raw, &address) != nil {
+				return nil, "invalid_request"
+			}
+			if address.SHA != "" {
+				if !address.valid(raw, selection.Session) {
+					return nil, "invalid_request"
+				}
+				req.SessionId = selection.Session
+			} else if protojson.Unmarshal(raw, &req) != nil || req.SessionId != selection.Session {
 				return nil, "invalid_request"
 			}
 			pending, err := rpc.GetAgentPendingRequest(ctx, &req)
 			if err != nil {
 				return nil, agentRPCErrorCode(err)
 			}
-			data, _, err := pendingDisplay(pending)
+			if address.SHA != "" && pending.Request == nil {
+				return nil, "stale_request"
+			}
+			if pending.Request == nil {
+				// A stale projection or lost adapter is not proof that nothing is pending.
+				current, lookupErr := sup.Get(selection.Session)
+				if lookupErr != nil {
+					return nil, "unavailable"
+				}
+				if current.Recovered || current.Interaction.Pending != nil || (current.Interaction.State != bridge.InteractionIdle && current.Interaction.State != bridge.InteractionWorking) {
+					return json.RawMessage(`{"request":null,"complete":false,"redacted":false,"reasonCode":"pending_unverified"}`), ""
+				}
+			}
+			var origin *bridge.ManualOrigin
+			if pending.Request == nil {
+				origin = sup.ManualOrigin(selection.Session, "", "")
+			} else if p := pending.Request; p.ReasonCode == "executor_turn_unverified" && p.TaskId == "" && p.PromptId == "" {
+				origin = sup.ManualOrigin(selection.Session, p.RequestId, p.Digest)
+				if origin != nil && origin.TurnID == p.TurnId {
+					// Native choices describe the verified callback for observation only.
+					// The mutation path independently requires a real durable prompt.
+					p.ReasonCode = ""
+					p.AvailableDecisions = []string{"approve_once", "reject"}
+				} else {
+					origin = nil
+				}
+			}
+			data, complete, err := pendingDisplay(pending)
+			if err == nil && complete && origin != nil {
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(data, &fields) != nil {
+					return nil, "unavailable"
+				}
+				fields["manualOrigin"], err = json.Marshal(origin)
+				if err != nil {
+					return nil, "unavailable"
+				}
+				fields["observationOnly"] = json.RawMessage("true")
+				data, err = json.Marshal(fields)
+			}
 			if err != nil {
 				return nil, "unavailable"
+			}
+			if address.SHA != "" && (!complete || !address.matches(data)) {
+				return nil, "stale_request"
 			}
 			return data, ""
 		case "GetAgentTurnResult":
