@@ -174,6 +174,10 @@ denial and recovery. Never enable unprotected mode or auto-answer requests.
   `BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` still overrides the opt-in.
   A hook write receipt proves delivery only. Check native execution or
   denial separately. Claude SDK mode cannot answer approvals.
+  The native test uses Claude Code 2.1.332 with
+  `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` in its environment. A visible
+  inline title or a local draft can prevent subsequent input. Keep the
+  composer empty and never clear an unverified draft automatically.
 * Neither Bridge enrollment nor a controller lease delegates review.
   Routine activity must fit an existing sandbox or separately authorized
   connector. A command prefix, including `git` or `gh`, cannot establish

@@ -53,8 +53,15 @@ func claudeTerminalInterpreter(snapshot bridge.TerminalSnapshot) bridge.Terminal
 		}
 		return bridge.TerminalObservation{}
 	}
+	// Claude Code 2.1.332 can drop the agents hint after a permission
+	// decision. Only recognize the observed empty, bottom-aligned composer.
+	afterPermission := strings.TrimSpace(footer) == "⏸ manual mode on · ? for shortcuts"
+	if afterPermission && (!snapshot.AltScreen || bottom+2 != int(snapshot.Rows) || first+1 != bottom ||
+		snapshot.CursorRow != first || snapshot.CursorCol != 2 || strings.TrimSpace(lines[first]) != "❯") {
+		return bridge.TerminalObservation{}
+	}
 	shortManualMode := strings.TrimSpace(footer) == "⏸ manual mode on"
-	manualMode := shortManualMode || strings.TrimSpace(footer) == "⏸ manual mode on · ? for shortcuts · ← for agents"
+	manualMode := shortManualMode || afterPermission || strings.TrimSpace(footer) == "⏸ manual mode on · ? for shortcuts · ← for agents"
 	composerFooter := manualMode ||
 		strings.Contains(footer, "shift+tab to cycle") ||
 		strings.Contains(footer, "-- INSERT --") && strings.Contains(footer, "mode on") ||

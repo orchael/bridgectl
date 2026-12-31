@@ -11,7 +11,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,13 +21,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/x/vt"
 	"github.com/google/uuid"
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/pkg/bridgeclient"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
@@ -111,8 +107,8 @@ func (f *fixture) run() error {
 	// Include a fresh session on the same daemon so a denial is never
 	// dependent on a prior process, its terminal, or an in-memory cursor.
 	if f.provider == "claude" {
-		allow := f.scenario(ctx, c, "MARKER410", "APPROVE410")
-		deny := f.scenario(ctx, c, "MARKER410", "REJECT410")
+		allow := f.scenario(ctx, c, "MARKER410", "APPROVE410", "MARKER410")
+		deny := f.scenario(ctx, c, "MARKER410", "REJECT410", "MARKER410")
 		return errors.Join(allow, deny)
 	}
 	return f.scenario(ctx, c, "MARKER410", "APPROVE410", "REJECT410", "SHORT410")
@@ -141,9 +137,6 @@ func (f *fixture) scenario(ctx context.Context, c *bridgeclient.Client, labels .
 			return fmt.Errorf("%s readiness: %w", label, err)
 		}
 		if err := f.turn(ctx, c, label); err != nil {
-			if f.provider == "claude" {
-				f.debugFixture(ctx, c)
-			}
 			return fmt.Errorf("%s: %w", label, err)
 		}
 	}
@@ -415,49 +408,4 @@ func (f *fixture) replay(ctx context.Context, p *bridgev1.AgentPromptState, d *b
 	}
 	fmt.Printf("reconnected receipt=%s provider_ack=%t conflicting_key=refused\n", receipt.Status, receipt.ProviderAcknowledged)
 	return nil
-}
-
-// Inspect only the simulated terminal inside the network-isolated test image.
-func (f *fixture) debugFixture(parent context.Context, c *bridgeclient.Client) {
-	if s, err := c.GetSession(parent, &bridgev1.GetSessionRequest{SessionId: f.session}); err == nil {
-		fmt.Printf("state=%s pending=%t\n", s.Interaction.GetState(), s.Interaction.GetPendingRequest() != nil)
-	}
-	page, err := c.GetAgentEvents(parent, &bridgev1.GetAgentEventsRequest{SessionId: f.session, AfterSequence: f.cursor, Limit: 64})
-	if err == nil {
-		for _, evt := range page.Events {
-			fmt.Printf("event=%s code=%s\n", evt.Type, evt.Payload["code"])
-		}
-	}
-	ctx, cancel := context.WithTimeout(parent, time.Second)
-	defer cancel()
-	conn, err := grpc.NewClient("unix://"+f.socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		return
-	}
-	defer func() { _ = conn.Close() }()
-	stream, err := bridgev1.NewBridgeServiceClient(conn).AttachSession(ctx, &bridgev1.AttachSessionRequest{
-		SessionId: f.session, ClientId: uuid.NewString(), Role: bridgev1.AttachRole_ATTACH_ROLE_OBSERVER,
-	})
-	if err != nil {
-		return
-	}
-	emu := vt.NewEmulator(140, 48)
-	_ = emu.InputPipe().(*io.PipeWriter).Close()
-	for {
-		e, err := stream.Recv()
-		if err != nil {
-			break
-		}
-		if e.Type == bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT {
-			_, _ = emu.Write(e.Payload)
-		}
-	}
-	cursor := emu.CursorPosition()
-	fmt.Printf("offline fixture cursor=%d,%d alt=%t\n", cursor.X, cursor.Y, emu.IsAltScreen())
-	rows := strings.Split(emu.String(), "\n")
-	for _, line := range rows[max(0, cursor.Y-5):] {
-		if strings.TrimSpace(line) != "" {
-			fmt.Printf("row %q\n", strings.TrimSpace(line))
-		}
-	}
 }

@@ -83,6 +83,37 @@ func TestClaudeManualModeFooter(t *testing.T) {
 	}
 }
 
+func TestClaudeManualFooterAfterPermission(t *testing.T) {
+	const footer = "⏸ manual mode on · ? for shortcuts"
+	divider := strings.Repeat("─", 140)
+	for _, tc := range []struct {
+		name, composer, footer string
+		alt                    bool
+		col, rows              int
+		ready                  bool
+	}{
+		{"observed idle", "❯\u00a0", footer, true, 2, 48, true},
+		{"draft", "❯ human draft", footer, true, 2, 48, false},
+		{"inline title", "❯\u00a0 title", footer, true, 2, 48, false},
+		{"wrong column", "❯", footer, true, 3, 48, false},
+		{"not at bottom", "❯", footer, true, 2, 49, false},
+		{"not alternate screen", "❯", footer, false, 2, 48, false},
+		{"unknown suffix", "❯", footer + " · other", true, 2, 48, false},
+		{"working", "❯", "⏸ manual mode on · esc to interrupt", true, 2, 48, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := bridge.TerminalSnapshot{Sequence: 1, Cols: 140, Rows: uint32(tc.rows), AltScreen: tc.alt,
+				CursorRow: 45, CursorCol: tc.col,
+				Text: strings.Repeat("\n", 44) + divider + "\n" + tc.composer + "\n" + divider + "\n  " + tc.footer}
+			got := claudeTerminalInterpreter(frame)
+			if got.ReadyForPrompt != tc.ready || got.ComposerRecognized != tc.ready ||
+				got.RequireEmptyComposer != tc.ready || got.ManualStopHint || got.ManualInterruptHint {
+				t.Fatalf("unexpected post-permission observation: %+v", got)
+			}
+		})
+	}
+}
+
 func TestClaudeCapturedManualModeTransition(t *testing.T) {
 	const full = "⏸ manual mode on · ? for shortcuts · ← for agents"
 	const short = "⏸ manual mode on"
