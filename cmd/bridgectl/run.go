@@ -38,10 +38,11 @@ var (
 	autoStartSleep                = time.Sleep
 	autoStartDirectCommand        = localServerStartCommand
 	autoStartSecureDiscoveryError = secureServerDiscoveryError
-	secureHealthError             = localserver.HealthError
+	secureHealthError             = localserver.SecureHealthError
 )
 
-// autoStartWaitLimit bounds the readiness wait when each probe is slow.
+// autoStartWaitLimit is when the readiness wait stops starting new discovery
+// attempts. An attempt already in progress finishes under its own timeout.
 const autoStartWaitLimit = 15 * time.Second
 
 // errSecureServerRecovered means the recorded server failed discovery but
@@ -291,8 +292,8 @@ func ensureServer() error {
 }
 
 func waitForAutoStartedServer() error {
-	deadline := time.Now().Add(autoStartWaitLimit)
-	for i := 0; i < 50 && time.Now().Before(deadline); i++ {
+	start := time.Now()
+	for i := 0; i < 50 && time.Since(start) < autoStartWaitLimit; i++ {
 		autoStartSleep(100 * time.Millisecond)
 		target, _ := autoStartDiscoverTarget("")
 		if target != "" {
@@ -304,7 +305,7 @@ func waitForAutoStartedServer() error {
 	} else if err != nil {
 		return err
 	}
-	return fmt.Errorf("server did not start within 5s")
+	return fmt.Errorf("server did not start within %s", time.Since(start).Round(time.Second))
 }
 
 // managedAutoStartAvailable checks service state before choosing direct startup.

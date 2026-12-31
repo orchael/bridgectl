@@ -534,24 +534,30 @@ func TestDiscoverTargetWaitsForSlowSecureServer(t *testing.T) {
 	assert.Equal(t, ModeSecure, mode)
 }
 
-func TestHealthErrorReportsCause(t *testing.T) {
+func TestSecureHealthErrorRejectsLocalMode(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.addr"), []byte("127.0.0.1:1"), 0o644))
+	assert.ErrorContains(t, SecureHealthError(dir, time.Second), "no secure server is recorded")
+}
+
+func TestSecureHealthErrorReportsCause(t *testing.T) {
 	dir := t.TempDir()
 	srv, err := Start(Config{StateDir: dir, ListenAddr: "127.0.0.1:0"})
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.Stop() })
-	require.NoError(t, HealthError(dir, 5*time.Second))
+	require.NoError(t, SecureHealthError(dir, 5*time.Second))
 
 	nameFile := filepath.Join(dir, "server.name")
 	name, err := os.ReadFile(nameFile)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(nameFile, []byte("wrong-name"), 0o644))
-	err = HealthError(dir, 5*time.Second)
+	err = SecureHealthError(dir, 5*time.Second)
 	require.ErrorContains(t, err, "wrong-name")
 	assert.NotErrorIs(t, err, ErrHealthTimeout)
 	require.NoError(t, os.WriteFile(nameFile, name, 0o644))
 
 	delaySecureServer(t, dir, 2*time.Second)
-	assert.ErrorIs(t, HealthError(dir, 100*time.Millisecond), ErrHealthTimeout)
+	assert.ErrorIs(t, SecureHealthError(dir, 100*time.Millisecond), ErrHealthTimeout)
 }
 
 func TestIsServerRunningSecureModeWithExplicitTLSCreatesLocalManagementPKI(t *testing.T) {

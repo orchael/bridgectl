@@ -1904,16 +1904,23 @@ const healthProbeTimeout = 10 * time.Second
 // It says nothing about whether the credentials are valid.
 var ErrHealthTimeout = errors.New("health probe timed out")
 
-// HealthError probes the recorded local server and returns why it failed.
-func HealthError(stateDir string, timeout time.Duration) error {
+// SecureHealthError probes the recorded secure server once, within timeout, and
+// returns why it failed. Local mode is rejected because its discovery probes
+// several endpoints with their own timeouts.
+func SecureHealthError(stateDir string, timeout time.Duration) error {
 	if stateDir == "" {
 		stateDir = StateDir()
 	}
+	mode := DiscoverMode(stateDir)
+	if !IsSecureMode(mode) {
+		return errors.New("no secure server is recorded")
+	}
+	// In secure mode discoverTarget only reads the recorded address.
 	target := discoverTarget(stateDir)
 	if target == "" {
-		return errors.New("no reachable server is recorded")
+		return errors.New("no secure server address is recorded")
 	}
-	return checkHealth(target, DiscoverMode(stateDir), stateDir, timeout)
+	return checkHealth(target, mode, stateDir, timeout)
 }
 
 func probeHealth(target string, mode ServerMode, stateDir string) bool {
