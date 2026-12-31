@@ -319,6 +319,29 @@ func TestTypedInteractionLifecyclePreservesProviderEvidence(t *testing.T) {
 		!strings.Contains(string(display), "networkApprovalContext") || !strings.Contains(string(display), `"workingDirectory":"/repo"`) {
 		t.Fatalf("long approval disclosure incomplete: %s %s", readCode, display)
 	}
+	// The wire hash is mandatory when the compact review exceeds 32 KiB.
+	p.pending.PermissionScope = strings.Repeat("x", 35000)
+	readDetail := newAgentReadFunc(rpc, sup)
+	long, code := readDetail(ctx, "GetAgentPendingRequest", json.RawMessage(`{"sessionId":"`+id+`"}`))
+	var envelope struct {
+		DetailSHA256 string
+		PendingState string
+	}
+	if code != "" || json.Unmarshal(long, &envelope) != nil || len(envelope.DetailSHA256) != 64 || envelope.PendingState != "pending" {
+		t.Fatal("missing detail evidence")
+	}
+	addr := detailAddress{Session: id, Request: p.pending.ID, Revision: "2", Digest: p.pending.Digest, SHA: envelope.DetailSHA256}
+	selector, _ := json.Marshal(addr)
+	if exact, code := readDetail(ctx, "GetAgentPendingRequest", selector); code != "" || !addr.matches(exact) {
+		t.Fatalf("conditional read: %s", code)
+	}
+	for _, hash := range []string{"", strings.Repeat("0", 64)} {
+		approval["detailSha256"] = hash
+		if _, code := mutate(ctx, "DecideAgentApproval", params(approval)); code != "incomplete_request" || p.decisions != 0 {
+			t.Fatalf("missing or altered content hash accepted: %s", code)
+		}
+	}
+	approval["detailSha256"] = envelope.DetailSHA256
 	p.ackApproval = true
 	if raw, code := burstOne()(ctx, "DecideAgentApproval", params(approval)); code != "" || !strings.Contains(string(raw), `"providerAcknowledged":true`) || p.decisions != 1 {
 		t.Fatalf("exact approval: %s %s calls=%d", code, raw, p.decisions)
@@ -367,6 +390,29 @@ func TestApprovalContentAddress(t *testing.T) {
 		return d.DetailSHA256
 	}
 	first := read()
+	address := detailAddress{Session: "s", Request: "r", Revision: "3", Digest: p.Digest, SHA: first}
+	original, _, _ := pendingDisplay(response)
+	if !address.matches(original) {
+		t.Fatal("address did not match original")
+	}
+	for _, field := range []string{"session", "request", "revision", "digest", "sha"} {
+		bad := address
+		switch field {
+		case "session":
+			bad.Session = "wrong"
+		case "request":
+			bad.Request = "wrong"
+		case "revision":
+			bad.Revision = "4"
+		case "digest":
+			bad.Digest = strings.Repeat("b", 64)
+		case "sha":
+			bad.SHA = strings.Repeat("c", 64)
+		}
+		if bad.matches(original) {
+			t.Fatalf("accepted altered %s", field)
+		}
+	}
 	if first != read() {
 		t.Fatal("address unstable")
 	}

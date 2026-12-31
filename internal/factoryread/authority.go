@@ -113,7 +113,7 @@ func (e *Executor) Run(ctx context.Context, org, install string, r Request) (Res
 	scope := p.Scope
 	plan, err := Compile(r.Operation)
 	if err != nil || r.Session != scope.Session || r.Task != scope.Task || r.Prompt != scope.Prompt ||
-		r.Turn != scope.Turn || r.Lease != scope.Lease || r.ID == "" || len(r.ID) > 128 || r.Revision == 0 ||
+		r.Turn != scope.Turn || r.Lease != scope.Lease || r.ID == "" || len(r.ID) > 128 || r.Revision != 1 ||
 		r.Digest != plan.Digest() || r.PolicyVersion != p.Version || !slices.Contains(p.Operations, r.Operation) {
 		return Result{}, ErrDenied
 	}
@@ -134,3 +134,6 @@ func (e *Executor) Run(ctx context.Context, org, install string, r Request) (Res
 	}
 	return result, nil
 }
+
+// Resolver selects an independently authorized policy for a live session.
+type Resolver func(ctx context.Context, organization, installation, session string) *Executor

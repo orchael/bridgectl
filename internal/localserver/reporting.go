@@ -176,6 +176,7 @@ func newControlClient(controlCfg config.ControlConfig, stateDir, version string,
 		}
 	}
 	return bridgecontrol.New(bridgecontrol.Config{
+		FactoryRead:                  factoryResolver(sup),
 		ManualObservation:            os.Getenv("BRIDGECTL_VERIFIED_CODEX_APPROVALS") == "1",
 		AgentReadFunc:                agentRead,
 		AgentPromptFunc:              agentPrompt,

@@ -42,7 +42,7 @@ var minIdleReadTimeout = 30 * time.Second
 // enrollment has no control endpoint/credential, per the "no Bridge
 // configuration means no control connection is attempted" invariant.
 type Config struct {
-	FactoryRead                  *factoryread.Executor
+	FactoryRead                  factoryread.Resolver
 	ManualObservation            bool
 	AgentInteractionFunc         func(context.Context, string, json.RawMessage) (json.RawMessage, string)
 	AgentInteractionEvidenceFunc func(string, string, string, uint64, string, string, string) (json.RawMessage, string)

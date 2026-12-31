@@ -114,3 +114,36 @@ func TestManualOriginRequiresVerifiedTUIRoundTrip(t *testing.T) {
 		t.Fatal("idle lineage lost")
 	}
 }
+
+func TestOverlappingApprovalReceiptKeepsNewCallback(t *testing.T) {
+	t.Setenv(verifiedReviewEnv, "1")
+	c, p := fixtureEnvironment()
+	var events []bridge.AgentEvent
+	c.eventSink = func(e bridge.AgentEvent) error { events = append(events, e); return nil }
+	fixtureCapture(c, p)
+	old := c.GetPendingRequest()
+	if !c.markRemoteAnswered() {
+		t.Fatal("first claim")
+	}
+	c.submitted = true
+	c.rememberReceiptLocked("approval.approved", false)
+	p.ItemID = "next"
+	p.Command = "printf next"
+	next := envelope{Method: methodItemCommandExecApproval, ID: mustJSON(43), Params: mustJSON(p)}
+	snapshot, emit := handleMessage(&c.state, next, nil)
+	c.directPendingLocked(next)
+	d := c.GetPendingRequest()
+	if d == nil || !emit || snapshot.Pending.ID != d.ID || d.ID == old.ID {
+		t.Fatal("second projection missing")
+	}
+	resolution := envelope{Method: "serverRequest/resolved", Params: json.RawMessage(`{"threadId":"owner","requestId":42}`)}
+	first := c.directPendingLocked(resolution)
+	duplicate := c.directPendingLocked(resolution)
+	if first || duplicate || len(events) != 2 || events[0].RequestID != old.ID {
+		t.Fatal("ack not isolated")
+	}
+	c.observeActivityLocked(envelope{Method: "item/completed", Params: json.RawMessage(`{"threadId":"owner","turnId":"turn","item":{"type":"commandExecution","id":"item","status":"completed","exitCode":0}}`)})
+	if len(events) != 3 || events[2].Type != "tool.completed" || c.GetPendingRequest().Digest != d.Digest || c.state.pending.ID != d.ID {
+		t.Fatal("late completion retired the wrong callback")
+	}
+}

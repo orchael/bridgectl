@@ -1,0 +1,151 @@
+//go:build linux
+
+package localserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/orchael/bridgectl/internal/bridge"
+	"github.com/orchael/bridgectl/internal/factoryread"
+	"golang.org/x/sys/unix"
+)
+
+// The broker is independently provisioned. Never read its address, grants
+// or repository credentials from an agent, the project or the control frame.
+const factorySocket = "/run/bridgectl-factory/authority.sock"
+
+type brokerRequest struct {
+	Method                              string
+	Organization, Installation, Session string
+	Policy                              *factoryread.Policy  `json:",omitempty"`
+	Request                             *factoryread.Request `json:",omitempty"`
+	Plan                                *factoryread.Plan    `json:",omitempty"`
+}
+type brokerReply struct {
+	Allowed bool
+	Policy  *factoryread.Policy `json:",omitempty"`
+	Token   string              `json:",omitempty"`
+}
+
+func brokerCall(ctx context.Context, req brokerRequest) (brokerReply, bool) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", factorySocket)
+	if err != nil {
+		return brokerReply{}, false
+	}
+	defer func() { _ = conn.Close() }()
+	sock, ok := conn.(*net.UnixConn)
+	if !ok {
+		return brokerReply{}, false
+	}
+	raw, err := sock.SyscallConn()
+	if err != nil {
+		return brokerReply{}, false
+	}
+	var root bool
+	if raw.Control(func(fd uintptr) {
+		cred, e := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		root = e == nil && cred != nil && cred.Pid > 0 && cred.Uid == 0
+	}) != nil || !root {
+		return brokerReply{}, false
+	}
+	deadline, _ := ctx.Deadline()
+	if sock.SetDeadline(deadline) != nil || json.NewEncoder(sock).Encode(req) != nil || sock.CloseWrite() != nil {
+		return brokerReply{}, false
+	}
+	const limit = 32 << 10
+	body, err := io.ReadAll(io.LimitReader(sock, limit+1))
+	if err != nil || len(body) > limit || ctx.Err() != nil || !bridge.ValidReviewJSON(body) {
+		return brokerReply{}, false
+	}
+	var reply brokerReply
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&reply) != nil || !reply.Allowed {
+		return brokerReply{}, false
+	}
+	return reply, true
+}
+
+type hostAuthority struct {
+	sup    *bridge.Supervisor
+	policy factoryread.Policy
+	repo   os.FileInfo
+	call   func(context.Context, brokerRequest) (brokerReply, bool)
+}
+
+func (a hostAuthority) live(s factoryread.Scope) bool {
+	info, err := a.sup.Get(s.Session)
+	if err != nil || info.Recovered || info.ProjectID != s.Project || info.Provider != s.Provider || info.RepoPath != s.CWD ||
+		info.ActiveTurnID != s.Turn || (info.State != bridge.SessionStateRunning && info.State != bridge.SessionStateAttached) ||
+		info.CreatedAt.UTC().Format(time.RFC3339Nano) != s.SessionGeneration {
+		return false
+	}
+	prompt, err := a.sup.GetAgentPrompt(s.Session, s.Prompt)
+	if err != nil || prompt.SessionID != s.Session || prompt.PromptID != s.Prompt || prompt.TaskID != s.Task || prompt.TurnID != s.Turn ||
+		(prompt.Status != "provider_acknowledged" && prompt.Status != "delivered") || (!prompt.ExecutionDeadline.IsZero() && !time.Now().Before(prompt.ExecutionDeadline)) {
+		return false
+	}
+	path, err := filepath.EvalSymlinks(s.CWD)
+	if err != nil || path != s.CWD {
+		return false
+	}
+	dir, err := os.Stat(path)
+	return err == nil && dir.IsDir() && os.SameFile(dir, a.repo)
+}
+func (a hostAuthority) Current(ctx context.Context, s factoryread.Scope, v uint64) bool {
+	if s != a.policy.Scope || v != a.policy.Version || !a.live(s) {
+		return false
+	}
+	_, ok := a.call(ctx, brokerRequest{Method: "Current", Organization: s.Organization, Installation: s.Installation, Session: s.Session, Policy: &a.policy})
+	return ok && a.live(s)
+}
+func (a hostAuthority) Claim(ctx context.Context, s factoryread.Scope, r factoryread.Request, p factoryread.Plan) (string, bool) {
+	if s != a.policy.Scope || !a.live(s) {
+		return "", false
+	}
+	out, ok := a.call(ctx, brokerRequest{Method: "Claim", Organization: s.Organization, Installation: s.Installation, Session: s.Session, Policy: &a.policy, Request: &r, Plan: &p})
+	return out.Token, ok && (r.Operation.Kind != "dev_status" || out.Token == "")
+}
+
+func factoryResolver(sup *bridge.Supervisor) factoryread.Resolver {
+	if sup == nil || os.Getenv("BRIDGECTL_FACTORY_READ_V1") != "1" {
+		return nil
+	}
+	if info, err := os.Lstat(factorySocket); err != nil || info.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	return func(ctx context.Context, org, install, session string) *factoryread.Executor {
+		reply, ok := brokerCall(ctx, brokerRequest{Method: "Discover", Organization: org, Installation: install, Session: session})
+		if !ok || reply.Policy == nil || reply.Token != "" {
+			return nil
+		}
+		s := reply.Policy.Scope
+		if s.Organization != org || s.Installation != install || s.Session != session {
+			return nil
+		}
+		info, err := sup.Get(session)
+		if err != nil || info.RepoPath != s.CWD {
+			return nil
+		}
+		repo, err := os.Stat(s.CWD)
+		if err != nil {
+			return nil
+		}
+		a := hostAuthority{sup, *reply.Policy, repo, brokerCall}
+		executor, err := factoryread.New(*reply.Policy, a)
+		if err != nil {
+			return nil
+		}
+		return executor
+	}
+}

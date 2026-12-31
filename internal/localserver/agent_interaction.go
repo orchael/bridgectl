@@ -26,7 +26,7 @@ const pendingDetailLimit = 128 * 1024
 // unsupported request shape or omitted detail disables remote decisions.
 func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, bool, error) {
 	if response.Request == nil {
-		return []byte(`{"request":null,"complete":true,"redacted":false,"reasonCode":""}`), true, nil
+		return []byte(`{"pendingState":"none","request":null,"complete":true,"redacted":false,"reasonCode":""}`), true, nil
 	}
 	p := proto.CloneOf(response.Request)
 	redacted := false
@@ -148,13 +148,14 @@ func pendingDisplay(response *bridgev1.GetAgentPendingRequestResponse) ([]byte, 
 		address = hex.EncodeToString(sum[:])
 	}
 	data, err := json.Marshal(struct {
+		PendingState  string          `json:"pendingState"`
 		DetailVersion int             `json:"detailVersion"`
 		DetailSHA256  string          `json:"detailSha256,omitempty"`
 		Request       json.RawMessage `json:"request"`
 		Complete      bool            `json:"complete"`
 		Redacted      bool            `json:"redacted"`
 		ReasonCode    string          `json:"reasonCode"`
-	}{1, address, raw, complete, redacted, reasonCode})
+	}{"pending", 1, address, raw, complete, redacted, reasonCode})
 	return data, complete, err
 }
 
@@ -201,16 +202,17 @@ func stringMapControl(value string) string {
 }
 
 type agentInteractionParams struct {
-	Session  string   `json:"sessionId"`
-	Task     string   `json:"taskId"`
-	Prompt   string   `json:"promptId"`
-	Turn     string   `json:"turnId"`
-	Request  string   `json:"requestId"`
-	Revision uint64   `json:"revision,string"`
-	Digest   string   `json:"digest"`
-	Key      string   `json:"idempotencyKey"`
-	Decision string   `json:"decision,omitempty"`
-	Answers  []string `json:"answers,omitempty"`
+	DetailSHA string   `json:"detailSha256,omitempty"`
+	Session   string   `json:"sessionId"`
+	Task      string   `json:"taskId"`
+	Prompt    string   `json:"promptId"`
+	Turn      string   `json:"turnId"`
+	Request   string   `json:"requestId"`
+	Revision  uint64   `json:"revision,string"`
+	Digest    string   `json:"digest"`
+	Key       string   `json:"idempotencyKey"`
+	Decision  string   `json:"decision,omitempty"`
+	Answers   []string `json:"answers,omitempty"`
 }
 
 func newAgentInteractionFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(context.Context, string, json.RawMessage) (json.RawMessage, string) {
@@ -260,11 +262,21 @@ func newAgentInteractionFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) f
 				(pending.ExpiresAt != nil && !pending.ExpiresAt.AsTime().After(time.Now())) {
 				return nil, "stale_request"
 			}
-			if _, complete, err := pendingDisplay(detail); err != nil || !complete {
+			display, complete, displayErr := pendingDisplay(detail)
+			if displayErr != nil || !complete {
 				return nil, "incomplete_request"
 			}
 			if ctx.Err() != nil {
 				return nil, "deadline_exceeded"
+			}
+			if method == "DecideAgentApproval" {
+				var evidence struct {
+					Request      json.RawMessage
+					DetailSHA256 string
+				}
+				if json.Unmarshal(display, &evidence) != nil || ((len(evidence.Request) > 32<<10 || p.DetailSHA != "") && p.DetailSHA != evidence.DetailSHA256) {
+					return nil, "incomplete_request"
+				}
 			}
 			if method == "AnswerAgentQuestion" {
 				if !caps.StructuredQuestionsSupported || pending.Type != string(bridge.PendingRequestInput) {

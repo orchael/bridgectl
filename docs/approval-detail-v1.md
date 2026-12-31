@@ -61,8 +61,8 @@ reads are PR view/list, exact Git refs, commit SHA lookup and a HEAD request
 to the fixed Desktops DEV root. Writes, builds, merges and deployments remain
 outside this policy. A native shell callback is never converted into a plan.
 
-The shipped daemon has no owner authority provisioned and advertises
-factory_read_v1=false. A trusted host integration must supply the independently
+Without a provisioned authority the daemon advertises
+factory_read_v1=false. The host broker must supply the independently
 reviewed policy and durable Authority, verify the live repository and lease,
 serialize claim with revocation, and provide a short-lived read-only repository
 credential. Grant lifetime is at most one hour. Discovery lists the exact
@@ -86,3 +86,30 @@ factory scenarios, full Unicode detail, tampering, acknowledgement followed
 by failure and replacement, local recovery, lease races and restart. Disable
 the optional authority and revoke grants on rollback. Release and production
 changes require separate owner authorization.
+
+## DEV broker integration
+
+The Linux service can opt in with `BRIDGECTL_FACTORY_READ_V1=1` and a separately
+provisioned root broker at `/run/bridgectl-factory/authority.sock`. Keep the
+socket in a root-owned private directory, authenticate the dedicated daemon
+peer and isolate provider workloads from that identity. The daemon checks
+the server UID with SO_PEERCRED before sending any data. No socket, opt-in
+or supported platform means no capability. No broker is installed by this PR.
+
+The local broker protocol uses one JSON brokerRequest per connection,
+write half-close and a brokerReply followed by EOF within one second and
+32 KiB. See internal/localserver/factory_linux.go for the field definitions.
+Discover returns a live Policy only. Current revalidates that full policy.
+Claim consumes the exact Request and Plan durably and may return a short-lived
+GitHub token restricted to that repository. DEV status must receive no token.
+The broker must reject reused IDs, revoked leases, policy replacement, wrong
+generation, changed repository identity and connections from unauthorized
+processes. Use the live session creation timestamp in UTC RFC3339Nano for
+SessionGeneration. The launcher must resolve the repository independently.
+The daemon rechecks the live prompt, turn, directory and session before and
+after claim. The service must persist audit and claims across restarts.
+
+The pending read returns pendingState pending, none or unknown. Include
+detailSha256 on DecideAgentApproval for every review over 32 KiB. A supplied
+hash is checked even for short approvals. Missing required or changed hashes
+fail before any provider send.

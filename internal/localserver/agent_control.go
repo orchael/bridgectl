@@ -83,8 +83,8 @@ func newAgentReadFunc(rpc *server.BridgeServer, sup *bridge.Supervisor) func(con
 				if lookupErr != nil {
 					return nil, "unavailable"
 				}
-				if current.Recovered || current.Interaction.Pending != nil || (current.Interaction.State != bridge.InteractionIdle && current.Interaction.State != bridge.InteractionWorking) {
-					return json.RawMessage(`{"request":null,"complete":false,"redacted":false,"reasonCode":"pending_unverified"}`), ""
+				if (current.State != bridge.SessionStateRunning && current.State != bridge.SessionStateAttached) || current.Recovered || current.Interaction.Pending != nil || (current.Interaction.State != bridge.InteractionIdle && current.Interaction.State != bridge.InteractionWorking) {
+					return json.RawMessage(`{"pendingState":"unknown","request":null,"complete":false,"redacted":false,"reasonCode":"pending_unverified"}`), ""
 				}
 			}
 			var origin *bridge.ManualOrigin

@@ -56,14 +56,18 @@ func (c *Client) factoryRead(ctx context.Context, wire agentReadRequest) agentRe
 		return reply
 	}
 	reply.Code = "escalate"
+	executor := c.cfg.FactoryRead(ctx, org, install, req.Session)
+	if executor == nil {
+		return reply
+	}
 	if wire.Method == "Discover" {
-		policy, ok := c.cfg.FactoryRead.Discover(ctx, org, install, req.Session)
+		policy, ok := executor.Discover(ctx, org, install, req.Session)
 		if !ok {
 			return reply
 		}
 		reply.Result, err = json.Marshal(policy)
 	} else {
-		result, runErr := c.cfg.FactoryRead.Run(ctx, org, install, req)
+		result, runErr := executor.Run(ctx, org, install, req)
 		if runErr != nil {
 			return reply
 		}
