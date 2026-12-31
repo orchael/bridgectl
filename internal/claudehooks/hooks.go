@@ -619,18 +619,23 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 		w.WriteHeader(http.StatusNoContent)
 	})
 	if opts.RemoteApproval {
+		const legacyPermissionBytes = 32 << 10
+		permissionBytes := int64(legacyPermissionBytes)
+		if cfg.ExactApprovals {
+			permissionBytes = maxBashPermissionBytes
+		}
 		mux.HandleFunc("POST /permission", func(w http.ResponseWriter, r *http.Request) {
 			if !authorized(w, r) {
 				return
 			}
 			var req permissionRequest
-			body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
+			body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, permissionBytes))
 			if readErr != nil || !bridge.ValidReviewJSON(body) || json.Unmarshal(body, &req) != nil {
 				http.Error(w, "invalid permission request", http.StatusBadRequest)
 				return
 			}
 			validBash := req.Event.Tool == "Bash" && req.validBash(cfg.ExactApprovals)
-			validQuestion := req.Event.Tool == "AskUserQuestion" && validHookQuestion(req.Questions)
+			validQuestion := req.Event.Tool == "AskUserQuestion" && len(body) <= legacyPermissionBytes && validHookQuestion(req.Questions)
 			if req.Event.SessionID == "" || req.Event.Name != "PermissionRequest" || !validBash && !validQuestion {
 				http.Error(w, "invalid permission request", http.StatusBadRequest)
 				return

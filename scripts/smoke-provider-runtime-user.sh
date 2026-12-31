@@ -114,3 +114,6 @@ docker exec "$CONTAINER" sh -c \
   'test ! -d /opt/bridgectl'
 
 echo "PROVIDER RUNTIME USER SMOKE PASSED: suite=$SUITE"
+
+# Exercise the daemon from the same package against native provider executables.
+bash "$ROOT_DIR/e2e/approvals/run.sh" "$DEB_PATH"

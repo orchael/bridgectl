@@ -85,6 +85,38 @@ func TestLongBashExactDecision(t *testing.T) {
 	}
 }
 
+func TestExactBashEscapedPermissionRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	o, err := NewWithOptions(ctx, "/bin/bridgectl", Options{RemoteApproval: true, ExactApprovals: true})
+	require.NoError(t, err)
+
+	// Claude can send literal HTML characters. The marshaled /permission
+	// request exceeds 64 KiB even though the incoming frame is under 12 KiB.
+	command := "printf '%s' '" + strings.Repeat("<>&", 2726) + "'"
+	require.Len(t, command, 8192)
+	cwd := "/" + strings.Repeat("&", 2047)
+	description := strings.Repeat(">", 512)
+	input := `{"session_id":"s","hook_event_name":"PermissionRequest","tool_name":"Bash",` +
+		`"reason":"` + strings.Repeat("<", 1000) + `","cwd":"` + cwd + `",` +
+		`"tool_input":{"command":"` + command + `","description":"` + description + `"}}`
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- ReportTo(ctx, o.ConfigPath, strings.NewReader(input), &out)
+	}()
+	require.NotNil(t, nextUpdate(t, o).Pending)
+	p := o.PendingExact("s")
+	require.NotNil(t, p)
+	require.Equal(t, command, p.Command)
+	require.Equal(t, cwd, p.WorkingDirectory)
+	require.Equal(t, description, p.Justification)
+	require.NoError(t, o.DecideExactApproval(ctx, "s", p.ID, p.Revision, p.Digest, "approve_once"))
+	require.NoError(t, <-done)
+	require.Contains(t, out.String(), `"behavior":"allow"`)
+	require.Nil(t, o.PendingExact("s"))
+}
+
 func TestLongBashRequiresExactSafeFields(t *testing.T) {
 	command := strings.Repeat("x", 201)
 	base := permissionInput(command)
@@ -100,6 +132,7 @@ func TestLongBashRequiresExactSafeFields(t *testing.T) {
 		"case alias":   strings.Replace(base, `"cwd":`, `"CWD":"/other","cwd":`, 1),
 		"description":  strings.Replace(base, `"push"`, `"a\tb"`, 1),
 		"subagent":     strings.Replace(base, `"cwd":`, `"agent_id":"other","cwd":`, 1),
+		"metadata":     strings.Replace(base, `"cwd":`, `"reason":"`+strings.Repeat("<", 1400)+`","cwd":`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
