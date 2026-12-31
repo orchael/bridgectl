@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,8 +34,10 @@ import (
 	"github.com/orchael/bridgectl/internal/reposetup"
 	"github.com/orchael/bridgectl/internal/server"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // StateDir returns the bridgectl state directory. It respects the
@@ -1792,15 +1795,8 @@ func (l *lockedListener) Close() error {
 // IsServerRunning checks if a local server is already running by probing
 // the socket/address file.
 func IsServerRunning(stateDir string) bool {
-	if stateDir == "" {
-		stateDir = StateDir()
-	}
-	target := discoverTarget(stateDir)
-	if target == "" {
-		return false
-	}
-	mode := DiscoverMode(stateDir)
-	return probeHealth(target, mode, stateDir)
+	_, err := ProbeTarget(stateDir, time.Time{})
+	return err == nil
 }
 
 // DiscoverTarget returns the gRPC dial target and mode for an existing
@@ -1809,15 +1805,11 @@ func DiscoverTarget(stateDir string) (target string, mode ServerMode) {
 	if stateDir == "" {
 		stateDir = StateDir()
 	}
-	target = discoverTarget(stateDir)
-	if target == "" {
+	target, err := ProbeTarget(stateDir, time.Time{})
+	if err != nil {
 		return "", ModeLocal
 	}
-	mode = DiscoverMode(stateDir)
-	if !probeHealth(target, mode, stateDir) {
-		return "", ModeLocal
-	}
-	return target, mode
+	return target, DiscoverMode(stateDir)
 }
 
 // IsServerListening checks whether a recorded local endpoint accepts a
@@ -1853,48 +1845,76 @@ func IsServerListening(stateDir string) bool {
 	return true
 }
 
-func discoverTarget(stateDir string) string {
-	// Check the mode file first to avoid a stale unix socket from a
-	// previous crashed local-mode server masking a running secure server.
+// errNoServerRecorded reports that the state directory names no server.
+var errNoServerRecorded = errors.New("no local server is recorded")
+
+// ProbeTarget finds the recorded server, checks its health, and returns its
+// dial target or why the check failed. The deadline is shared by every probe;
+// a zero deadline leaves each probe with only its own timeout.
+func ProbeTarget(stateDir string, deadline time.Time) (string, error) {
+	if stateDir == "" {
+		stateDir = StateDir()
+	}
 	mode := DiscoverMode(stateDir)
+	addrData, addrErr := os.ReadFile(filepath.Join(stateDir, "server.addr"))
+	addr := strings.TrimSpace(string(addrData))
 
+	// Secure mode (TLS or mTLS) uses only the recorded TCP address, so a stale
+	// unix socket from a crashed local-mode server cannot mask it.
 	if IsSecureMode(mode) {
-		// Secure mode (TLS or mTLS) uses TCP — read the addr file directly.
-		addrData, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
-		if err != nil {
-			return ""
+		if addrErr != nil {
+			return "", fmt.Errorf("read secure server address: %w", addrErr)
 		}
-		addr := strings.TrimSpace(string(addrData))
-		if addr != "" {
-			return addr
+		if addr == "" {
+			return "", errNoServerRecorded
 		}
+		if err := probeHealth(addr, mode, stateDir, deadline); err != nil {
+			return "", err
+		}
+		return addr, nil
 	}
 
-	// Local mode: try unix socket first, but only if the server is healthy.
-	sockPath := filepath.Join(stateDir, "server.sock")
-	if _, err := os.Stat(sockPath); err == nil {
-		target := "unix://" + sockPath
-		if probeHealth(target, mode, stateDir) {
-			return target
+	// Local mode: try the unix socket, then the address file (TCP on Windows).
+	var targets []string
+	sockTarget := "unix://" + filepath.Join(stateDir, "server.sock")
+	if _, err := os.Stat(filepath.Join(stateDir, "server.sock")); err == nil {
+		targets = append(targets, sockTarget)
+	}
+	if strings.HasPrefix(addr, "/") {
+		addr = "unix://" + addr
+	}
+	if addr != "" && !slices.Contains(targets, addr) {
+		targets = append(targets, addr)
+	}
+	err := errNoServerRecorded
+	for _, target := range targets {
+		if err = probeHealth(target, mode, stateDir, deadline); err == nil {
+			return target, nil
 		}
 	}
-	// Fall back to TCP address file (Windows local mode), probing for health.
-	addrData, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
-	if err == nil {
-		if addr := strings.TrimSpace(string(addrData)); addr != "" {
-			if strings.HasPrefix(addr, "/") {
-				addr = "unix://" + addr
-			}
-			if probeHealth(addr, mode, stateDir) {
-				return addr
-			}
-		}
-	}
-
-	return ""
+	return "", err
 }
 
-func probeHealth(target string, mode ServerMode, stateDir string) bool {
+// healthProbeTimeout bounds one health probe. A stopped server refuses the
+// connection at once, so only a live but slow server uses the full time.
+const healthProbeTimeout = 10 * time.Second
+
+// ErrHealthTimeout reports that the recorded server did not answer in time.
+// It says nothing about whether the credentials are valid.
+var ErrHealthTimeout = errors.New("health probe timed out")
+
+func probeHealth(target string, mode ServerMode, stateDir string, deadline time.Time) error {
+	timeout := healthProbeTimeout
+	if !deadline.IsZero() {
+		timeout = min(timeout, time.Until(deadline))
+	}
+	if timeout <= 0 {
+		return ErrHealthTimeout
+	}
+	return checkHealth(target, mode, stateDir, timeout)
+}
+
+func checkHealth(target string, mode ServerMode, stateDir string, timeout time.Duration) error {
 	var dialOpts []grpc.DialOption
 
 	switch {
@@ -1907,7 +1927,7 @@ func probeHealth(target string, mode ServerMode, stateDir string) bool {
 			ServerName:   DiscoverServerName(stateDir),
 		})
 		if err != nil {
-			return false
+			return err
 		}
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
 	case mode == ModeTLS:
@@ -1917,7 +1937,7 @@ func probeHealth(target string, mode ServerMode, stateDir string) bool {
 			ServerName:   DiscoverServerName(stateDir),
 		})
 		if err != nil {
-			return false
+			return err
 		}
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
 	default:
@@ -1926,14 +1946,17 @@ func probeHealth(target string, mode ServerMode, stateDir string) bool {
 
 	conn, err := grpc.NewClient(target, dialOpts...)
 	if err != nil {
-		return false
+		return err
 	}
 	defer func() { _ = conn.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	client := bridgev1.NewBridgeServiceClient(conn)
 	_, err = client.Health(ctx, &bridgev1.HealthRequest{})
-	return err == nil
+	if status.Code(err) == codes.DeadlineExceeded {
+		return fmt.Errorf("%w after %s", ErrHealthTimeout, timeout)
+	}
+	return err
 }
 
 // providerDef describes a provider that can be auto-detected.

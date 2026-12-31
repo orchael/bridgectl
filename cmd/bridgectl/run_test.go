@@ -60,7 +60,7 @@ func TestEnsureServerWithoutUserBus(t *testing.T) {
 			t.Cleanup(func() {
 				currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartDirectCommand, autoStartSleep, autoStartSecureDiscoveryError = oldOS, oldCommand, oldDiscover, oldDirect, oldSleep, oldSecure
 			})
-			autoStartSecureDiscoveryError = func() error { return nil }
+			autoStartSecureDiscoveryError = func(error) error { return nil }
 			serverServiceCommand = func(time.Duration, string, ...string) ([]byte, error) {
 				return []byte("Failed to connect to bus: No medium found"), errors.New("exit status 1")
 			}
@@ -71,12 +71,12 @@ func TestEnsureServerWithoutUserBus(t *testing.T) {
 			}
 			autoStartSleep = func(time.Duration) {}
 			probes := 0
-			autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) {
+			autoStartDiscoverTarget = func(string, time.Time) (string, error) {
 				probes++
 				if existing || probes > 1 {
-					return "local-server", localserver.ModeLocal
+					return "local-server", nil
 				}
-				return "", localserver.ModeLocal
+				return "", errors.New("no server")
 			}
 			if err := ensureServer(); err != nil || started == existing {
 				t.Fatalf("ensureServer() = %v; direct start = %v, existing = %v", err, started, existing)
@@ -96,12 +96,12 @@ func TestEnsureServerStartsEnabledService(t *testing.T) {
 	autoStartReadServerPID = func() int { return 0 }
 	autoStartSleep = func(time.Duration) {}
 	probes := 0
-	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) {
+	autoStartDiscoverTarget = func(string, time.Time) (string, error) {
 		probes++
 		if probes == 1 {
-			return "", localserver.ModeLocal
+			return "", errors.New("no server")
 		}
-		return "local-server", localserver.ModeLocal
+		return "local-server", nil
 	}
 	started := false
 	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
@@ -155,12 +155,12 @@ func TestEnsureServerWaitsForManagedProcessStartingConcurrently(t *testing.T) {
 	}
 	autoStartSleep = func(time.Duration) {}
 	probes := 0
-	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) {
+	autoStartDiscoverTarget = func(string, time.Time) (string, error) {
 		probes++
 		if probes > 1 {
-			return "local-server", localserver.ModeLocal
+			return "local-server", nil
 		}
-		return "", localserver.ModeLocal
+		return "", errors.New("no server")
 	}
 	if err := ensureServer(); err != nil {
 		t.Fatalf("ensureServer() = %v", err)
@@ -184,9 +184,9 @@ func TestEnsureServerPreservesManagedSecureCredentialError(t *testing.T) {
 	autoStartServiceForPID = func(context.Context, int) (serverService, error) {
 		return serverService{kind: "systemd", name: "bridgectl.service"}, nil
 	}
-	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) { return "", localserver.ModeLocal }
+	autoStartDiscoverTarget = func(string, time.Time) (string, error) { return "", errors.New("no server") }
 	autoStartSleep = func(time.Duration) {}
-	autoStartSecureDiscoveryError = func() error { return errors.New("local-client certificate expired") }
+	autoStartSecureDiscoveryError = func(error) error { return errors.New("local-client certificate expired") }
 	if err := ensureServer(); err == nil || !strings.Contains(err.Error(), "local-client certificate expired") {
 		t.Fatalf("ensureServer() error = %v", err)
 	}
@@ -211,12 +211,12 @@ func TestEnsureServerDistinguishesStalePIDFromLiveDirectServer(t *testing.T) {
 			autoStartSleep = func(time.Duration) {}
 			systemdServerRunning = func(string) bool { return false }
 			probes := 0
-			autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) {
+			autoStartDiscoverTarget = func(string, time.Time) (string, error) {
 				probes++
 				if probes > 1 {
-					return "local-server", localserver.ModeLocal
+					return "local-server", nil
 				}
-				return "", localserver.ModeLocal
+				return "", errors.New("no server")
 			}
 			started := false
 			serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
@@ -248,7 +248,7 @@ func TestEnsureServerRejectsDirectServerWhenServiceEnabled(t *testing.T) {
 		currentGOOS, serverServiceCommand, autoStartDiscoverTarget, autoStartReadServerPID, autoStartServiceForPID = oldOS, oldCommand, oldDiscover, oldReadPID, oldServiceForPID
 	})
 	autoStartReadServerPID = func() int { return 123 }
-	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) { return "local-server", localserver.ModeLocal }
+	autoStartDiscoverTarget = func(string, time.Time) (string, error) { return "local-server", nil }
 	autoStartServiceForPID = func(context.Context, int) (serverService, error) { return serverService{}, nil }
 	serverServiceCommand = func(_ time.Duration, _ string, args ...string) ([]byte, error) {
 		if args[1] != "show" {
@@ -393,7 +393,8 @@ func TestSecureServerDiscoveryError(t *testing.T) {
 		t.Fatalf("write server.addr: %v", err)
 	}
 
-	err := secureServerDiscoveryError()
+	_, probeErr := localserver.ProbeTarget(stateDir, time.Time{})
+	err := secureServerDiscoveryError(probeErr)
 	if err == nil {
 		t.Fatal("expected secure discovery error")
 	}
@@ -403,6 +404,79 @@ func TestSecureServerDiscoveryError(t *testing.T) {
 	}
 	if strings.Contains(msg, "5s") {
 		t.Fatalf("message should not be generic 5s timeout, got: %s", msg)
+	}
+	if !strings.Contains(msg, "ca bundle") {
+		t.Fatalf("message should include the probe failure, got: %s", msg)
+	}
+}
+
+func TestSecureServerDiscoveryErrorTimeoutDoesNotBlameCredentials(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	for name, content := range map[string]string{"server.mode": string(localserver.ModeSecure), "server.addr": "[::1]:9445"} {
+		if err := os.WriteFile(filepath.Join(stateDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := secureServerDiscoveryError(localserver.ErrHealthTimeout)
+	if err == nil || !strings.Contains(err.Error(), "overloaded") || strings.Contains(err.Error(), "credentials") {
+		t.Fatalf("timeout error = %v", err)
+	}
+}
+
+func TestWaitForAutoStartedServerSharesOneDeadline(t *testing.T) {
+	oldDiscover, oldSecure, oldSleep, oldLimit := autoStartDiscoverTarget, autoStartSecureDiscoveryError, autoStartSleep, autoStartWaitLimit
+	t.Cleanup(func() {
+		autoStartDiscoverTarget, autoStartSecureDiscoveryError, autoStartSleep, autoStartWaitLimit = oldDiscover, oldSecure, oldSleep, oldLimit
+	})
+	autoStartSleep = func(time.Duration) {}
+	autoStartSecureDiscoveryError = func(error) error { return nil }
+	autoStartWaitLimit = 300 * time.Millisecond
+	latest := time.Now().Add(5 * time.Second)
+	probes := 0
+	autoStartDiscoverTarget = func(_ string, deadline time.Time) (string, error) {
+		probes++
+		if deadline.IsZero() || deadline.After(latest) {
+			t.Fatalf("probe deadline = %v, want the wait limit", deadline)
+		}
+		time.Sleep(time.Until(deadline)) // A slow probe that uses all it is given.
+		return "", errors.New("no server")
+	}
+	err := waitForAutoStartedServer()
+	if err == nil || !strings.Contains(err.Error(), "did not start within") {
+		t.Fatalf("waitForAutoStartedServer() = %v", err)
+	}
+	if probes != 1 {
+		t.Fatalf("probes = %d, want no attempts after the deadline", probes)
+	}
+}
+
+// The final probe is cut short by the wait limit; the certificate error from the
+// first one must survive into the message, without another probe.
+func TestWaitForAutoStartedServerKeepsProbeCause(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	for name, content := range map[string]string{"server.mode": string(localserver.ModeSecure), "server.addr": "[::1]:9445"} {
+		if err := os.WriteFile(filepath.Join(stateDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldDiscover, oldSleep, oldLimit := autoStartDiscoverTarget, autoStartSleep, autoStartWaitLimit
+	t.Cleanup(func() { autoStartDiscoverTarget, autoStartSleep, autoStartWaitLimit = oldDiscover, oldSleep, oldLimit })
+	autoStartSleep = func(time.Duration) {}
+	autoStartWaitLimit = time.Second
+	probes := 0
+	autoStartDiscoverTarget = func(_ string, deadline time.Time) (string, error) {
+		probes++
+		if probes == 1 {
+			return "", errors.New("certificate is not valid for server")
+		}
+		time.Sleep(time.Until(deadline))
+		return "", localserver.ErrHealthTimeout
+	}
+	err := waitForAutoStartedServer()
+	if err == nil || !strings.Contains(err.Error(), "certificate is not valid for server") || probes != 2 {
+		t.Fatalf("waitForAutoStartedServer() = %v after %d probes", err, probes)
 	}
 }
 

@@ -3,6 +3,7 @@ package localserver
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -432,7 +433,7 @@ func TestStateDirEnvOverride(t *testing.T) {
 	assert.Equal(t, dir, StateDir())
 }
 
-// TestDiscoverTargetAddrFile verifies that discoverTarget picks up a TCP
+// TestDiscoverTargetAddrFile verifies that ProbeTarget picks up a TCP
 // addr-file when no unix socket exists.
 func TestDiscoverTargetAddrFileFallback(t *testing.T) {
 	dir := t.TempDir()
@@ -440,12 +441,12 @@ func TestDiscoverTargetAddrFileFallback(t *testing.T) {
 	srv := startLocalServer(t, Config{StateDir: dir})
 	require.NotNil(t, srv)
 
-	// Remove the unix socket so discoverTarget falls back to addr file.
+	// Remove the unix socket so ProbeTarget falls back to addr file.
 	_ = os.Remove(filepath.Join(dir, "server.sock"))
 
-	target := discoverTarget(dir)
+	target, _ := ProbeTarget(dir, time.Time{})
 	// On Linux/macOS the addr file holds the socket path; after removing the
-	// socket file, probeHealth will fail and discoverTarget returns "".
+	// socket file, probeHealth will fail and ProbeTarget returns "".
 	// That's the correct behaviour: no socket = not reachable.
 	_ = target // just confirm no panic
 }
@@ -487,6 +488,96 @@ func TestIsServerRunningSecureMode(t *testing.T) {
 	target, mode := DiscoverTarget(dir)
 	assert.NotEmpty(t, target)
 	assert.Equal(t, ModeSecure, mode)
+}
+
+// delaySecureServer records a proxy as the server address. The proxy accepts
+// connections at once but holds their traffic, like a server starved of CPU.
+func delaySecureServer(t *testing.T, dir string, delay time.Duration) {
+	t.Helper()
+	addrFile := filepath.Join(dir, "server.addr")
+	upstream, err := os.ReadFile(addrFile)
+	require.NoError(t, err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				time.Sleep(delay)
+				up, err := net.Dial("tcp", string(bytes.TrimSpace(upstream)))
+				if err != nil {
+					return
+				}
+				defer func() { _ = up.Close() }()
+				go func() { _, _ = io.Copy(up, conn) }()
+				_, _ = io.Copy(conn, up)
+			}()
+		}
+	}()
+	require.NoError(t, os.WriteFile(addrFile, []byte(ln.Addr().String()), 0o644))
+}
+
+func TestDiscoverTargetWaitsForSlowSecureServer(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := Start(Config{StateDir: dir, ListenAddr: "127.0.0.1:0"})
+	require.NoError(t, err)
+	t.Cleanup(func() { srv.Stop() })
+	delaySecureServer(t, dir, 3*time.Second)
+
+	target, mode := DiscoverTarget(dir)
+	assert.NotEmpty(t, target, "a live but slow secure server must be discovered")
+	assert.Equal(t, ModeSecure, mode)
+}
+
+func TestProbeTargetHonorsDeadline(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := Start(Config{StateDir: dir, ListenAddr: "127.0.0.1:0"})
+	require.NoError(t, err)
+	t.Cleanup(func() { srv.Stop() })
+	delaySecureServer(t, dir, 5*time.Second)
+
+	start := time.Now()
+	target, err := ProbeTarget(dir, start.Add(500*time.Millisecond))
+	assert.Empty(t, target)
+	assert.ErrorIs(t, err, ErrHealthTimeout)
+	assert.Less(t, time.Since(start), 4*time.Second)
+}
+
+// An empty address must not fall through to probing a leftover local socket.
+func TestProbeTargetSecureEmptyAddr(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.mode"), []byte(string(ModeSecure)), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.addr"), nil, 0o644))
+	ln, err := net.Listen("unix", filepath.Join(dir, "server.sock"))
+	if err != nil {
+		t.Skipf("unix socket unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	start := time.Now()
+	_, err = ProbeTarget(dir, time.Time{})
+	assert.ErrorIs(t, err, errNoServerRecorded)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+// A slow handshake that ends in a certificate error must report that error, not
+// a timeout.
+func TestProbeTargetReportsCauseAfterSlowHandshake(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := Start(Config{StateDir: dir, ListenAddr: "127.0.0.1:0"})
+	require.NoError(t, err)
+	t.Cleanup(func() { srv.Stop() })
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.name"), []byte("wrong-name"), 0o644))
+	delaySecureServer(t, dir, 3*time.Second)
+
+	_, err = ProbeTarget(dir, time.Time{})
+	require.ErrorContains(t, err, "wrong-name")
+	assert.NotErrorIs(t, err, ErrHealthTimeout)
 }
 
 func TestIsServerRunningSecureModeWithExplicitTLSCreatesLocalManagementPKI(t *testing.T) {

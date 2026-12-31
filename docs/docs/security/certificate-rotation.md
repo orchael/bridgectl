@@ -87,6 +87,8 @@ bridgectl re-issues it from the local CA when less than 1/3 of its lifetime rema
 
 If the secure server was stopped for longer than the certificate's lifetime, local commands fail with `the local-client certificate ... expired on ...`. Restart the server (`bridgectl server start --direct --listen ...`) to re-issue it.
 
+If the error says the server `did not answer the health probe in time`, the certificates are not the known cause. The server did not reply within the limit, usually because the machine is short of CPU, memory, or disk space. Free up resources and retry. Other probe failures include the underlying TLS or connection error.
+
 ## Failure handling
 
 - Renewal failures are logged but do not crash the server

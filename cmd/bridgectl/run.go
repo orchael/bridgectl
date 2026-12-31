@@ -31,7 +31,7 @@ const detachKey = 0x1d
 const maxProviderErrorTail = 16 * 1024
 
 var (
-	autoStartDiscoverTarget       = localserver.DiscoverTarget
+	autoStartDiscoverTarget       = localserver.ProbeTarget
 	autoStartReadServerPID        = readServerPID
 	autoStartServiceForPID        = serviceForPID
 	autoStartServerListening      = localserver.IsServerListening
@@ -39,6 +39,10 @@ var (
 	autoStartDirectCommand        = localServerStartCommand
 	autoStartSecureDiscoveryError = secureServerDiscoveryError
 )
+
+// autoStartWaitLimit bounds the whole readiness wait, including the discovery
+// attempt in progress when it expires.
+var autoStartWaitLimit = 15 * time.Second
 
 func runSession(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
 	// Validate terminal before starting a session to avoid orphaning a
@@ -221,7 +225,7 @@ func ensureServer() error {
 		return err
 	}
 	// Check for existing server (local or secure).
-	target, _ := autoStartDiscoverTarget("")
+	target, probeErr := autoStartDiscoverTarget("", time.Time{})
 	if target != "" {
 		if managed {
 			pid := autoStartReadServerPID()
@@ -260,7 +264,7 @@ func ensureServer() error {
 		}
 		return waitForAutoStartedServer()
 	}
-	if err := autoStartSecureDiscoveryError(); err != nil {
+	if err := autoStartSecureDiscoveryError(probeErr); err != nil {
 		return err
 	}
 
@@ -281,17 +285,25 @@ func ensureServer() error {
 }
 
 func waitForAutoStartedServer() error {
-	for i := 0; i < 50; i++ {
+	start := time.Now()
+	deadline := start.Add(autoStartWaitLimit)
+	var probeErr error
+	for i := 0; i < 50 && time.Now().Before(deadline); i++ {
 		autoStartSleep(100 * time.Millisecond)
-		target, _ := autoStartDiscoverTarget("")
+		target, err := autoStartDiscoverTarget("", deadline)
 		if target != "" {
 			return nil
 		}
+		// The wait limit can cut the last probe short. That timeout must not
+		// hide the reason an earlier probe failed.
+		if probeErr == nil || time.Now().Before(deadline) {
+			probeErr = err
+		}
 	}
-	if err := autoStartSecureDiscoveryError(); err != nil {
+	if err := autoStartSecureDiscoveryError(probeErr); err != nil {
 		return err
 	}
-	return fmt.Errorf("server did not start within 5s")
+	return fmt.Errorf("server did not start within %s", time.Since(start).Round(time.Second))
 }
 
 // managedAutoStartAvailable checks service state before choosing direct startup.
@@ -357,7 +369,10 @@ func withoutMachineCredentials(env []string) []string {
 	return out
 }
 
-func secureServerDiscoveryError() error {
+// secureServerDiscoveryError explains why the recorded secure server could not
+// be used, given the error from probing it. It returns nil when no secure
+// server is recorded.
+func secureServerDiscoveryError(probeErr error) error {
 	stateDir := localserver.StateDir()
 	if localserver.DiscoverMode(stateDir) != localserver.ModeSecure {
 		return nil
@@ -373,7 +388,10 @@ func secureServerDiscoveryError() error {
 	if expired, notAfter := localserver.LocalClientCertExpired(stateDir); expired {
 		return fmt.Errorf("secure bridgectl server is recorded at %s, but the health probe failed: the local-client certificate under %s/certs expired on %s; restart the server (bridgectl server start --listen ...) to reissue it", addr, stateDir, notAfter.Format(time.RFC3339))
 	}
-	return fmt.Errorf("secure bridgectl server is recorded at %s, but the health probe failed; check the user service and credentials under %s/certs", addr, stateDir)
+	if errors.Is(probeErr, localserver.ErrHealthTimeout) {
+		return fmt.Errorf("secure bridgectl server is recorded at %s, but it did not answer the health probe in time; the machine or server may be overloaded, so check CPU, memory and disk space, then retry", addr)
+	}
+	return fmt.Errorf("secure bridgectl server is recorded at %s, but the health probe failed: %w; check the user service and credentials under %s/certs", addr, probeErr, stateDir)
 }
 
 // runSessionNoTTY runs a session without a terminal, forwarding raw stdin to
