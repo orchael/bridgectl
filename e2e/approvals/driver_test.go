@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/vt"
 	"github.com/google/uuid"
 	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
 	"github.com/orchael/bridgectl/pkg/bridgeclient"
@@ -106,7 +108,18 @@ func (f *fixture) run() error {
 		return err
 	}
 	defer func() { _ = c.Close() }()
-	f.session = uuid.NewString()
+	// Include a fresh session on the same daemon so a denial is never
+	// dependent on a prior process, its terminal, or an in-memory cursor.
+	if f.provider == "claude" {
+		allow := f.scenario(ctx, c, "MARKER410", "APPROVE410")
+		deny := f.scenario(ctx, c, "MARKER410", "REJECT410")
+		return errors.Join(allow, deny)
+	}
+	return f.scenario(ctx, c, "MARKER410", "APPROVE410", "REJECT410", "SHORT410")
+}
+
+func (f *fixture) scenario(ctx context.Context, c *bridgeclient.Client, labels ...string) error {
+	f.session, f.cursor = uuid.NewString(), 0
 	start, err := c.StartSession(ctx, &bridgev1.StartSessionRequest{
 		ProjectId: uuid.NewString(), SessionId: f.session, Provider: f.provider, RepoPath: f.workspace,
 		InitialCols: 140, InitialRows: 48, AgentOpts: map[string]string{"execution_mode": f.mode},
@@ -123,17 +136,13 @@ func (f *fixture) run() error {
 		_, _ = c.StopSession(stop, &bridgev1.StopSessionRequest{SessionId: f.session, Force: true})
 	}()
 	fmt.Printf("provider=%s session=%s mode=%s\n", f.provider, f.session, f.mode)
-	labels := []string{"MARKER410", "APPROVE410", "REJECT410"}
-	if f.provider == "codex" {
-		labels = append(labels, "SHORT410")
-	}
 	for _, label := range labels {
 		if err := f.idle(ctx, c); err != nil {
 			return fmt.Errorf("%s readiness: %w", label, err)
 		}
 		if err := f.turn(ctx, c, label); err != nil {
 			if f.provider == "claude" {
-				f.debugFixture(ctx)
+				f.debugFixture(ctx, c)
 			}
 			return fmt.Errorf("%s: %w", label, err)
 		}
@@ -322,7 +331,7 @@ func (f *fixture) turn(parent context.Context, c *bridgeclient.Client, label str
 		if _, err := os.Lstat(filepath.Join(f.workspace, "reject410")); !os.IsNotExist(err) {
 			return errors.New("rejection marker unexpectedly present")
 		}
-		if label != "MARKER410" {
+		if label == "APPROVE410" || label == "SHORT410" {
 			path := filepath.Join(f.workspace, "approve410")
 			want := marker
 			if label == "SHORT410" {
@@ -409,7 +418,16 @@ func (f *fixture) replay(ctx context.Context, p *bridgev1.AgentPromptState, d *b
 }
 
 // Inspect only the simulated terminal inside the network-isolated test image.
-func (f *fixture) debugFixture(parent context.Context) {
+func (f *fixture) debugFixture(parent context.Context, c *bridgeclient.Client) {
+	if s, err := c.GetSession(parent, &bridgev1.GetSessionRequest{SessionId: f.session}); err == nil {
+		fmt.Printf("state=%s pending=%t\n", s.Interaction.GetState(), s.Interaction.GetPendingRequest() != nil)
+	}
+	page, err := c.GetAgentEvents(parent, &bridgev1.GetAgentEventsRequest{SessionId: f.session, AfterSequence: f.cursor, Limit: 64})
+	if err == nil {
+		for _, evt := range page.Events {
+			fmt.Printf("event=%s code=%s\n", evt.Type, evt.Payload["code"])
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
 	conn, err := grpc.NewClient("unix://"+f.socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -423,19 +441,23 @@ func (f *fixture) debugFixture(parent context.Context) {
 	if err != nil {
 		return
 	}
-	var tail string
+	emu := vt.NewEmulator(140, 48)
+	_ = emu.InputPipe().(*io.PipeWriter).Close()
 	for {
 		e, err := stream.Recv()
 		if err != nil {
 			break
 		}
 		if e.Type == bridgev1.AttachEventType_ATTACH_EVENT_TYPE_OUTPUT {
-			tail += string(e.Payload)
-			if len(tail) > 8192 {
-				tail = tail[len(tail)-8192:]
-			}
+			_, _ = emu.Write(e.Payload)
 		}
 	}
-	tail = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]").ReplaceAllString(tail, "")
-	fmt.Printf("offline fixture terminal suffix %q\n", tail[max(0, len(tail)-850):])
+	cursor := emu.CursorPosition()
+	fmt.Printf("offline fixture cursor=%d,%d alt=%t\n", cursor.X, cursor.Y, emu.IsAltScreen())
+	rows := strings.Split(emu.String(), "\n")
+	for _, line := range rows[max(0, cursor.Y-5):] {
+		if strings.TrimSpace(line) != "" {
+			fmt.Printf("row %q\n", strings.TrimSpace(line))
+		}
+	}
 }
