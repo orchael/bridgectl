@@ -287,3 +287,10 @@ func (p *ExecutionModeProvider) ResolveLocal(ctx context.Context, r bridge.Local
 	}
 	return direct.ResolveLocal(ctx, r, choice)
 }
+
+func (p *ExecutionModeProvider) ManualOrigin(id, request, digest string) *bridge.ManualOrigin {
+	if source, ok := p.selected(id).(bridge.ManualOriginProvider); ok {
+		return source.ManualOrigin(id, request, digest)
+	}
+	return nil
+}

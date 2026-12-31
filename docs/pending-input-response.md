@@ -115,7 +115,7 @@ the one-time response. Provider acknowledgement remains separate from
 delivery. No policy amendment or persistent decision is sent.
 
 The exact path accepts up to 8 KiB of command, 2 KiB of working directory
-and justification, 8 KiB of serialized scope, and 24 KiB of provider params.
+and justification, 48 KiB of serialized scope, and 64 KiB of provider params.
 It rejects duplicate or unknown provider fields, malformed input, additional
 permission profiles, unknown managed-network shapes, non-command callback kinds,
 and alternate execution environments. Documented parsed command actions and
@@ -241,7 +241,7 @@ host compromise or injection into the provider process.
 The authenticated `get_agent_pending_request` read
 returns the full multiline command, cwd, scope, request ID, revision and
 digest. Bridge marks the display `complete=false` if it must redact a field
-or the projected request exceeds 32 KiB. The interaction dispatcher repeats
+or the encoded request exceeds 128 KiB. See the [v1 detail and lifecycle contract](approval-detail-v1.md). The interaction dispatcher repeats
 that check before sending a decision. The human must review the entire
 `complete=true`, `redacted=false` result and authorize the exact request.
 

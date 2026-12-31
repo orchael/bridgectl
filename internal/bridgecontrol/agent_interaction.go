@@ -20,14 +20,15 @@ import (
 const interactionClaimLimit = 10000
 
 type interactionBinding struct {
-	Session  string `json:"sessionId"`
-	Task     string `json:"taskId"`
-	Prompt   string `json:"promptId"`
-	Turn     string `json:"turnId"`
-	Request  string `json:"requestId,omitempty"`
-	Revision uint64 `json:"revision,string,omitempty"`
-	Digest   string `json:"digest,omitempty"`
-	Key      string `json:"idempotencyKey"`
+	DetailSHA string `json:"detailSha256,omitempty"`
+	Session   string `json:"sessionId"`
+	Task      string `json:"taskId"`
+	Prompt    string `json:"promptId"`
+	Turn      string `json:"turnId"`
+	Request   string `json:"requestId,omitempty"`
+	Revision  uint64 `json:"revision,string,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+	Key       string `json:"idempotencyKey"`
 }
 
 type interactionRecord struct {
@@ -102,7 +103,7 @@ func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest)
 		Decision string   `json:"decision"`
 		Answers  []string `json:"answers"`
 	}
-	if len(request.Params) > 64*1024 || json.Unmarshal(request.Params, &payload) != nil {
+	if len(request.Params) > 64*1024 || !bridge.ValidReviewJSON(request.Params) || json.Unmarshal(request.Params, &payload) != nil {
 		return reply
 	}
 	b := payload.interactionBinding
@@ -111,6 +112,11 @@ func (c *Client) agentInteraction(ctx context.Context, request agentReadRequest)
 		b.Task == "" || len(b.Task) > 256 || b.Turn == "" || len(b.Turn) > 256 ||
 		request.Deadline.IsZero() || time.Until(request.Deadline) > 10*time.Second {
 		return reply
+	}
+	if b.DetailSHA != "" {
+		if _, err := hex.DecodeString(b.DetailSHA); err != nil || len(b.DetailSHA) != 64 || request.Method != "DecideAgentApproval" {
+			return reply
+		}
 	}
 	effect := ""
 	switch request.Method {
