@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -64,7 +63,7 @@ func (c *ResponseClient) localReviewLocked(id string) (bridge.LocalReview, error
 	var empty bridge.LocalReview
 	t := c.acknowledged
 	if id == "" || id != c.sessionID || !c.liveOwnerLocked(t) || c.interruptInFlight || c.submitted || c.remoteSubmitted ||
-		!hasFlag(c.state.status.ActiveFlags, activeFlagWaitingOnApproval) || os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" ||
+		!hasFlag(c.state.status.ActiveFlags, activeFlagWaitingOnApproval) || RemoteReviewEnabled() ||
 		!safeReviewString(id) || !safeReviewString(t.turn) || !safeReviewString(t.task) || !safeReviewString(t.prompt) {
 		return empty, bridge.ErrStaleAgentRequest
 	}

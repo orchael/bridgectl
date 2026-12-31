@@ -1,5 +1,5 @@
 // Package claudehooks observes Claude Code's structured lifecycle hooks.
-// It has no telemetry, enrollment, or remote control-plane dependency.
+// It does not send telemetry or require enrollment or a remote control plane.
 package claudehooks
 
 import (
@@ -67,7 +67,8 @@ type clientConfig struct {
 	Token string `json:"token"`
 	// PermissionURL is set only with Options.RemoteApproval: the helper then
 	// waits there for a remote decision on eligible Bash permission requests.
-	PermissionURL string `json:"permission_url,omitempty"`
+	PermissionURL  string `json:"permission_url,omitempty"`
+	ExactApprovals bool   `json:"exact_approvals,omitempty"`
 }
 
 // Options configures optional observer behaviour.
@@ -78,6 +79,9 @@ type Options struct {
 	// dialog; whichever answers first wins (Claude kills the hook when the
 	// person answers locally). Off by default.
 	RemoteApproval bool
+	// ExactApprovals adds exact-only Bash review above the legacy summary
+	// bound. It cannot enable remote review when RemoteApproval is disabled.
+	ExactApprovals bool
 	// DisableSuggestions keeps the remotely controlled composer visually
 	// empty. User-supplied CLI settings can still override this preference.
 	DisableSuggestions bool
@@ -226,6 +230,24 @@ func (o *Observer) Decide(pendingID, decision string) error {
 
 // DecideContext does not consume a waiting hook after the caller's deadline.
 func (o *Observer) DecideContext(ctx context.Context, pendingID, decision string) error {
+	return o.decideContext(ctx, pendingID, decision, nil)
+}
+
+// DecideExactApproval rechecks the entire binding while taking the live
+// waiter. The summary-only API cannot reach an exact-only helper.
+func (o *Observer) DecideExactApproval(ctx context.Context, sessionID, requestID string, revision uint64, digest, decision string) error {
+	switch decision {
+	case "approve_once":
+		decision = "accept"
+	case "reject":
+		decision = "cancel"
+	default:
+		return bridge.ErrInvalidResponse
+	}
+	return o.decideContext(ctx, requestID, decision, &bridge.AgentPendingRequest{SessionID: sessionID, Revision: revision, Digest: digest})
+}
+
+func (o *Observer) decideContext(ctx context.Context, pendingID, decision string, exact *bridge.AgentPendingRequest) error {
 	if decision != "accept" && decision != "cancel" {
 		return bridge.ErrInvalidResponse
 	}
@@ -233,6 +255,16 @@ func (o *Observer) DecideContext(ctx context.Context, pendingID, decision string
 	if err := ctx.Err(); err != nil {
 		o.mu.Unlock()
 		return err
+	}
+	if exact != nil {
+		p := o.pendingExactLocked(exact.SessionID)
+		if p == nil || p.ID != pendingID || p.Revision != exact.Revision || p.Digest != exact.Digest || o.pendingQuestionLocked(exact.SessionID) != nil {
+			o.mu.Unlock()
+			return bridge.ErrStaleAgentRequest
+		}
+	} else if w := o.state.waiters[pendingID]; w != nil && w.exactOnly {
+		o.mu.Unlock()
+		return bridge.ErrRemoteResponseUnsupported
 	}
 	w := o.state.takeWaiter(pendingID)
 	if w == nil {
@@ -316,12 +348,16 @@ func (o *Observer) AnswerQuestionContext(ctx context.Context, requestID string, 
 func (o *Observer) PendingExact(sessionID string) *bridge.AgentPendingRequest {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.pendingExactLocked(sessionID)
+}
+
+func (o *Observer) pendingExactLocked(sessionID string) *bridge.AgentPendingRequest {
 	var selected *bridge.AgentPendingRequest
 	for _, p := range o.state.pending {
 		if !p.remoteOpen(time.Now()) || o.state.waiters[p.request.ID] == nil || p.request.Type != bridge.PendingRequestApproval {
 			continue
 		}
-		if selected != nil {
+		if selected != nil || (o.state.waiters[p.request.ID].exactOnly && len(o.state.pending) != 1) {
 			return nil
 		}
 		binding, _ := json.Marshal([]string{p.request.ID, p.command, p.cwd, p.description, "single_command"})
@@ -388,8 +424,9 @@ var errDecisionUnconfirmed = errors.New("remote decision delivery not confirmed"
 // waiter is one hook helper waiting for a remote decision. ack reports
 // whether a decision taken from decision was actually written to Claude.
 type waiter struct {
-	decision chan remoteDecision
-	ack      chan bool
+	exactOnly bool
+	decision  chan remoteDecision
+	ack       chan bool
 	// confirmed receives the helper's report, after the HTTP reply, of whether
 	// it wrote the decision to stdout (where Claude reads it).
 	confirmed chan bool
@@ -457,6 +494,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 	cfg := clientConfig{URL: "http://" + listener.Addr().String() + "/event", Token: hex.EncodeToString(secret[:])}
 	if opts.RemoteApproval {
 		cfg.PermissionURL = "http://" + listener.Addr().String() + "/permission"
+		cfg.ExactApprovals = opts.ExactApprovals
 	}
 	configPath := filepath.Join(dir, "client.json")
 	data, err := json.Marshal(cfg)
@@ -581,15 +619,24 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 		w.WriteHeader(http.StatusNoContent)
 	})
 	if opts.RemoteApproval {
+		const legacyPermissionBytes = 32 << 10
+		permissionBytes := int64(legacyPermissionBytes)
+		if cfg.ExactApprovals {
+			permissionBytes = maxBashPermissionBytes
+		}
 		mux.HandleFunc("POST /permission", func(w http.ResponseWriter, r *http.Request) {
 			if !authorized(w, r) {
 				return
 			}
 			var req permissionRequest
-			decodeErr := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req)
-			validBash := req.Event.Tool == "Bash" && validRemoteSummary(req.Summary) && req.Command != "" && req.Cwd != "" && req.Summary == "Run once in "+req.Cwd+": "+req.Command && len(req.Description) <= 512 && utf8.ValidString(req.Description)
-			validQuestion := req.Event.Tool == "AskUserQuestion" && validHookQuestion(req.Questions)
-			if decodeErr != nil || req.Event.SessionID == "" || req.Event.Name != "PermissionRequest" || !validBash && !validQuestion {
+			body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, permissionBytes))
+			if readErr != nil || !bridge.ValidReviewJSON(body) || json.Unmarshal(body, &req) != nil {
+				http.Error(w, "invalid permission request", http.StatusBadRequest)
+				return
+			}
+			validBash := req.Event.Tool == "Bash" && req.validBash(cfg.ExactApprovals)
+			validQuestion := req.Event.Tool == "AskUserQuestion" && len(body) <= legacyPermissionBytes && validHookQuestion(req.Questions)
+			if req.Event.SessionID == "" || req.Event.Name != "PermissionRequest" || !validBash && !validQuestion {
 				http.Error(w, "invalid permission request", http.StatusBadRequest)
 				return
 			}
@@ -600,6 +647,7 @@ func NewWithOptions(ctx context.Context, executable string, opts Options) (*Obse
 			_ = rc.SetReadDeadline(time.Time{})
 			_ = rc.SetWriteDeadline(time.Now().Add(remoteWaitLimit + 5*time.Second))
 			wt := &waiter{decision: make(chan remoteDecision, 1), ack: make(chan bool, 1), confirmed: make(chan bool, 1)}
+			wt.exactOnly = validBash && req.Summary == ""
 			mu.Lock()
 			next, emit := s.apply(req.Event)
 			id := ""
@@ -821,13 +869,8 @@ func ReportTo(ctx context.Context, configPath string, input io.Reader, out io.Wr
 		event.ToolKey = hex.EncodeToString(mac.Sum(nil))
 	}
 	if cfg.PermissionURL != "" && event.Name == "PermissionRequest" && event.Tool == "Bash" {
-		var bash struct {
-			Command     string `json:"command"`
-			Description string `json:"description"`
-		}
-		_ = json.Unmarshal(inputFields.ToolInput, &bash)
-		if summary, ok := remoteSummary(inputFields.Cwd, bash.Command); ok {
-			return waitForRemoteDecision(ctx, cfg, permissionRequest{Event: event, Summary: summary, Command: bash.Command, Cwd: inputFields.Cwd, Description: bash.Description}, nil, out)
+		if req, ok := bashReview(data, event, inputFields.Cwd, inputFields.ToolInput, cfg.ExactApprovals); ok {
+			return waitForRemoteDecision(ctx, cfg, req, nil, out)
 		}
 	}
 	if cfg.PermissionURL != "" && event.Name == "PermissionRequest" && event.Tool == "AskUserQuestion" {
@@ -1214,7 +1257,7 @@ func (s *state) current() bridge.Interaction {
 		next.State = bridge.InteractionWaitingForInput
 		if next.Pending.Type == bridge.PendingRequestApproval {
 			next.State = bridge.InteractionWaitingForApproval
-			if s.waiters[next.Pending.ID] != nil {
+			if w := s.waiters[next.Pending.ID]; w != nil && !w.exactOnly {
 				next.Evidence.Capability.StructuredApprovalSupported = true
 				next.Evidence.Capability.PendingSummarySupported = next.Pending.Summary != ""
 			}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/orchael/bridgectl/internal/codexapp"
 	"github.com/orchael/bridgectl/internal/config"
 	"github.com/orchael/bridgectl/internal/localserver"
 )
@@ -290,7 +291,7 @@ certificate issuance to a Step CA instance instead of auto-generating.
 The 'step' CLI must be on PATH. Suitable for teams with existing OIDC
 infrastructure (Google, GitHub, Okta, etc.) managed through Step CA.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if reviewConsole && (!direct || dbPath == "" || !trustedConsole() || os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1") {
+			if reviewConsole && (!direct || dbPath == "" || !trustedConsole() || codexapp.RemoteReviewEnabled()) {
 				return fmt.Errorf("review console requires --direct, --db-path, closed remote gate and a private foreground controlling terminal on Linux amd64")
 			}
 			if !direct && !inServerService() {

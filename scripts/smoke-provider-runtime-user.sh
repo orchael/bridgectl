@@ -37,6 +37,9 @@ VERSION="0.0.0-provider-runtime-smoke" OUTPUT_DIR="$PACKAGES_DIR" "$ROOT_DIR/scr
 DEB_PATH="$PACKAGES_DIR/bridgectl_0.0.0-provider-runtime-smoke_amd64.deb"
 DEB_BASENAME="$(basename "$DEB_PATH")"
 
+# Exercise the daemon from the same package against native provider executables.
+bash "$ROOT_DIR/e2e/approvals/run.sh" "$DEB_PATH"
+
 docker run -d \
   --name "$CONTAINER" \
   -v "$DEB_PATH:/tmp/$DEB_BASENAME:ro" \
@@ -81,7 +84,11 @@ EOF_COREPACK
     tail -f /dev/null
   ' >/dev/null
 
-for _ in $(seq 1 60); do
+# Slow package mirrors can take longer than a minute on hosted runners.
+for _ in $(seq 1 180); do
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" != true ]]; then
+    break
+  fi
   if docker exec "$CONTAINER" test -f /tmp/provider-runtime-smoke-ready >/dev/null 2>&1; then
     break
   fi

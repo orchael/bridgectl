@@ -129,6 +129,9 @@ func (p *StdioProvider) BuildCommand(ctx context.Context, cfg bridge.SessionConf
 // Managed launches and their startup probes must never compete with
 // bridgectl update agents. Keep these settings local to the child process.
 func suppressAgentUpdates(cmd *exec.Cmd, agent string) {
+	// Explicit session environments may bypass FilterEnv. A nested daemon
+	// launched by a provider must not inherit the desktop's review opt-in.
+	cmd.Env = slices.DeleteFunc(slices.Clone(cmd.Env), daemonReviewSetting)
 	switch agent {
 	case "claude", "claude-chat":
 		cmd.Env = setEnvValue(cmd.Env, "DISABLE_AUTOUPDATER", "1")
@@ -433,6 +436,15 @@ func versionProbeEnv() []string {
 	return env
 }
 
+func daemonReviewSetting(entry string) bool {
+	key, _, _ := strings.Cut(entry, "=")
+	switch key {
+	case "BRIDGECTL_VERIFIED_CODEX_APPROVALS", "BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS", "BRIDGECTL_CLAUDE_EXACT_APPROVALS":
+		return true
+	}
+	return false
+}
+
 // FilterEnv returns a filtered environment excluding sensitive variables and
 // variables that interfere with subprocess behaviour.
 func FilterEnv(env []string) []string {
@@ -450,7 +462,7 @@ func FilterEnv(env []string) []string {
 	filtered := make([]string, 0, len(env))
 	for _, e := range env {
 		key, _, ok := strings.Cut(e, "=")
-		if ok && blocked[key] {
+		if ok && (blocked[key] || daemonReviewSetting(e)) {
 			continue
 		}
 		filtered = append(filtered, e)
