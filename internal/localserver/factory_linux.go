@@ -91,8 +91,7 @@ func (a hostAuthority) live(s factoryread.Scope) bool {
 		return false
 	}
 	prompt, err := a.sup.GetAgentPrompt(s.Session, s.Prompt)
-	if err != nil || prompt.SessionID != s.Session || prompt.PromptID != s.Prompt || prompt.TaskID != s.Task || prompt.TurnID != s.Turn ||
-		(prompt.Status != "provider_acknowledged" && prompt.Status != "delivered") || (!prompt.ExecutionDeadline.IsZero() && !time.Now().Before(prompt.ExecutionDeadline)) {
+	if err != nil || !matchesFactoryPrompt(prompt, s) {
 		return false
 	}
 	path, err := filepath.EvalSymlinks(s.CWD)
@@ -102,6 +101,14 @@ func (a hostAuthority) live(s factoryread.Scope) bool {
 	dir, err := os.Stat(path)
 	return err == nil && dir.IsDir() && os.SameFile(dir, a.repo)
 }
+
+// ExecutionDeadline limits delivery. Once delivered, the live turn, broker
+// lease and policy expiry govern each read.
+func matchesFactoryPrompt(p bridge.AgentPrompt, s factoryread.Scope) bool {
+	return p.SessionID == s.Session && p.PromptID == s.Prompt && p.TaskID == s.Task && p.TurnID == s.Turn &&
+		(p.Status == "provider_acknowledged" || p.Status == "delivered")
+}
+
 func (a hostAuthority) Current(ctx context.Context, s factoryread.Scope, v uint64) bool {
 	if s != a.policy.Scope || v != a.policy.Version || !a.live(s) {
 		return false

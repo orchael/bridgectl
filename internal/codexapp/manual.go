@@ -50,13 +50,16 @@ func (c *ResponseClient) manualResultLocked(e envelope) {
 
 func (c *ResponseClient) observeManualFrameLocked(e envelope, p commandApprovalParams) {
 	c.manual.approvedFrame = ""
-	if c.manual.turn == "" || c.manual.turn != p.TurnID || c.manual.turnGeneration != c.turnGeneration ||
+	// A callback may precede the native turn/start reply. Keep only its
+	// validated digest. ManualOrigin still requires a confirmed matching
+	// turn, generation and current pending digest before exposing evidence.
+	if (c.manual.rpc == "" && c.manual.turn != p.TurnID) || c.manual.turnGeneration != c.turnGeneration ||
 		c.approvalReason != "executor_turn_unverified" || len(p.StartedAtMs) == 0 || !nullOrAbsent(p.Network) || !nullOrAbsent(p.Permissions) {
 		return
 	}
 	// Reuse only the metadata validator. Never populate acknowledged, binding,
 	// exactApproval, or the task and prompt IDs from a TUI response.
-	if validateExactReview(e, p, &ownerTurn{thread: c.state.threadID, turn: c.manual.turn}) == "" {
+	if validateExactReview(e, p, &ownerTurn{thread: c.state.threadID, turn: p.TurnID}) == "" {
 		c.manual.approvedFrame = requestDigest(e)
 	}
 }

@@ -115,6 +115,42 @@ func TestManualOriginRequiresVerifiedTUIRoundTrip(t *testing.T) {
 	}
 }
 
+func TestManualApprovalBeforeStartResult(t *testing.T) {
+	t.Setenv(verifiedReviewEnv, "1")
+	for _, tc := range []struct {
+		name, turn    string
+		replace, want bool
+	}{
+		{"matching", "turn", false, true},
+		{"different turn", "other", false, false},
+		{"superseded", "turn", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, p := fixtureEnvironment()
+			c.acknowledged = nil
+			c.turnID, c.activeTaskID, c.activePromptID = "", "", ""
+			c.manualStartLocked(envelope{Method: "turn/start", ID: mustJSON(7), Params: json.RawMessage(`{"threadId":"owner"}`)})
+			frame := fixtureCapture(c, p)
+			c.observeManualFrameLocked(frame, p)
+			d := c.GetPendingRequest()
+			if d == nil || c.ManualOrigin("session", d.ID, d.Digest) != nil {
+				t.Fatal("expected unconfirmed callback")
+			}
+			if tc.replace {
+				p.Command = "printf changed"
+				fixtureCapture(c, p)
+				d = c.GetPendingRequest()
+			}
+			c.manualResultLocked(envelope{ID: mustJSON(7), Result: mustJSON(map[string]any{"turn": map[string]string{"id": tc.turn}})})
+			c.turnID = "turn"
+			if (c.ManualOrigin("session", d.ID, d.Digest) != nil) != tc.want || c.exactApproval || c.acknowledged != nil ||
+				len(d.AvailableDecisions) != 0 || d.PromptID != "" || d.TaskID != "" {
+				t.Fatal("incorrect manual evidence or mutation authority")
+			}
+		})
+	}
+}
+
 func TestOverlappingApprovalReceiptKeepsNewCallback(t *testing.T) {
 	t.Setenv(verifiedReviewEnv, "1")
 	c, p := fixtureEnvironment()

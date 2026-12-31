@@ -126,6 +126,18 @@ func TestFactoryDenials(t *testing.T) {
 	}
 }
 
+func TestCancelledFactoryRead(t *testing.T) {
+	e, r, _ := fixture(t, Operation{Kind: "dev_status"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok := e.Discover(ctx, "org", "desktop", r.Session); ok {
+		t.Fatal("cancelled discovery")
+	}
+	if _, err := e.Run(ctx, "org", "desktop", r); err != ErrDenied {
+		t.Fatal("cancelled read")
+	}
+}
+
 func TestControllerRace(t *testing.T) {
 	e, r, _ := fixture(t, Operation{Kind: "dev_status"})
 	var calls atomic.Int32

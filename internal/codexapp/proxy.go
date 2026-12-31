@@ -395,7 +395,7 @@ func proxyWithListener(ctx context.Context, upstream string, listener net.Listen
 						client.remoteSubmitted = false
 						client.captureApprovalLocked(env, p)
 						client.manual.approvedFrame = ""
-						if client.manual.turn != "" && validLocalEnvelope(b) && bridge.ValidReviewJSON(b) {
+						if (client.manual.turn != "" || client.manual.rpc != "") && validLocalEnvelope(b) && bridge.ValidReviewJSON(b) {
 							client.observeManualFrameLocked(env, p)
 						}
 						slog.Debug("codexapp approval capability", "method", env.Method, "legacy_supported", client.approval, "exact_supported", client.exactApproval, "reason_code", client.approvalReason, "command_bytes", len(p.Command), "cwd_bytes", len(p.Cwd), "turn_present", p.TurnID != "", "network_present", len(p.Network) > 0 && string(p.Network) != "null", "permissions_present", len(p.Permissions) > 0 && string(p.Permissions) != "null", "decision_count", len(p.AvailableDecisions))
