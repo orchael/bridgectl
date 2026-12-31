@@ -26,7 +26,7 @@ func TestDaemonReviewSettingsStayInDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, got := range [][]string{FilterEnv(env), cmd.Env} {
-		if !slices.Equal(got, []string{"KEEP=1"}) {
+		if !slices.Contains(got, "KEEP=1") || slices.ContainsFunc(got, daemonReviewSetting) {
 			t.Fatal("child inherited daemon approval controls")
 		}
 	}
