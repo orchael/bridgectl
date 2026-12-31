@@ -721,7 +721,16 @@ func verifyStagedClaude(ctx context.Context, stage, expected string) error {
 	return nil
 }
 
+// stagedVersionTimeout and stagedVersionWaitDelay bound a staged CLI's version
+// check, which runs while the runtime update lock is held.
+var (
+	stagedVersionTimeout   = 30 * time.Second
+	stagedVersionWaitDelay = 2 * time.Second
+)
+
 func stagedVersionOutput(ctx context.Context, stage, binary string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, stagedVersionTimeout)
+	defer cancel()
 	path := filepath.Join(stage, "node_modules", ".bin", binary)
 	var command *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -730,8 +739,31 @@ func stagedVersionOutput(ctx context.Context, stage, binary string) (string, err
 		command = exec.CommandContext(ctx, path, "--version")
 	}
 	command.Dir = stage
+	// Do not wait for a descendant that keeps the output open.
+	command.WaitDelay = stagedVersionWaitDelay
 	output, err := command.Output()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", fmt.Errorf("no answer within %s: %w", stagedVersionTimeout, ctx.Err())
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // The launcher itself exited successfully.
+	}
 	return strings.TrimSpace(string(output)), err
+}
+
+// stagedPackageVersion reads the version pnpm installed for pkg.
+func stagedPackageVersion(stage, pkg string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(stage, "node_modules", filepath.FromSlash(pkg), "package.json"))
+	if err != nil {
+		return "", err
+	}
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return "", fmt.Errorf("parse %s package.json: %w", pkg, err)
+	}
+	return manifest.Version, nil
 }
 
 // runtimeHasPackage reports whether the staged manifest already lists pkg.
@@ -810,11 +842,12 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 	// Claude Code links its native executable in postinstall. The stage starts
 	// without node_modules, so any update reinstalls an existing Claude too.
 	claudePackage := agentPackages["claude"]
-	allowClaude, err := runtimeHasPackage(filepath.Join(stage, "package.json"), claudePackage)
+	hasClaude, err := runtimeHasPackage(filepath.Join(stage, "package.json"), claudePackage)
 	if err != nil {
 		return err
 	}
-	if allowClaude || requestedVersion(packages, claudePackage) != "" {
+	claudeVersion := requestedVersion(packages, claudePackage)
+	if hasClaude || claudeVersion != "" {
 		installArgs = append(installArgs, "--allow-build="+claudePackage)
 	}
 	for _, name := range selected {
@@ -847,11 +880,6 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 				return fmt.Errorf("staged %s binary: %w", name, cmdErr)
 			}
 		}
-		if name == "claude" {
-			if err := verifyStagedClaude(cmd.Context(), stage, requestedVersion(packages, claudePackage)); err != nil {
-				return err
-			}
-		}
 		if name == "opencode" {
 			expected := requestedVersion(packages, agentPackages[name])
 			if expected == "" {
@@ -860,6 +888,16 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 			if err := verifyStagedOpenCode(cmd.Context(), stage, expected); err != nil {
 				return err
 			}
+		}
+	}
+	if hasClaude || claudeVersion != "" {
+		if claudeVersion == "" {
+			if claudeVersion, err = stagedPackageVersion(stage, claudePackage); err != nil {
+				return fmt.Errorf("inspect reinstalled Claude: %w", err)
+			}
+		}
+		if err := verifyStagedClaude(cmd.Context(), stage, claudeVersion); err != nil {
+			return err
 		}
 	}
 	return swapAgentRuntime(runtimeDir, stage)

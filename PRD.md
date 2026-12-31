@@ -799,8 +799,9 @@ a stale `PATH`).
 - `bridgectl provider list` without a running server uses the same resolution.
 - `bridgectl update agents` allows the Claude Code postinstall whenever Claude is
   being installed or is already in the runtime, because every update reinstalls
-  the whole runtime. It runs the new Claude's `--version` before replacing the
-  live runtime, so an install without its native binary is rejected.
+  the whole runtime. It runs the reinstalled Claude's `--version`, with a time
+  limit, before replacing the live runtime, so an install without its native
+  binary is rejected.
 
 Acceptance criteria:
 

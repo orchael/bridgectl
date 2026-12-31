@@ -666,7 +666,7 @@ func TestInstallAgentPackagesStagesBeforeReplacing(t *testing.T) {
 			if err := os.MkdirAll(bin, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			for name, contents := range map[string]string{"package.json": "old manifest", "pnpm-lock.yaml": "old lock", "pnpm-workspace.yaml": "packages: []", "node_modules/.bin/codex": "old binary"} {
+			for name, contents := range map[string]string{"package.json": `{"name":"old"}`, "pnpm-lock.yaml": "old lock", "pnpm-workspace.yaml": "packages: []", "node_modules/.bin/codex": "old binary"} {
 				if err := os.WriteFile(filepath.Join(live, name), []byte(contents), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -690,7 +690,7 @@ func TestInstallAgentPackagesStagesBeforeReplacing(t *testing.T) {
 			}
 			want := "new manifest"
 			if fail {
-				want = "old manifest"
+				want = `{"name":"old"}`
 			}
 			got, readErr := os.ReadFile(filepath.Join(live, "package.json"))
 			if readErr != nil || string(got) != want {
@@ -729,7 +729,7 @@ func TestUpdateAgentsCommandResolvesAndInstallsExactVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(live, "package.json"), []byte("old manifest"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(live, "package.json"), []byte(`{"name":"old"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\n/bin/mkdir -p node_modules/.bin\nprintf 'new manifest' > package.json\nprintf 'new lock' > pnpm-lock.yaml\nprintf 'new binary' > node_modules/.bin/codex\n"

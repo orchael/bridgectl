@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -158,8 +159,15 @@ func TestUpdateAgentsKeepsClaudeBuildPermission(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell command fixture")
 	}
-	for _, hasClaude := range []bool{true, false} {
-		t.Run(fmt.Sprintf("hasClaude=%t", hasClaude), func(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		hasClaude, broken bool
+	}{
+		{name: "working Claude", hasClaude: true},
+		{name: "broken Claude reinstall", hasClaude: true, broken: true},
+		{name: "no Claude"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			live, bin := filepath.Join(root, "runtime"), filepath.Join(root, "bin")
 			for _, dir := range []string{live, bin} {
@@ -168,7 +176,7 @@ func TestUpdateAgentsKeepsClaudeBuildPermission(t *testing.T) {
 				}
 			}
 			manifest := `{"private":true}`
-			if hasClaude {
+			if tt.hasClaude {
 				manifest = `{"private":true,"dependencies":{"@anthropic-ai/claude-code":"2.0.0"}}`
 			}
 			if err := os.WriteFile(filepath.Join(live, "package.json"), []byte(manifest), 0o600); err != nil {
@@ -176,6 +184,14 @@ func TestUpdateAgentsKeepsClaudeBuildPermission(t *testing.T) {
 			}
 			argsPath := filepath.Join(root, "pnpm-args")
 			script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$AGENT_ARGS_PATH\"\n/bin/mkdir -p node_modules/.bin\nprintf ready > node_modules/.bin/codex\nprintf lock > pnpm-lock.yaml\n"
+			if tt.hasClaude {
+				launcher := `echo "2.0.0 (Claude Code)"`
+				if tt.broken {
+					launcher = "exit 1"
+				}
+				script += "/bin/mkdir -p node_modules/@anthropic-ai/claude-code\nprintf '{\"version\":\"2.0.0\"}' > node_modules/@anthropic-ai/claude-code/package.json\n" +
+					"printf '#!/bin/sh\\n" + launcher + "\\n' > node_modules/.bin/claude\n/bin/chmod +x node_modules/.bin/claude\n"
+			}
 			if err := os.WriteFile(filepath.Join(bin, "corepack"), []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -183,15 +199,21 @@ func TestUpdateAgentsKeepsClaudeBuildPermission(t *testing.T) {
 			t.Setenv("AGENT_ARGS_PATH", argsPath)
 			cmd := &cobra.Command{}
 			cmd.SetContext(context.Background())
-			if err := installAgentPackages(cmd, live, []string{"codex"}, []string{"@openai/codex@1.4.0"}); err != nil {
-				t.Fatal(err)
+			err := installAgentPackages(cmd, live, []string{"codex"}, []string{"@openai/codex@1.4.0"})
+			_, statErr := os.Stat(filepath.Join(live, "node_modules"))
+			if tt.broken {
+				if err == nil || !strings.Contains(err.Error(), "run staged Claude") || !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("broken Claude must not replace the live runtime: err=%v, stat=%v", err, statErr)
+				}
+			} else if err != nil || statErr != nil {
+				t.Fatalf("install: %v, stat: %v", err, statErr)
 			}
 			args, err := os.ReadFile(argsPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains(string(args), "--allow-build=@anthropic-ai/claude-code\n"); got != hasClaude {
-				t.Fatalf("Claude postinstall allowed = %t, want %t; args %q", got, hasClaude, args)
+			if got := strings.Contains(string(args), "--allow-build=@anthropic-ai/claude-code\n"); got != tt.hasClaude {
+				t.Fatalf("Claude postinstall allowed = %t, want %t; args %q", got, tt.hasClaude, args)
 			}
 		})
 	}
@@ -218,6 +240,38 @@ func TestVerifyStagedClaude(t *testing.T) {
 			err := verifyStagedClaude(context.Background(), stage, "2.0.0")
 			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
 				t.Fatalf("verifyStagedClaude() = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestStagedVersionOutputIsBounded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell command fixture")
+	}
+	oldTimeout, oldDelay := stagedVersionTimeout, stagedVersionWaitDelay
+	stagedVersionTimeout, stagedVersionWaitDelay = 2*time.Second, 200*time.Millisecond
+	t.Cleanup(func() { stagedVersionTimeout, stagedVersionWaitDelay = oldTimeout, oldDelay })
+	for _, tt := range []struct{ name, script, wantErr string }{
+		{"hanging launcher", "exec sleep 20", "no answer within"},
+		{"child keeps output open", "sleep 20 &\necho '2.0.0 (Claude Code)'", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stage := t.TempDir()
+			bin := filepath.Join(stage, "node_modules", ".bin")
+			if err := os.MkdirAll(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			err := verifyStagedClaude(context.Background(), stage, "2.0.0")
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("verifyStagedClaude() = %v, want %q", err, tt.wantErr)
+			}
+			if elapsed := time.Since(start); elapsed > 10*time.Second {
+				t.Fatalf("version check took %s", elapsed)
 			}
 		})
 	}
