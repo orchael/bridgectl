@@ -64,7 +64,8 @@ func (f *fixture) check() error {
 	if err != nil || len(ifaces) != 1 || ifaces[0].Name != "lo" || os.Geteuid() == 0 {
 		return errors.New("requires an isolated loopback-only network and non-root user")
 	}
-	if !(f.provider == "codex" && f.mode == "structured" || f.provider == "claude" && f.mode == "interactive") {
+	validMode := f.provider == "codex" && f.mode == "structured" || f.provider == "claude" && f.mode == "interactive"
+	if !validMode {
 		return errors.New("unexpected provider or execution mode")
 	}
 	if !regexp.MustCompile("^/tmp/(cc410|codex410)-[a-zA-Z0-9_-]+$").MatchString(f.root) ||
@@ -304,7 +305,7 @@ func (f *fixture) turn(parent context.Context, c *bridgeclient.Client, label str
 			continue
 		}
 		if r.Gap || r.SessionId != f.session || r.TurnId != turn || r.TaskId != p.TaskId || r.PromptId != p.PromptId ||
-			(r.Status != "completed" && !(label == "REJECT410" && r.Status == "interrupted")) {
+			(r.Status != "completed" && (label != "REJECT410" || r.Status != "interrupted")) {
 			return fmt.Errorf("unexpected turn result: %s", progress)
 		}
 		if label == "MARKER410" && strings.TrimSpace(r.Text) != "READY410" || label != "MARKER410" && decision == nil {
