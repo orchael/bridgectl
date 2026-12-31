@@ -28,8 +28,10 @@ def content_for(body, workspace):
     content = latest.get("content", [])
     if isinstance(content, str):
         content = [{"type": "text", "text": content}]
-    if any(item["type"] == "tool_result" for item in content):
-        return {"type": "text", "text": "DONE410"}
+    # After a denial Claude can include the rejected tool result and the
+    # next user message in one request. Acknowledge that fresh marker but
+    # never emit another tool call from a request containing a tool result.
+    result = any(item["type"] == "tool_result" for item in content)
     can_bash = any(tool.get("name") == "Bash" for tool in body.get("tools", []))
     for item in reversed(content):
         if item["type"] != "text":
@@ -37,11 +39,13 @@ def content_for(body, workspace):
         prompt = item["text"].strip()
         if prompt == "MARKER410":
             return {"type": "text", "text": "READY410"}
-        if prompt in FILES and latest.get("role") == "user" and can_bash:
+        if not result and prompt in FILES and latest.get("role") == "user" and can_bash:
             command = f"printf '%s' '{'x' * 220}' > {workspace / FILES[prompt]}"
             return {"type": "tool_use", "name": "Bash",
                     "id": "toolu_" + uuid.uuid4().hex,
                     "input": {"command": command, "description": "Test one-time Bash permission"}}
+    if result:
+        return {"type": "text", "text": "DONE410"}
     # CLI startup, background traffic and requests without a test prompt.
     return {"type": "text", "text": "OK"}
 
