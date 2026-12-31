@@ -741,8 +741,11 @@ func stagedVersionOutput(ctx context.Context, stage, binary string) (string, err
 	command.Dir = stage
 	// Do not wait for a descendant that keeps the output open.
 	command.WaitDelay = stagedVersionWaitDelay
+	// Keep only the start of the output, so a noisy launcher cannot grow memory.
+	output := localserver.NewCappedBuffer(4 << 10)
+	command.Stdout = output
 	tree := localserver.NewProbeTree(command)
-	output, err := command.Output()
+	err := command.Run()
 	// Nothing the check started may outlive it: the stage is about to move.
 	tree.Close()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -751,7 +754,7 @@ func stagedVersionOutput(ctx context.Context, stage, binary string) (string, err
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // The launcher itself exited successfully.
 	}
-	return strings.TrimSpace(string(output)), err
+	return strings.TrimSpace(output.String()), err
 }
 
 // stagedPackageVersion reads the version pnpm installed for pkg.

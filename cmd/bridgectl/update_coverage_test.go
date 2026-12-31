@@ -246,6 +246,25 @@ func TestVerifyStagedClaude(t *testing.T) {
 	}
 }
 
+func TestStagedVersionOutputIsCapped(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell command fixture")
+	}
+	stage := t.TempDir()
+	bin := filepath.Join(stage, "node_modules", ".bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nhead -c 1000000 /dev/zero | tr '\\0' x\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	output, err := stagedVersionOutput(context.Background(), stage, "claude")
+	if err != nil || len(output) != 4<<10 {
+		t.Fatalf("output length = %d, %v; want it capped at 4096", len(output), err)
+	}
+}
+
 // childRunning ignores zombies: a killed orphan stays one until PID 1 reaps it.
 func childRunning(pid int) bool {
 	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {

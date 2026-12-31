@@ -395,7 +395,7 @@ func TestProbeOutputIsCapped(t *testing.T) {
 }
 
 func TestCappedBufferKeepsPrefixAndDrains(t *testing.T) {
-	b := &cappedBuffer{limit: 5}
+	b := &CappedBuffer{limit: 5}
 	n, err := b.Write([]byte("abc"))
 	require.NoError(t, err)
 	assert.Equal(t, 3, n)

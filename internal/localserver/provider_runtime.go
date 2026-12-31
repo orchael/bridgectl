@@ -165,7 +165,7 @@ func probeProviderVersion(parent context.Context, path string) error {
 	// Stop waiting for output shortly after the launcher exits or is
 	// killed, even if a descendant still holds the pipes open.
 	cmd.WaitDelay = providerProbeWaitDelay
-	out := &cappedBuffer{limit: maxProbeOutput}
+	out := NewCappedBuffer(maxProbeOutput)
 	cmd.Stdout = out
 	cmd.Stderr = out
 	tree := NewProbeTree(cmd)
@@ -198,16 +198,19 @@ func probeProviderVersion(parent context.Context, path string) error {
 	return nil
 }
 
-// cappedBuffer keeps the first limit bytes written and discards the rest
+// CappedBuffer keeps the first limit bytes written and discards the rest
 // while still reporting every write as successful, so the writer keeps
 // draining the child's output.
-type cappedBuffer struct {
+type CappedBuffer struct {
 	mu    sync.Mutex
 	limit int
 	buf   bytes.Buffer
 }
 
-func (b *cappedBuffer) Write(p []byte) (int, error) {
+// NewCappedBuffer returns a buffer that keeps at most limit bytes.
+func NewCappedBuffer(limit int) *CappedBuffer { return &CappedBuffer{limit: limit} }
+
+func (b *CappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if room := b.limit - b.buf.Len(); room > 0 {
@@ -220,7 +223,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (b *cappedBuffer) String() string {
+func (b *CappedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
