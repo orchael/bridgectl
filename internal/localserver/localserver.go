@@ -33,8 +33,10 @@ import (
 	"github.com/orchael/bridgectl/internal/reposetup"
 	"github.com/orchael/bridgectl/internal/server"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // StateDir returns the bridgectl state directory. It respects the
@@ -1894,7 +1896,31 @@ func discoverTarget(stateDir string) string {
 	return ""
 }
 
+// healthProbeTimeout bounds one health probe. A stopped server refuses the
+// connection at once, so only a live but slow server uses the full time.
+const healthProbeTimeout = 10 * time.Second
+
+// ErrHealthTimeout reports that the recorded server did not answer in time.
+// It says nothing about whether the credentials are valid.
+var ErrHealthTimeout = errors.New("health probe timed out")
+
+// HealthError probes the recorded local server and returns why it failed.
+func HealthError(stateDir string, timeout time.Duration) error {
+	if stateDir == "" {
+		stateDir = StateDir()
+	}
+	target := discoverTarget(stateDir)
+	if target == "" {
+		return errors.New("no reachable server is recorded")
+	}
+	return checkHealth(target, DiscoverMode(stateDir), stateDir, timeout)
+}
+
 func probeHealth(target string, mode ServerMode, stateDir string) bool {
+	return checkHealth(target, mode, stateDir, healthProbeTimeout) == nil
+}
+
+func checkHealth(target string, mode ServerMode, stateDir string, timeout time.Duration) error {
 	var dialOpts []grpc.DialOption
 
 	switch {
@@ -1907,7 +1933,7 @@ func probeHealth(target string, mode ServerMode, stateDir string) bool {
 			ServerName:   DiscoverServerName(stateDir),
 		})
 		if err != nil {
-			return false
+			return err
 		}
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
 	case mode == ModeTLS:
@@ -1917,7 +1943,7 @@ func probeHealth(target string, mode ServerMode, stateDir string) bool {
 			ServerName:   DiscoverServerName(stateDir),
 		})
 		if err != nil {
-			return false
+			return err
 		}
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
 	default:
@@ -1926,14 +1952,17 @@ func probeHealth(target string, mode ServerMode, stateDir string) bool {
 
 	conn, err := grpc.NewClient(target, dialOpts...)
 	if err != nil {
-		return false
+		return err
 	}
 	defer func() { _ = conn.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	client := bridgev1.NewBridgeServiceClient(conn)
 	_, err = client.Health(ctx, &bridgev1.HealthRequest{})
-	return err == nil
+	if status.Code(err) == codes.DeadlineExceeded {
+		return fmt.Errorf("%w after %s", ErrHealthTimeout, timeout)
+	}
+	return err
 }
 
 // providerDef describes a provider that can be auto-detected.

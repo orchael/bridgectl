@@ -38,7 +38,15 @@ var (
 	autoStartSleep                = time.Sleep
 	autoStartDirectCommand        = localServerStartCommand
 	autoStartSecureDiscoveryError = secureServerDiscoveryError
+	secureHealthError             = localserver.HealthError
 )
+
+// autoStartWaitLimit bounds the readiness wait when each probe is slow.
+const autoStartWaitLimit = 15 * time.Second
+
+// errSecureServerRecovered means the recorded server failed discovery but
+// answered the follow-up probe, so it can be used.
+var errSecureServerRecovered = errors.New("secure bridgectl server recovered")
 
 func runSession(dir, providerName, project, projectAlias string, timeout time.Duration, reuse, requireBridge bool, expectedBridgeURL string) error {
 	// Validate terminal before starting a session to avoid orphaning a
@@ -260,7 +268,9 @@ func ensureServer() error {
 		}
 		return waitForAutoStartedServer()
 	}
-	if err := autoStartSecureDiscoveryError(); err != nil {
+	if err := autoStartSecureDiscoveryError(); errors.Is(err, errSecureServerRecovered) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 
@@ -281,14 +291,17 @@ func ensureServer() error {
 }
 
 func waitForAutoStartedServer() error {
-	for i := 0; i < 50; i++ {
+	deadline := time.Now().Add(autoStartWaitLimit)
+	for i := 0; i < 50 && time.Now().Before(deadline); i++ {
 		autoStartSleep(100 * time.Millisecond)
 		target, _ := autoStartDiscoverTarget("")
 		if target != "" {
 			return nil
 		}
 	}
-	if err := autoStartSecureDiscoveryError(); err != nil {
+	if err := autoStartSecureDiscoveryError(); errors.Is(err, errSecureServerRecovered) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	return fmt.Errorf("server did not start within 5s")
@@ -373,7 +386,14 @@ func secureServerDiscoveryError() error {
 	if expired, notAfter := localserver.LocalClientCertExpired(stateDir); expired {
 		return fmt.Errorf("secure bridgectl server is recorded at %s, but the health probe failed: the local-client certificate under %s/certs expired on %s; restart the server (bridgectl server start --listen ...) to reissue it", addr, stateDir, notAfter.Format(time.RFC3339))
 	}
-	return fmt.Errorf("secure bridgectl server is recorded at %s, but the health probe failed; check the user service and credentials under %s/certs", addr, stateDir)
+	err = secureHealthError(stateDir, 2*time.Second)
+	if err == nil {
+		return errSecureServerRecovered
+	}
+	if errors.Is(err, localserver.ErrHealthTimeout) {
+		return fmt.Errorf("secure bridgectl server is recorded at %s, but it did not answer the health probe in time; the machine or server may be overloaded, so check CPU, memory and disk space, then retry", addr)
+	}
+	return fmt.Errorf("secure bridgectl server is recorded at %s, but the health probe failed: %w; check the user service and credentials under %s/certs", addr, err, stateDir)
 }
 
 // runSessionNoTTY runs a session without a terminal, forwarding raw stdin to

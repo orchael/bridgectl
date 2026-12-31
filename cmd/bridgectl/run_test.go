@@ -404,6 +404,49 @@ func TestSecureServerDiscoveryError(t *testing.T) {
 	if strings.Contains(msg, "5s") {
 		t.Fatalf("message should not be generic 5s timeout, got: %s", msg)
 	}
+	if !strings.Contains(msg, "ca bundle") {
+		t.Fatalf("message should include the probe failure, got: %s", msg)
+	}
+}
+
+func TestSecureServerDiscoveryErrorTimeoutDoesNotBlameCredentials(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("BRIDGECTL_STATE_DIR", stateDir)
+	for name, content := range map[string]string{"server.mode": string(localserver.ModeSecure), "server.addr": "[::1]:9445"} {
+		if err := os.WriteFile(filepath.Join(stateDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := secureHealthError
+	t.Cleanup(func() { secureHealthError = old })
+
+	secureHealthError = func(string, time.Duration) error { return localserver.ErrHealthTimeout }
+	err := secureServerDiscoveryError()
+	if err == nil || !strings.Contains(err.Error(), "overloaded") || strings.Contains(err.Error(), "credentials") {
+		t.Fatalf("timeout error = %v", err)
+	}
+
+	secureHealthError = func(string, time.Duration) error { return nil }
+	if err := secureServerDiscoveryError(); !errors.Is(err, errSecureServerRecovered) {
+		t.Fatalf("recovered server error = %v", err)
+	}
+}
+
+func TestEnsureServerUsesRecoveredSecureServer(t *testing.T) {
+	oldOS, oldDiscover, oldSecure, oldDirect := currentGOOS, autoStartDiscoverTarget, autoStartSecureDiscoveryError, autoStartDirectCommand
+	t.Cleanup(func() {
+		currentGOOS, autoStartDiscoverTarget, autoStartSecureDiscoveryError, autoStartDirectCommand = oldOS, oldDiscover, oldSecure, oldDirect
+	})
+	currentGOOS = "darwin"
+	autoStartDiscoverTarget = func(string) (string, localserver.ServerMode) { return "", localserver.ModeLocal }
+	autoStartSecureDiscoveryError = func() error { return errSecureServerRecovered }
+	autoStartDirectCommand = func(string) *exec.Cmd {
+		t.Error("must not start a second server")
+		return exec.Command("true")
+	}
+	if err := ensureServer(); err != nil {
+		t.Fatalf("ensureServer() = %v", err)
+	}
 }
 
 func TestCodexPresetAuthExpiry(t *testing.T) {
