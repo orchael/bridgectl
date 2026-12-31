@@ -168,10 +168,10 @@ func probeProviderVersion(parent context.Context, path string) error {
 	out := &cappedBuffer{limit: maxProbeOutput}
 	cmd.Stdout = out
 	cmd.Stderr = out
-	tree := newProbeTree(cmd)
+	tree := NewProbeTree(cmd)
 	err := cmd.Run()
 	// Whatever the outcome, nothing the probe started may outlive it.
-	tree.close()
+	tree.Close()
 	if err != nil {
 		if ps := cmd.ProcessState; ps != nil && ps.Exited() {
 			// The launcher exited on its own, so its status decides. A

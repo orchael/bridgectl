@@ -4,10 +4,12 @@ package localserver
 
 import "os/exec"
 
-// probeTree is a no-op on Windows, where runtime resolution never probes
+// ProbeTree is a no-op on Windows, where runtime resolution never probes
 // (see runtimeBinaryCandidate).
-type probeTree struct{}
+type ProbeTree struct{}
 
-func newProbeTree(*exec.Cmd) *probeTree { return &probeTree{} }
+// NewProbeTree prepares cmd, which must not have started, for tree cleanup.
+func NewProbeTree(*exec.Cmd) *ProbeTree { return &ProbeTree{} }
 
-func (t *probeTree) close() {}
+// Close does nothing on Windows.
+func (t *ProbeTree) Close() {}

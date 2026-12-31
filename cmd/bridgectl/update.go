@@ -741,7 +741,10 @@ func stagedVersionOutput(ctx context.Context, stage, binary string) (string, err
 	command.Dir = stage
 	// Do not wait for a descendant that keeps the output open.
 	command.WaitDelay = stagedVersionWaitDelay
+	tree := localserver.NewProbeTree(command)
 	output, err := command.Output()
+	// Nothing the check started may outlive it: the stage is about to move.
+	tree.Close()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return "", fmt.Errorf("no answer within %s: %w", stagedVersionTimeout, ctx.Err())
 	}

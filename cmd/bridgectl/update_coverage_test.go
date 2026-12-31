@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -245,6 +246,15 @@ func TestVerifyStagedClaude(t *testing.T) {
 	}
 }
 
+// childRunning ignores zombies: a killed orphan stays one until PID 1 reaps it.
+func childRunning(pid int) bool {
+	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		_, state, _ := strings.Cut(string(stat), ") ")
+		return !strings.HasPrefix(state, "Z")
+	}
+	return processAlive(pid)
+}
+
 func TestStagedVersionOutputIsBounded(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell command fixture")
@@ -253,8 +263,8 @@ func TestStagedVersionOutputIsBounded(t *testing.T) {
 	stagedVersionTimeout, stagedVersionWaitDelay = 2*time.Second, 200*time.Millisecond
 	t.Cleanup(func() { stagedVersionTimeout, stagedVersionWaitDelay = oldTimeout, oldDelay })
 	for _, tt := range []struct{ name, script, wantErr string }{
-		{"hanging launcher", "exec sleep 20", "no answer within"},
-		{"child keeps output open", "sleep 20 &\necho '2.0.0 (Claude Code)'", ""},
+		{"hanging launcher", "sleep 20 &\necho $! > child.pid\nwait", "no answer within"},
+		{"child keeps output open", "sleep 20 &\necho $! > child.pid\necho '2.0.0 (Claude Code)'", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			stage := t.TempDir()
@@ -272,6 +282,19 @@ func TestStagedVersionOutputIsBounded(t *testing.T) {
 			}
 			if elapsed := time.Since(start); elapsed > 10*time.Second {
 				t.Fatalf("version check took %s", elapsed)
+			}
+			data, err := os.ReadFile(filepath.Join(stage, "child.pid"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(3 * time.Second); childRunning(pid); time.Sleep(50 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("child %d survived the version check", pid)
+				}
 			}
 		})
 	}
