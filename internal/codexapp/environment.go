@@ -13,6 +13,24 @@ import (
 	"github.com/orchael/bridgectl/internal/bridge"
 )
 
+// The desktop opt-in is stricter than the legacy DEV switch: every
+// command must have a live verified executor, even below the summary cap.
+// An explicit setting (including 0 or a typo) supersedes the DEV switch.
+const verifiedReviewEnv = "BRIDGECTL_VERIFIED_CODEX_APPROVALS"
+
+func verifiedReviewOnly() bool {
+	return os.Getenv(verifiedReviewEnv) == "1"
+}
+
+// RemoteReviewEnabled selects the peer verification path. It never grants a
+// decision. Read this only from the daemon, never from project or child env.
+func RemoteReviewEnabled() bool {
+	if v, set := os.LookupEnv(verifiedReviewEnv); set {
+		return v == "1"
+	}
+	return os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1"
+}
+
 // Only the native Unix dial path can supply a production liveness check.
 type peerProof struct {
 	live   func() bool
@@ -41,7 +59,7 @@ func (c *ResponseClient) recordTurnLocked(p rpcResult, turn string) {
 }
 
 func (c *ResponseClient) currentOwnerLocked(t *ownerTurn) bool {
-	return os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" && c.liveOwnerLocked(t)
+	return RemoteReviewEnabled() && c.liveOwnerLocked(t)
 }
 func (c *ResponseClient) liveOwnerLocked(t *ownerTurn) bool {
 	return t != nil && t == c.acknowledged && !c.closed && !c.journalFailed && c.conn != nil && c.conn == t.owner &&
@@ -55,7 +73,7 @@ func (c *ResponseClient) reviewReasonLocked(env envelope, p commandApprovalParam
 	c.deferred = nil
 	reason := exactApprovalReason(env, p)
 	if nullOrAbsent(p.EnvironmentID) {
-		if reason == "" && (len(approvalSummary(p)) > summaryCap || c.peer.live != nil) {
+		if reason == "" && (verifiedReviewOnly() || len(approvalSummary(p)) > summaryCap || c.peer.live != nil) {
 			return "environment_missing"
 		}
 		return reason
@@ -68,7 +86,7 @@ func (c *ResponseClient) reviewReasonLocked(env envelope, p commandApprovalParam
 	if string(p.EnvironmentID) != `"local"` {
 		return "environment_not_local"
 	}
-	if os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") != "1" {
+	if !RemoteReviewEnabled() {
 		return "experimental_disabled"
 	}
 	if c.peer.live == nil {

@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"os"
 	"strings"
 
 	"github.com/coder/websocket"
@@ -30,7 +29,7 @@ func dialOwner(ctx context.Context, endpoint string, direct bool) (*websocket.Co
 		return nil, peerProof{}, fmt.Errorf("codex app-server requires an absolute Unix socket path")
 	}
 	var verify func(net.Conn) peerProof
-	if direct || os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") == "1" {
+	if direct || RemoteReviewEnabled() {
 		var err error
 		verify, err = preparePeer(ctx, path)
 		if err != nil {

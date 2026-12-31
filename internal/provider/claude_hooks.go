@@ -49,8 +49,14 @@ func (p *ClaudeHooksProvider) BuildCommand(ctx context.Context, cfg bridge.Sessi
 	}
 	observerCtx, cancel := context.WithCancel(ctx)
 	blockOnFailure := claudeVersionAtLeast(ctx, cmd, 295)
-	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{RemoteApproval: claudeRemoteApprovalEnabled(), DisableSuggestions: true, TranscriptProject: claudeTranscriptProject(cmd),
-		EnableInterrupt: claudeSupportsInterrupt(ctx, cmd), BlockPromptFailure: blockOnFailure})
+	o, err := claudehooks.NewWithOptions(observerCtx, executable, claudehooks.Options{
+		RemoteApproval:     claudeRemoteApprovalEnabled(),
+		ExactApprovals:     os.Getenv("BRIDGECTL_CLAUDE_EXACT_APPROVALS") == "1",
+		DisableSuggestions: true,
+		TranscriptProject:  claudeTranscriptProject(cmd),
+		EnableInterrupt:    claudeSupportsInterrupt(ctx, cmd),
+		BlockPromptFailure: blockOnFailure,
+	})
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("claude session hooks: %w", err)
@@ -203,8 +209,7 @@ func (p *ClaudeHooksProvider) DecideApproval(ctx context.Context, sessionID, pen
 	return o.DecideContext(ctx, pendingID, decision)
 }
 
-// Legacy hook approvals remain available through the interactive API, but the
-// hook cannot bind a decision to a typed exact request in agent control v1.
+// The live hook supports exact decisions independently of the legacy summary.
 func (p *ClaudeHooksProvider) AgentControlCapabilities(sessionID string) bridge.AgentControlCapabilities {
 	p.mu.Lock()
 	o := p.sessions[sessionID]
@@ -263,19 +268,7 @@ func (p *ClaudeHooksProvider) DecideExactApproval(ctx context.Context, sessionID
 	if o == nil || !o.RemoteApprovalEnabled {
 		return bridge.ErrRemoteResponseUnsupported
 	}
-	pending := o.PendingExact(sessionID)
-	if pending == nil || pending.ID != requestID || pending.Revision != revision || pending.Digest != digest ||
-		(!pending.ExpiresAt.IsZero() && !pending.ExpiresAt.After(time.Now())) {
-		return bridge.ErrStaleAgentRequest
-	}
-	switch decision {
-	case "approve_once":
-		return o.DecideContext(ctx, requestID, "accept")
-	case "reject":
-		return o.DecideContext(ctx, requestID, "cancel")
-	default:
-		return bridge.ErrInvalidResponse
-	}
+	return o.DecideExactApproval(ctx, sessionID, requestID, revision, digest, decision)
 }
 
 func (p *ClaudeHooksProvider) ObserveTerminal(snapshot bridge.TerminalSnapshot) bridge.TerminalObservation {

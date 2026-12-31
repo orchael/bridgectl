@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -188,6 +187,9 @@ func approvalKind(method string) bridge.PendingRequestKind {
 	}
 }
 func approvalSupported(env envelope, p commandApprovalParams) bool {
+	if verifiedReviewOnly() {
+		return false // a summary cannot carry the verified peer and turn binding
+	}
 	if env.Method != methodItemCommandExecApproval || len(env.ID) == 0 || p.ThreadID == "" || p.TurnID == "" || p.ItemID == "" || strings.TrimSpace(p.Cwd) == "" || bridge.ValidateResponse(p.Command) != nil || !knownApprovalFields(env.Params) {
 		return false
 	}
@@ -234,7 +236,7 @@ func exactReviewReason(env envelope, p commandApprovalParams, owner *ownerTurn) 
 	if reason := validateExactReview(env, p, owner); reason != "" {
 		return reason
 	}
-	if len(approvalSummary(p)) > summaryCap && os.Getenv("BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS") != "1" {
+	if len(approvalSummary(p)) > summaryCap && !RemoteReviewEnabled() {
 		return "experimental_disabled"
 	}
 	return ""

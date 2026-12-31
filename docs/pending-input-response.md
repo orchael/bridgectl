@@ -132,9 +132,57 @@ A supplied environment must pass the executor checks below. An omitted `kind` de
 local. The current schema requires integer `startedAtMs`. Older requests
 may omit it. A supplied timestamp must be a positive int64.
 
-#### Verified local executor for experimental exact review
+#### Desktop review rollout
 
-The experimental path accepts a local designation only from a verified
+These settings require a build containing this change. They are off by
+default and have no effect in v1.14.1 or v1.14.2. A capable provider can
+still decline a specific request. Neither setting authorizes a command.
+
+Use a managed, single-tenant Linux amd64 test desktop with a private
+persistent session database, an approved project and authenticated
+providers. Use the managed interactive Claude hooks and structured Codex
+app-server adapters. Omit the transport override. Pin the Codex executable
+as described below. For an isolated acceptance desktop only, set the
+following in the **daemon** user service drop-in.
+
+```ini
+[Service]
+UnsetEnvironment=BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS
+Environment=BRIDGECTL_VERIFIED_CODEX_APPROVALS=1
+Environment=BRIDGECTL_CLAUDE_EXACT_APPROVALS=1
+```
+
+Drain sessions, reload the user service manager, restart bridgectl and
+create fresh sessions. Reacquire the controller lease after a reconnect
+and read the current request again. Never replay a decision against a
+replacement request. For rollback remove the drop-in, ensure neither
+switch nor the experimental flag comes from an environment file, then
+drain, reload, restart and recreate sessions. Keep this off production
+until a native canary has demonstrated one-time decisions, acknowledgement,
+denial and recovery. Never enable unprotected mode or auto-answer requests.
+
+* Codex verified mode requires the local peer proof for short and long
+  commands alike. Missing executor evidence cannot fall back to the short
+  summary. An explicit setting overrides the older DEV flag. Only the
+  literal value `1` selects verified mode. Do not use the local review
+  console concurrently with remote Codex review.
+* Claude interactive mode can offer exact review above 200 bytes for a
+  top-level Bash command with only command and optional description.
+  The single-line command, absolute working directory and description
+  limits are 8192, 2048 and 512 bytes respectively. Unsupported options,
+  ambiguous inputs and sensitive details stay local, even for short labels.
+  `BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` still overrides the opt-in.
+  A hook write receipt proves delivery only. Check native execution or
+  denial separately. Claude SDK mode cannot answer approvals.
+* Neither Bridge enrollment nor a controller lease delegates review.
+  Routine activity must fit an existing sandbox or separately authorized
+  connector. A command prefix, including `git` or `gh`, cannot establish
+  that the operation is safe. Sensitive approvals still require review
+  of the complete request and explicit consent for that one decision.
+
+#### Verified local executor for exact review
+
+The verified path accepts a local designation only from a verified
 Linux amd64 app-server peer. Codex 0.174.0 reserves the built-in local
 executor, rejects remote registrations under that designation, and copies
 the prepared command's environment into its approval. See the pinned
@@ -160,7 +208,7 @@ the bundle digest `9911ebf167543796fe2cc6e97b87efc84217174f4c8b1c15021a83781ea88
 and review the executor contract before changing the pin.
 
 The default repo DEV configuration uses the package dependency (0.175.0),
-which intentionally fails this experimental 0.174.0 pin. For an isolated
+which intentionally fails this 0.174.0 pin. For an isolated
 Linux amd64 verification environment only, use
 [`bridge-codex174.yaml`](../internal/codexapp/testdata/bridge-codex174.yaml)
 as the private state directory's `bridge.yaml`. Use a disposable container
@@ -205,9 +253,9 @@ still required before enabling this as an operational acceptance path.
 Long exact approvals are therefore disabled by default. Only an isolated
 development daemon may set `BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` for
 the human-reviewed acceptance cycle; installed services keep the flag unset.
-An eligible request with the flag unset reports `experimental_disabled` and
+A local command (even a short one) with both gates closed reports `experimental_disabled` and
 offers no exact remote decision. The short legacy path retains its own
-summary-bound checks.
+summary-bound checks outside verified mode.
 
 `Supervisor.DecideApproval` takes the session lock like input responses, but
 since 2026-11 it no longer requires the writer slot to be free. A structured
