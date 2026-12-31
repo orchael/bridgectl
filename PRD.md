@@ -762,8 +762,8 @@ a stale `PATH`).
 - At server startup, a provider whose `binary` is a bare command name (built-in
   auto-detected providers and config providers alike) resolves to
   `<runtime dir>/node_modules/.bin/<binary>` when that file exists, is
-  executable, and either answers `--version` successfully or is still running
-  when the 3-second probe timeout kills it. The server then launches that
+  executable, and either answers `--version` successfully or, when `PATH` has
+  no copy, is still running when the 3-second probe timeout kills it. The server then launches that
   absolute path for health checks and sessions.
 - Probes run in parallel, use the credential-free version-probe environment,
   keep at most 4 KiB of output, and run in their own process group that is
@@ -783,10 +783,11 @@ a stale `PATH`).
   postinstall never ran), the server logs a warning naming the runtime path and
   falls back to `PATH`, so a broken runtime never removes a provider that works
   from `PATH`.
-- A runtime copy that times out is slow, not broken: a cold start on a loaded
-  machine (for example at login, when the launch agent starts) can take longer
-  than the probe allows. The server logs a warning and still uses the runtime
-  copy, so a slow start never hides a provider until the next restart. A probe
+- A runtime copy that times out is unverified: a cold start on a loaded machine
+  (for example at login, when the launch agent starts) can make a working copy
+  slow, but can also hide a broken one. The server logs a warning and uses the
+  `PATH` copy when there is one. Otherwise it still uses the runtime copy, so a
+  slow start never hides a provider until the next restart. A probe
   stopped because its caller cancelled is treated as a failure.
 - The launcher's own exit status decides the probe: a launcher that exits 0 is
   accepted even if a descendant keeps its output open, and one that exits
@@ -796,6 +797,10 @@ a stale `PATH`).
 - Resolution happens once per server start; updating the runtime still requires
   a daemon restart, as `update agents` already documents.
 - `bridgectl provider list` without a running server uses the same resolution.
+- `bridgectl update agents` allows the Claude Code postinstall whenever Claude is
+  being installed or is already in the runtime, because every update reinstalls
+  the whole runtime. It runs the new Claude's `--version` before replacing the
+  live runtime, so an install without its native binary is rejected.
 
 Acceptance criteria:
 
@@ -807,8 +812,8 @@ Acceptance criteria:
 - A configured `runtime.provider_root` takes precedence over the default
   directory.
 - A runtime binary that hangs on `--version` does not delay startup past the
-  auto-start deadline, and the server still launches the runtime copy, logging
-  that it was slow.
+  auto-start deadline. The server logs that it was slow and launches the `PATH`
+  copy, or the runtime copy when `PATH` has none.
 
 ---
 

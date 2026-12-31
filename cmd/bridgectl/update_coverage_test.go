@@ -55,7 +55,7 @@ func TestUpdateAgentsAllUsesRequestedAndLatestVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	argsPath := filepath.Join(root, "pnpm-args")
-	script := "#!/bin/sh\nprintf '%s\n' \"$@\" > \"$AGENT_ARGS_PATH\"\n/bin/mkdir -p node_modules/.bin\nfor agent in claude codex; do printf ready > node_modules/.bin/$agent; done\nprintf '#!/bin/sh\necho \"opencode v3.1.0\"\n' > node_modules/.bin/opencode\n/bin/chmod +x node_modules/.bin/opencode\nprintf lock > pnpm-lock.yaml\n"
+	script := "#!/bin/sh\nprintf '%s\n' \"$@\" > \"$AGENT_ARGS_PATH\"\n/bin/mkdir -p node_modules/.bin\nprintf ready > node_modules/.bin/codex\nprintf '#!/bin/sh\necho \"2.0.0 (Claude Code)\"\n' > node_modules/.bin/claude\n/bin/chmod +x node_modules/.bin/claude\nprintf '#!/bin/sh\necho \"opencode v3.1.0\"\n' > node_modules/.bin/opencode\n/bin/chmod +x node_modules/.bin/opencode\nprintf lock > pnpm-lock.yaml\n"
 	if err := os.WriteFile(filepath.Join(bin, "corepack"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +82,9 @@ func TestUpdateAgentsAllUsesRequestedAndLatestVersions(t *testing.T) {
 	}
 	if !strings.Contains(string(args), "--allow-build=@opencode/cli\n") {
 		t.Errorf("missing OpenCode native postinstall allowance in pnpm args %q", args)
+	}
+	if !strings.Contains(string(args), "--allow-build=@anthropic-ai/claude-code\n") {
+		t.Errorf("missing Claude native postinstall allowance in pnpm args %q", args)
 	}
 	for _, name := range []string{"claude", "codex", "opencode"} {
 		if _, err := os.Stat(filepath.Join(live, "node_modules", ".bin", name)); err != nil {
@@ -146,6 +149,77 @@ printf lock > pnpm-lock.yaml
 	}
 	if err := verifyStagedOpenCode(context.Background(), live, "2.4.5"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestUpdateAgentsKeepsClaudeBuildPermission covers an update of another agent:
+// the fresh stage reinstalls Claude, so its postinstall must still be allowed.
+func TestUpdateAgentsKeepsClaudeBuildPermission(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell command fixture")
+	}
+	for _, hasClaude := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hasClaude=%t", hasClaude), func(t *testing.T) {
+			root := t.TempDir()
+			live, bin := filepath.Join(root, "runtime"), filepath.Join(root, "bin")
+			for _, dir := range []string{live, bin} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifest := `{"private":true}`
+			if hasClaude {
+				manifest = `{"private":true,"dependencies":{"@anthropic-ai/claude-code":"2.0.0"}}`
+			}
+			if err := os.WriteFile(filepath.Join(live, "package.json"), []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			argsPath := filepath.Join(root, "pnpm-args")
+			script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$AGENT_ARGS_PATH\"\n/bin/mkdir -p node_modules/.bin\nprintf ready > node_modules/.bin/codex\nprintf lock > pnpm-lock.yaml\n"
+			if err := os.WriteFile(filepath.Join(bin, "corepack"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			t.Setenv("AGENT_ARGS_PATH", argsPath)
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			if err := installAgentPackages(cmd, live, []string{"codex"}, []string{"@openai/codex@1.4.0"}); err != nil {
+				t.Fatal(err)
+			}
+			args, err := os.ReadFile(argsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(args), "--allow-build=@anthropic-ai/claude-code\n"); got != hasClaude {
+				t.Fatalf("Claude postinstall allowed = %t, want %t; args %q", got, hasClaude, args)
+			}
+		})
+	}
+}
+
+func TestVerifyStagedClaude(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell command fixture")
+	}
+	for _, tt := range []struct{ name, script, wantErr string }{
+		{"working", "echo '2.0.0 (Claude Code)'", ""},
+		{"postinstall skipped", "echo 'claude native binary not installed' >&2; exit 1", "run staged Claude"},
+		{"wrong version", "echo '1.9.0 (Claude Code)'", "want"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stage := t.TempDir()
+			bin := filepath.Join(stage, "node_modules", ".bin")
+			if err := os.MkdirAll(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := verifyStagedClaude(context.Background(), stage, "2.0.0")
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("verifyStagedClaude() = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 

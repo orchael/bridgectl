@@ -299,7 +299,7 @@ func TestStartWithSlowRuntimeBinariesUsesThemWithinAutoStartDeadline(t *testing.
 		script := "#!/bin/sh\n" + shellQuote(sleepPath) + " 60\n"
 		require.NoError(t, os.WriteFile(filepath.Join(runtimeDir, name), []byte(script), 0o755))
 	}
-	// A working PATH copy must not win over a runtime copy that is merely slow.
+	// Only opencode has a PATH copy, so only opencode falls back.
 	pathDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(pathDir, "opencode"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	t.Setenv("PATH", pathDir)
@@ -321,12 +321,17 @@ func TestStartWithSlowRuntimeBinariesUsesThemWithinAutoStartDeadline(t *testing.
 	require.NoError(t, err)
 	cmd, err := oc.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(runtimeDir, "opencode"), cmd.Path, "a slow runtime copy must still be launched")
+	assert.Equal(t, filepath.Join(pathDir, "opencode"), cmd.Path, "a PATH copy must win over an unverified runtime copy")
+	cl, err := srv.registry.Get("claude")
+	require.NoError(t, err)
+	cmd, err = cl.BuildCommand(context.Background(), bridge.SessionConfig{RepoPath: t.TempDir()})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(runtimeDir, "claude"), cmd.Path, "a slow runtime copy must launch when PATH has none")
 }
 
 // TestProviderBinaryResolverUsesSlowRuntimeBinary covers a cold start on a
-// loaded machine: a runtime launcher that exists but answers --version after
-// the probe timeout is still the copy to launch, not a reason to fall back.
+// loaded machine: a runtime launcher that answers --version after the probe
+// timeout is launched when PATH has no copy, and yields to PATH when it does.
 func TestProviderBinaryResolverUsesSlowRuntimeBinary(t *testing.T) {
 	skipWithoutShellFixtures(t)
 	sleepPath, err := exec.LookPath("sleep")
@@ -336,6 +341,8 @@ func TestProviderBinaryResolverUsesSlowRuntimeBinary(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	slow := filepath.Join(dir, "codex")
 	require.NoError(t, os.WriteFile(slow, []byte("#!/bin/sh\n"+shellQuote(sleepPath)+" 60\n"), 0o755))
+	pathDir := t.TempDir()
+	t.Setenv("PATH", pathDir)
 	orig := providerVersionProbeTimeout
 	providerVersionProbeTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { providerVersionProbeTimeout = orig })
@@ -345,6 +352,12 @@ func TestProviderBinaryResolverUsesSlowRuntimeBinary(t *testing.T) {
 	assert.Equal(t, slow, r.resolve(context.Background(), "codex"))
 	assert.Contains(t, logs.String(), "provider runtime binary was slow to answer its version check; using it anyway")
 	assert.NotContains(t, logs.String(), "using PATH instead")
+
+	require.NoError(t, os.WriteFile(filepath.Join(pathDir, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	logs.Reset()
+	r = newProviderBinaryResolver(root, slog.New(slog.NewTextHandler(&logs, nil)))
+	assert.Equal(t, "codex", r.resolve(context.Background(), "codex"))
+	assert.Contains(t, logs.String(), "was slow to answer its version check; using PATH instead")
 }
 
 // TestProviderBinaryResolverFallsBackWhenCallerCancels keeps the timeout

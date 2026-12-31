@@ -73,8 +73,9 @@ func (r *providerBinaryResolver) warm(ctx context.Context, binaries []string) {
 }
 
 // resolve returns the absolute runtime path for a bare binary name when the
-// runtime copy exists and answers --version. Otherwise it returns binary
-// unchanged so the caller keeps its PATH lookup. Paths (absolute or
+// runtime copy exists and answers --version, or is slow to answer and PATH has
+// no copy. Otherwise it returns binary unchanged so the caller keeps its PATH
+// lookup. Paths (absolute or
 // relative) are never rewritten.
 func (r *providerBinaryResolver) resolve(ctx context.Context, binary string) string {
 	if r == nil || r.root == "" || binary == "" || strings.ContainsAny(binary, `/\`) {
@@ -94,10 +95,17 @@ func (r *providerBinaryResolver) resolve(ctx context.Context, binary string) str
 		}
 		err := probeProviderVersion(ctx, candidate)
 		if errors.Is(err, errProbeTimedOut) {
-			// The launcher exists and is still running: on a cold start or
-			// a loaded machine a working CLI can take longer than the
-			// probe allows. Falling back would hide a usable provider until
-			// the next restart, so launch the runtime copy anyway.
+			// A loaded machine can make a working CLI slow, but it can also
+			// hide a broken install. Prefer a copy on PATH when there is
+			// one; otherwise launch the runtime copy, so a slow start never
+			// hides a provider until the next restart.
+			if pathCopy, lookErr := exec.LookPath(binary); lookErr == nil {
+				if r.logger != nil {
+					r.logger.Warn("provider runtime binary was slow to answer its version check; using PATH instead",
+						"binary", binary, "runtime_path", candidate, "path_copy", pathCopy, "timeout", providerVersionProbeTimeout)
+				}
+				return
+			}
 			if r.logger != nil {
 				r.logger.Warn("provider runtime binary was slow to answer its version check; using it anyway",
 					"binary", binary, "runtime_path", candidate, "timeout", providerVersionProbeTimeout)

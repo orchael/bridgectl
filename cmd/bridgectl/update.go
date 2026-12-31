@@ -696,7 +696,33 @@ func removeLegacyOpenCodePackage(manifestPath string) error {
 }
 
 func verifyStagedOpenCode(ctx context.Context, stage, expected string) error {
-	path := filepath.Join(stage, "node_modules", ".bin", "opencode")
+	output, err := stagedVersionOutput(ctx, stage, "opencode")
+	if err != nil {
+		return fmt.Errorf("run staged OpenCode --version: %w", err)
+	}
+	version := strings.TrimPrefix(strings.TrimPrefix(output, "opencode "), "v")
+	if version != expected {
+		return fmt.Errorf("staged OpenCode version %q, want %q", version, expected)
+	}
+	return nil
+}
+
+// verifyStagedClaude rejects an install whose postinstall did not run: its
+// launcher exists but only prints an error.
+func verifyStagedClaude(ctx context.Context, stage, expected string) error {
+	output, err := stagedVersionOutput(ctx, stage, "claude")
+	if err != nil {
+		return fmt.Errorf("run staged Claude --version: %w", err)
+	}
+	version, _, _ := strings.Cut(output, " ")
+	if version != expected {
+		return fmt.Errorf("staged Claude version %q, want %q", version, expected)
+	}
+	return nil
+}
+
+func stagedVersionOutput(ctx context.Context, stage, binary string) (string, error) {
+	path := filepath.Join(stage, "node_modules", ".bin", binary)
 	var command *exec.Cmd
 	if runtime.GOOS == "windows" {
 		command = exec.CommandContext(ctx, "cmd", "/c", path+".cmd", "--version")
@@ -705,16 +731,33 @@ func verifyStagedOpenCode(ctx context.Context, stage, expected string) error {
 	}
 	command.Dir = stage
 	output, err := command.Output()
+	return strings.TrimSpace(string(output)), err
+}
+
+// runtimeHasPackage reports whether the staged manifest already lists pkg.
+func runtimeHasPackage(manifestPath, pkg string) (bool, error) {
+	data, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return fmt.Errorf("run staged OpenCode --version: %w", err)
+		return false, err
 	}
-	version := strings.TrimSpace(string(output))
-	version = strings.TrimPrefix(version, "opencode ")
-	version = strings.TrimPrefix(version, "v")
-	if version != expected {
-		return fmt.Errorf("staged OpenCode version %q, want %q", version, expected)
+	var manifest struct {
+		Dependencies map[string]json.RawMessage `json:"dependencies"`
 	}
-	return nil
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return false, fmt.Errorf("parse provider runtime manifest: %w", err)
+	}
+	_, ok := manifest.Dependencies[pkg]
+	return ok, nil
+}
+
+// requestedVersion returns the version of pkg in "name@version" specs.
+func requestedVersion(packages []string, pkg string) string {
+	for _, spec := range packages {
+		if version, ok := strings.CutPrefix(spec, pkg+"@"); ok {
+			return version
+		}
+	}
+	return ""
 }
 
 func installAgentPackages(cmd *cobra.Command, runtimeDir string, selected []string, packages []string) error {
@@ -764,6 +807,16 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 		}
 	}
 	installArgs := []string{"pnpm", "add", "--save-exact", "--prod"}
+	// Claude Code links its native executable in postinstall. The stage starts
+	// without node_modules, so any update reinstalls an existing Claude too.
+	claudePackage := agentPackages["claude"]
+	allowClaude, err := runtimeHasPackage(filepath.Join(stage, "package.json"), claudePackage)
+	if err != nil {
+		return err
+	}
+	if allowClaude || requestedVersion(packages, claudePackage) != "" {
+		installArgs = append(installArgs, "--allow-build="+claudePackage)
+	}
 	for _, name := range selected {
 		if name == "opencode" {
 			// OpenCode v2 selects its native executable in postinstall.
@@ -794,15 +847,13 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 				return fmt.Errorf("staged %s binary: %w", name, cmdErr)
 			}
 		}
-		if name == "opencode" {
-			const prefix = "@opencode/cli@"
-			var expected string
-			for _, pkg := range packages {
-				if strings.HasPrefix(pkg, prefix) {
-					expected = strings.TrimPrefix(pkg, prefix)
-					break
-				}
+		if name == "claude" {
+			if err := verifyStagedClaude(cmd.Context(), stage, requestedVersion(packages, claudePackage)); err != nil {
+				return err
 			}
+		}
+		if name == "opencode" {
+			expected := requestedVersion(packages, agentPackages[name])
 			if expected == "" {
 				return errors.New("missing requested OpenCode version")
 			}
