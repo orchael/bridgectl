@@ -696,7 +696,42 @@ func removeLegacyOpenCodePackage(manifestPath string) error {
 }
 
 func verifyStagedOpenCode(ctx context.Context, stage, expected string) error {
-	path := filepath.Join(stage, "node_modules", ".bin", "opencode")
+	output, err := stagedVersionOutput(ctx, stage, "opencode")
+	if err != nil {
+		return fmt.Errorf("run staged OpenCode --version: %w", err)
+	}
+	version := strings.TrimPrefix(strings.TrimPrefix(output, "opencode "), "v")
+	if version != expected {
+		return fmt.Errorf("staged OpenCode version %q, want %q", version, expected)
+	}
+	return nil
+}
+
+// verifyStagedClaude rejects an install whose postinstall did not run: its
+// launcher exists but only prints an error.
+func verifyStagedClaude(ctx context.Context, stage, expected string) error {
+	output, err := stagedVersionOutput(ctx, stage, "claude")
+	if err != nil {
+		return fmt.Errorf("run staged Claude --version: %w", err)
+	}
+	version, _, _ := strings.Cut(output, " ")
+	if version != expected {
+		return fmt.Errorf("staged Claude version %q, want %q", version, expected)
+	}
+	return nil
+}
+
+// stagedVersionTimeout and stagedVersionWaitDelay bound a staged CLI's version
+// check, which runs while the runtime update lock is held.
+var (
+	stagedVersionTimeout   = 30 * time.Second
+	stagedVersionWaitDelay = 2 * time.Second
+)
+
+func stagedVersionOutput(ctx context.Context, stage, binary string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, stagedVersionTimeout)
+	defer cancel()
+	path := filepath.Join(stage, "node_modules", ".bin", binary)
 	var command *exec.Cmd
 	if runtime.GOOS == "windows" {
 		command = exec.CommandContext(ctx, "cmd", "/c", path+".cmd", "--version")
@@ -704,17 +739,63 @@ func verifyStagedOpenCode(ctx context.Context, stage, expected string) error {
 		command = exec.CommandContext(ctx, path, "--version")
 	}
 	command.Dir = stage
-	output, err := command.Output()
+	// Do not wait for a descendant that keeps the output open.
+	command.WaitDelay = stagedVersionWaitDelay
+	// Keep only the start of the output, so a noisy launcher cannot grow memory.
+	output := localserver.NewCappedBuffer(4 << 10)
+	command.Stdout = output
+	tree := localserver.NewProbeTree(command)
+	err := command.Run()
+	// Nothing the check started may outlive it: the stage is about to move.
+	tree.Close()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", fmt.Errorf("no answer within %s: %w", stagedVersionTimeout, ctx.Err())
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // The launcher itself exited successfully.
+	}
+	return strings.TrimSpace(output.String()), err
+}
+
+// stagedPackageVersion reads the version pnpm installed for pkg.
+func stagedPackageVersion(stage, pkg string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(stage, "node_modules", filepath.FromSlash(pkg), "package.json"))
 	if err != nil {
-		return fmt.Errorf("run staged OpenCode --version: %w", err)
+		return "", err
 	}
-	version := strings.TrimSpace(string(output))
-	version = strings.TrimPrefix(version, "opencode ")
-	version = strings.TrimPrefix(version, "v")
-	if version != expected {
-		return fmt.Errorf("staged OpenCode version %q, want %q", version, expected)
+	var manifest struct {
+		Version string `json:"version"`
 	}
-	return nil
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return "", fmt.Errorf("parse %s package.json: %w", pkg, err)
+	}
+	return manifest.Version, nil
+}
+
+// runtimeHasPackage reports whether the staged manifest already lists pkg.
+func runtimeHasPackage(manifestPath, pkg string) (bool, error) {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return false, err
+	}
+	var manifest struct {
+		Dependencies map[string]json.RawMessage `json:"dependencies"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return false, fmt.Errorf("parse provider runtime manifest: %w", err)
+	}
+	_, ok := manifest.Dependencies[pkg]
+	return ok, nil
+}
+
+// requestedVersion returns the version of pkg in "name@version" specs.
+func requestedVersion(packages []string, pkg string) string {
+	for _, spec := range packages {
+		if version, ok := strings.CutPrefix(spec, pkg+"@"); ok {
+			return version
+		}
+	}
+	return ""
 }
 
 func installAgentPackages(cmd *cobra.Command, runtimeDir string, selected []string, packages []string) error {
@@ -764,6 +845,17 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 		}
 	}
 	installArgs := []string{"pnpm", "add", "--save-exact", "--prod"}
+	// Claude Code links its native executable in postinstall. The stage starts
+	// without node_modules, so any update reinstalls an existing Claude too.
+	claudePackage := agentPackages["claude"]
+	hasClaude, err := runtimeHasPackage(filepath.Join(stage, "package.json"), claudePackage)
+	if err != nil {
+		return err
+	}
+	claudeVersion := requestedVersion(packages, claudePackage)
+	if hasClaude || claudeVersion != "" {
+		installArgs = append(installArgs, "--allow-build="+claudePackage)
+	}
 	for _, name := range selected {
 		if name == "opencode" {
 			// OpenCode v2 selects its native executable in postinstall.
@@ -795,20 +887,23 @@ func installAgentPackagesLocked(cmd *cobra.Command, runtimeDir string, selected 
 			}
 		}
 		if name == "opencode" {
-			const prefix = "@opencode/cli@"
-			var expected string
-			for _, pkg := range packages {
-				if strings.HasPrefix(pkg, prefix) {
-					expected = strings.TrimPrefix(pkg, prefix)
-					break
-				}
-			}
+			expected := requestedVersion(packages, agentPackages[name])
 			if expected == "" {
 				return errors.New("missing requested OpenCode version")
 			}
 			if err := verifyStagedOpenCode(cmd.Context(), stage, expected); err != nil {
 				return err
 			}
+		}
+	}
+	if hasClaude || claudeVersion != "" {
+		if claudeVersion == "" {
+			if claudeVersion, err = stagedPackageVersion(stage, claudePackage); err != nil {
+				return fmt.Errorf("inspect reinstalled Claude: %w", err)
+			}
+		}
+		if err := verifyStagedClaude(cmd.Context(), stage, claudeVersion); err != nil {
+			return err
 		}
 	}
 	return swapAgentRuntime(runtimeDir, stage)
