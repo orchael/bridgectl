@@ -433,7 +433,7 @@ func TestStateDirEnvOverride(t *testing.T) {
 	assert.Equal(t, dir, StateDir())
 }
 
-// TestDiscoverTargetAddrFile verifies that discoverTarget picks up a TCP
+// TestDiscoverTargetAddrFile verifies that ProbeTarget picks up a TCP
 // addr-file when no unix socket exists.
 func TestDiscoverTargetAddrFileFallback(t *testing.T) {
 	dir := t.TempDir()
@@ -441,12 +441,12 @@ func TestDiscoverTargetAddrFileFallback(t *testing.T) {
 	srv := startLocalServer(t, Config{StateDir: dir})
 	require.NotNil(t, srv)
 
-	// Remove the unix socket so discoverTarget falls back to addr file.
+	// Remove the unix socket so ProbeTarget falls back to addr file.
 	_ = os.Remove(filepath.Join(dir, "server.sock"))
 
-	target := discoverTarget(dir, time.Time{})
+	target, _ := ProbeTarget(dir, time.Time{})
 	// On Linux/macOS the addr file holds the socket path; after removing the
-	// socket file, probeHealth will fail and discoverTarget returns "".
+	// socket file, probeHealth will fail and ProbeTarget returns "".
 	// That's the correct behaviour: no socket = not reachable.
 	_ = target // just confirm no panic
 }
@@ -534,7 +534,7 @@ func TestDiscoverTargetWaitsForSlowSecureServer(t *testing.T) {
 	assert.Equal(t, ModeSecure, mode)
 }
 
-func TestDiscoverTargetBeforeHonorsDeadline(t *testing.T) {
+func TestProbeTargetHonorsDeadline(t *testing.T) {
 	dir := t.TempDir()
 	srv, err := Start(Config{StateDir: dir, ListenAddr: "127.0.0.1:0"})
 	require.NoError(t, err)
@@ -542,13 +542,14 @@ func TestDiscoverTargetBeforeHonorsDeadline(t *testing.T) {
 	delaySecureServer(t, dir, 5*time.Second)
 
 	start := time.Now()
-	target, _ := DiscoverTargetBefore(dir, start.Add(500*time.Millisecond))
+	target, err := ProbeTarget(dir, start.Add(500*time.Millisecond))
 	assert.Empty(t, target)
+	assert.ErrorIs(t, err, ErrHealthTimeout)
 	assert.Less(t, time.Since(start), 4*time.Second)
 }
 
 // An empty address must not fall through to probing a leftover local socket.
-func TestSecureHealthErrorEmptyAddr(t *testing.T) {
+func TestProbeTargetSecureEmptyAddr(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.mode"), []byte(string(ModeSecure)), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.addr"), nil, 0o644))
@@ -559,34 +560,24 @@ func TestSecureHealthErrorEmptyAddr(t *testing.T) {
 	t.Cleanup(func() { _ = ln.Close() })
 
 	start := time.Now()
-	assert.ErrorContains(t, SecureHealthError(dir, 100*time.Millisecond), "no secure server address is recorded")
+	_, err = ProbeTarget(dir, time.Time{})
+	assert.ErrorIs(t, err, errNoServerRecorded)
 	assert.Less(t, time.Since(start), 5*time.Second)
 }
 
-func TestSecureHealthErrorRejectsLocalMode(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.addr"), []byte("127.0.0.1:1"), 0o644))
-	assert.ErrorContains(t, SecureHealthError(dir, time.Second), "no secure server is recorded")
-}
-
-func TestSecureHealthErrorReportsCause(t *testing.T) {
+// A slow handshake that ends in a certificate error must report that error, not
+// a timeout.
+func TestProbeTargetReportsCauseAfterSlowHandshake(t *testing.T) {
 	dir := t.TempDir()
 	srv, err := Start(Config{StateDir: dir, ListenAddr: "127.0.0.1:0"})
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.Stop() })
-	require.NoError(t, SecureHealthError(dir, 5*time.Second))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.name"), []byte("wrong-name"), 0o644))
+	delaySecureServer(t, dir, 3*time.Second)
 
-	nameFile := filepath.Join(dir, "server.name")
-	name, err := os.ReadFile(nameFile)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(nameFile, []byte("wrong-name"), 0o644))
-	err = SecureHealthError(dir, 5*time.Second)
+	_, err = ProbeTarget(dir, time.Time{})
 	require.ErrorContains(t, err, "wrong-name")
 	assert.NotErrorIs(t, err, ErrHealthTimeout)
-	require.NoError(t, os.WriteFile(nameFile, name, 0o644))
-
-	delaySecureServer(t, dir, 2*time.Second)
-	assert.ErrorIs(t, SecureHealthError(dir, 100*time.Millisecond), ErrHealthTimeout)
 }
 
 func TestIsServerRunningSecureModeWithExplicitTLSCreatesLocalManagementPKI(t *testing.T) {

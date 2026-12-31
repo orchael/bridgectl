@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1794,38 +1795,21 @@ func (l *lockedListener) Close() error {
 // IsServerRunning checks if a local server is already running by probing
 // the socket/address file.
 func IsServerRunning(stateDir string) bool {
-	if stateDir == "" {
-		stateDir = StateDir()
-	}
-	target := discoverTarget(stateDir, time.Time{})
-	if target == "" {
-		return false
-	}
-	mode := DiscoverMode(stateDir)
-	return probeHealth(target, mode, stateDir, time.Time{})
+	_, err := ProbeTarget(stateDir, time.Time{})
+	return err == nil
 }
 
 // DiscoverTarget returns the gRPC dial target and mode for an existing
 // local server. Returns empty target if none is found/reachable.
 func DiscoverTarget(stateDir string) (target string, mode ServerMode) {
-	return DiscoverTargetBefore(stateDir, time.Time{})
-}
-
-// DiscoverTargetBefore is DiscoverTarget with a deadline shared by every probe
-// it makes. A zero deadline leaves each probe with only its own timeout.
-func DiscoverTargetBefore(stateDir string, deadline time.Time) (target string, mode ServerMode) {
 	if stateDir == "" {
 		stateDir = StateDir()
 	}
-	target = discoverTarget(stateDir, deadline)
-	if target == "" {
+	target, err := ProbeTarget(stateDir, time.Time{})
+	if err != nil {
 		return "", ModeLocal
 	}
-	mode = DiscoverMode(stateDir)
-	if !probeHealth(target, mode, stateDir, deadline) {
-		return "", ModeLocal
-	}
-	return target, mode
+	return target, DiscoverMode(stateDir)
 }
 
 // IsServerListening checks whether a recorded local endpoint accepts a
@@ -1861,45 +1845,54 @@ func IsServerListening(stateDir string) bool {
 	return true
 }
 
-func discoverTarget(stateDir string, deadline time.Time) string {
-	// Check the mode file first to avoid a stale unix socket from a
-	// previous crashed local-mode server masking a running secure server.
+// errNoServerRecorded reports that the state directory names no server.
+var errNoServerRecorded = errors.New("no local server is recorded")
+
+// ProbeTarget finds the recorded server, checks its health, and returns its
+// dial target or why the check failed. The deadline is shared by every probe;
+// a zero deadline leaves each probe with only its own timeout.
+func ProbeTarget(stateDir string, deadline time.Time) (string, error) {
+	if stateDir == "" {
+		stateDir = StateDir()
+	}
 	mode := DiscoverMode(stateDir)
+	addrData, addrErr := os.ReadFile(filepath.Join(stateDir, "server.addr"))
+	addr := strings.TrimSpace(string(addrData))
 
+	// Secure mode (TLS or mTLS) uses only the recorded TCP address, so a stale
+	// unix socket from a crashed local-mode server cannot mask it.
 	if IsSecureMode(mode) {
-		// Secure mode (TLS or mTLS) uses TCP — read the addr file directly.
-		addrData, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
-		if err != nil {
-			return ""
+		if addrErr != nil {
+			return "", fmt.Errorf("read secure server address: %w", addrErr)
 		}
-		addr := strings.TrimSpace(string(addrData))
-		if addr != "" {
-			return addr
+		if addr == "" {
+			return "", errNoServerRecorded
 		}
+		if err := probeHealth(addr, mode, stateDir, deadline); err != nil {
+			return "", err
+		}
+		return addr, nil
 	}
 
-	// Local mode: try unix socket first, but only if the server is healthy.
-	sockPath := filepath.Join(stateDir, "server.sock")
-	if _, err := os.Stat(sockPath); err == nil {
-		target := "unix://" + sockPath
-		if probeHealth(target, mode, stateDir, deadline) {
-			return target
+	// Local mode: try the unix socket, then the address file (TCP on Windows).
+	var targets []string
+	sockTarget := "unix://" + filepath.Join(stateDir, "server.sock")
+	if _, err := os.Stat(filepath.Join(stateDir, "server.sock")); err == nil {
+		targets = append(targets, sockTarget)
+	}
+	if strings.HasPrefix(addr, "/") {
+		addr = "unix://" + addr
+	}
+	if addr != "" && !slices.Contains(targets, addr) {
+		targets = append(targets, addr)
+	}
+	err := errNoServerRecorded
+	for _, target := range targets {
+		if err = probeHealth(target, mode, stateDir, deadline); err == nil {
+			return target, nil
 		}
 	}
-	// Fall back to TCP address file (Windows local mode), probing for health.
-	addrData, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
-	if err == nil {
-		if addr := strings.TrimSpace(string(addrData)); addr != "" {
-			if strings.HasPrefix(addr, "/") {
-				addr = "unix://" + addr
-			}
-			if probeHealth(addr, mode, stateDir, deadline) {
-				return addr
-			}
-		}
-	}
-
-	return ""
+	return "", err
 }
 
 // healthProbeTimeout bounds one health probe. A stopped server refuses the
@@ -1910,34 +1903,15 @@ const healthProbeTimeout = 10 * time.Second
 // It says nothing about whether the credentials are valid.
 var ErrHealthTimeout = errors.New("health probe timed out")
 
-// SecureHealthError probes the recorded secure server once, within timeout, and
-// returns why it failed. Local mode is rejected because its discovery probes
-// several endpoints with their own timeouts.
-func SecureHealthError(stateDir string, timeout time.Duration) error {
-	if stateDir == "" {
-		stateDir = StateDir()
-	}
-	mode := DiscoverMode(stateDir)
-	if !IsSecureMode(mode) {
-		return errors.New("no secure server is recorded")
-	}
-	addr, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
-	if err != nil {
-		return fmt.Errorf("read secure server address: %w", err)
-	}
-	target := strings.TrimSpace(string(addr))
-	if target == "" {
-		return errors.New("no secure server address is recorded")
-	}
-	return checkHealth(target, mode, stateDir, timeout)
-}
-
-func probeHealth(target string, mode ServerMode, stateDir string, deadline time.Time) bool {
+func probeHealth(target string, mode ServerMode, stateDir string, deadline time.Time) error {
 	timeout := healthProbeTimeout
 	if !deadline.IsZero() {
 		timeout = min(timeout, time.Until(deadline))
 	}
-	return timeout > 0 && checkHealth(target, mode, stateDir, timeout) == nil
+	if timeout <= 0 {
+		return ErrHealthTimeout
+	}
+	return checkHealth(target, mode, stateDir, timeout)
 }
 
 func checkHealth(target string, mode ServerMode, stateDir string, timeout time.Duration) error {
