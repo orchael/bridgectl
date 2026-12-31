@@ -31,7 +31,7 @@ const detachKey = 0x1d
 const maxProviderErrorTail = 16 * 1024
 
 var (
-	autoStartDiscoverTarget       = localserver.DiscoverTarget
+	autoStartDiscoverTarget       = localserver.DiscoverTargetBefore
 	autoStartReadServerPID        = readServerPID
 	autoStartServiceForPID        = serviceForPID
 	autoStartServerListening      = localserver.IsServerListening
@@ -41,9 +41,9 @@ var (
 	secureHealthError             = localserver.SecureHealthError
 )
 
-// autoStartWaitLimit is when the readiness wait stops starting new discovery
-// attempts. An attempt already in progress finishes under its own timeout.
-const autoStartWaitLimit = 15 * time.Second
+// autoStartWaitLimit bounds the whole readiness wait, including the discovery
+// attempt in progress when it expires.
+var autoStartWaitLimit = 15 * time.Second
 
 // errSecureServerRecovered means the recorded server failed discovery but
 // answered the follow-up probe, so it can be used.
@@ -230,7 +230,7 @@ func ensureServer() error {
 		return err
 	}
 	// Check for existing server (local or secure).
-	target, _ := autoStartDiscoverTarget("")
+	target, _ := autoStartDiscoverTarget("", time.Time{})
 	if target != "" {
 		if managed {
 			pid := autoStartReadServerPID()
@@ -293,9 +293,10 @@ func ensureServer() error {
 
 func waitForAutoStartedServer() error {
 	start := time.Now()
-	for i := 0; i < 50 && time.Since(start) < autoStartWaitLimit; i++ {
+	deadline := start.Add(autoStartWaitLimit)
+	for i := 0; i < 50 && time.Now().Before(deadline); i++ {
 		autoStartSleep(100 * time.Millisecond)
-		target, _ := autoStartDiscoverTarget("")
+		target, _ := autoStartDiscoverTarget("", deadline)
 		if target != "" {
 			return nil
 		}

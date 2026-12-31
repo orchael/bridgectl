@@ -1797,26 +1797,32 @@ func IsServerRunning(stateDir string) bool {
 	if stateDir == "" {
 		stateDir = StateDir()
 	}
-	target := discoverTarget(stateDir)
+	target := discoverTarget(stateDir, time.Time{})
 	if target == "" {
 		return false
 	}
 	mode := DiscoverMode(stateDir)
-	return probeHealth(target, mode, stateDir)
+	return probeHealth(target, mode, stateDir, time.Time{})
 }
 
 // DiscoverTarget returns the gRPC dial target and mode for an existing
 // local server. Returns empty target if none is found/reachable.
 func DiscoverTarget(stateDir string) (target string, mode ServerMode) {
+	return DiscoverTargetBefore(stateDir, time.Time{})
+}
+
+// DiscoverTargetBefore is DiscoverTarget with a deadline shared by every probe
+// it makes. A zero deadline leaves each probe with only its own timeout.
+func DiscoverTargetBefore(stateDir string, deadline time.Time) (target string, mode ServerMode) {
 	if stateDir == "" {
 		stateDir = StateDir()
 	}
-	target = discoverTarget(stateDir)
+	target = discoverTarget(stateDir, deadline)
 	if target == "" {
 		return "", ModeLocal
 	}
 	mode = DiscoverMode(stateDir)
-	if !probeHealth(target, mode, stateDir) {
+	if !probeHealth(target, mode, stateDir, deadline) {
 		return "", ModeLocal
 	}
 	return target, mode
@@ -1855,7 +1861,7 @@ func IsServerListening(stateDir string) bool {
 	return true
 }
 
-func discoverTarget(stateDir string) string {
+func discoverTarget(stateDir string, deadline time.Time) string {
 	// Check the mode file first to avoid a stale unix socket from a
 	// previous crashed local-mode server masking a running secure server.
 	mode := DiscoverMode(stateDir)
@@ -1876,7 +1882,7 @@ func discoverTarget(stateDir string) string {
 	sockPath := filepath.Join(stateDir, "server.sock")
 	if _, err := os.Stat(sockPath); err == nil {
 		target := "unix://" + sockPath
-		if probeHealth(target, mode, stateDir) {
+		if probeHealth(target, mode, stateDir, deadline) {
 			return target
 		}
 	}
@@ -1887,7 +1893,7 @@ func discoverTarget(stateDir string) string {
 			if strings.HasPrefix(addr, "/") {
 				addr = "unix://" + addr
 			}
-			if probeHealth(addr, mode, stateDir) {
+			if probeHealth(addr, mode, stateDir, deadline) {
 				return addr
 			}
 		}
@@ -1915,16 +1921,23 @@ func SecureHealthError(stateDir string, timeout time.Duration) error {
 	if !IsSecureMode(mode) {
 		return errors.New("no secure server is recorded")
 	}
-	// In secure mode discoverTarget only reads the recorded address.
-	target := discoverTarget(stateDir)
+	addr, err := os.ReadFile(filepath.Join(stateDir, "server.addr"))
+	if err != nil {
+		return fmt.Errorf("read secure server address: %w", err)
+	}
+	target := strings.TrimSpace(string(addr))
 	if target == "" {
 		return errors.New("no secure server address is recorded")
 	}
 	return checkHealth(target, mode, stateDir, timeout)
 }
 
-func probeHealth(target string, mode ServerMode, stateDir string) bool {
-	return checkHealth(target, mode, stateDir, healthProbeTimeout) == nil
+func probeHealth(target string, mode ServerMode, stateDir string, deadline time.Time) bool {
+	timeout := healthProbeTimeout
+	if !deadline.IsZero() {
+		timeout = min(timeout, time.Until(deadline))
+	}
+	return timeout > 0 && checkHealth(target, mode, stateDir, timeout) == nil
 }
 
 func checkHealth(target string, mode ServerMode, stateDir string, timeout time.Duration) error {

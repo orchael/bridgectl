@@ -444,7 +444,7 @@ func TestDiscoverTargetAddrFileFallback(t *testing.T) {
 	// Remove the unix socket so discoverTarget falls back to addr file.
 	_ = os.Remove(filepath.Join(dir, "server.sock"))
 
-	target := discoverTarget(dir)
+	target := discoverTarget(dir, time.Time{})
 	// On Linux/macOS the addr file holds the socket path; after removing the
 	// socket file, probeHealth will fail and discoverTarget returns "".
 	// That's the correct behaviour: no socket = not reachable.
@@ -532,6 +532,35 @@ func TestDiscoverTargetWaitsForSlowSecureServer(t *testing.T) {
 	target, mode := DiscoverTarget(dir)
 	assert.NotEmpty(t, target, "a live but slow secure server must be discovered")
 	assert.Equal(t, ModeSecure, mode)
+}
+
+func TestDiscoverTargetBeforeHonorsDeadline(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := Start(Config{StateDir: dir, ListenAddr: "127.0.0.1:0"})
+	require.NoError(t, err)
+	t.Cleanup(func() { srv.Stop() })
+	delaySecureServer(t, dir, 5*time.Second)
+
+	start := time.Now()
+	target, _ := DiscoverTargetBefore(dir, start.Add(500*time.Millisecond))
+	assert.Empty(t, target)
+	assert.Less(t, time.Since(start), 4*time.Second)
+}
+
+// An empty address must not fall through to probing a leftover local socket.
+func TestSecureHealthErrorEmptyAddr(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.mode"), []byte(string(ModeSecure)), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.addr"), nil, 0o644))
+	ln, err := net.Listen("unix", filepath.Join(dir, "server.sock"))
+	if err != nil {
+		t.Skipf("unix socket unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	start := time.Now()
+	assert.ErrorContains(t, SecureHealthError(dir, 100*time.Millisecond), "no secure server address is recorded")
+	assert.Less(t, time.Since(start), 5*time.Second)
 }
 
 func TestSecureHealthErrorRejectsLocalMode(t *testing.T) {
