@@ -56,16 +56,17 @@ The separate factory_read_v1 dispatcher accepts Discover or Execute with
 canonical Go JSON params. Execute uses the exact Request schema in
 internal/factoryread and the same UUID as the control request. Plan.Digest
 binds one compiled operation, method and HTTPS URL. No subprocess, shell,
-git config, arbitrary headers, response text or redirects are used. Supported
-reads are PR view/list, exact Git refs, commit SHA lookup and a HEAD request
-to the fixed Desktops DEV root. Writes, builds, merges and deployments remain
+git config, arbitrary headers, response text or redirects are used. The library
+also compiles GitHub PR, ref and commit reads. The Linux daemon accepts only
+one `dev_status` HEAD request to the fixed Desktops DEV root. Writes, builds, merges and deployments remain
 outside this policy. A native shell callback is never converted into a plan.
 
 Without a provisioned authority the daemon advertises
 factory_read_v1=false. The host broker must supply the independently
 reviewed policy and durable Authority, verify the live repository and lease,
-serialize claim with revocation, and provide a short-lived read-only repository
-credential. Grant lifetime is at most one hour. Discovery lists the exact
+hold authority through dispatch and drain admitted operations on revocation.
+The DEV grant lasts at most five minutes and permits no GitHub credentials.
+Discovery lists the exact
 operations and expiry. Revocation drains an admitted operation. No evidence
 from a shell may be signed as equivalent to an in-process read. Bridge's
 native signed execution path requires a separately attested provider binding.
@@ -96,20 +97,26 @@ peer and isolate provider workloads from that identity. The daemon checks
 the server UID with SO_PEERCRED before sending any data. No socket, opt-in
 or supported platform means no capability. No broker is installed by this PR.
 
-The local broker protocol uses one JSON brokerRequest per connection,
-write half-close and a brokerReply followed by EOF within one second and
-32 KiB. See internal/localserver/factory_linux.go for the field definitions.
-Discover returns a live Policy only. Current revalidates that full policy.
-Claim consumes the exact Request and Plan durably and may return a short-lived
-GitHub token restricted to that repository. DEV status must receive no token.
+Use one canonical JSON brokerRequest with a trailing newline per connection,
+write half-close and a brokerReply followed by EOF. Both messages are limited
+to 32 KiB. See internal/localserver/factory_linux.go for the field definitions.
+`Discover` returns Allowed and the live Policy. `Current` revalidates that full
+policy and returns Allowed alone. Both calls time out after one second.
+`ExecuteDevStatus` takes Policy, Request and Plan, with an eight-second timeout
+subject to earlier control and grant deadlines. The broker consumes the request
+durably and executes the HEAD under the peer and revocation holds. It returns
+Allowed and a sanitized Result containing the exact Plan and HTTP status.
+Credential replies and the former Claim method are rejected. Never retry an
+uncertain dispatch with a new ID. Use ServeDevRead with an independent
+DevPeerHold and BindDevStatus backed by protected synchronous storage.
 The broker must reject reused IDs, revoked leases, policy replacement, wrong
 generation, changed repository identity and connections from unauthorized
 processes. Use the live session creation timestamp in UTC RFC3339Nano for
 SessionGeneration. The launcher must resolve the repository independently.
 The daemon rechecks the live prompt, turn, directory and session before and
-after claim. The service must persist audit and claims across restarts.
+after dispatch. Persist audit, claims and revocations across restarts.
 
 The pending read returns pendingState pending, none or unknown. Include
-detailSha256 on DecideAgentApproval for every review over 32 KiB. A supplied
+detailSha256 on DecideAgentApproval for every versioned review. A supplied
 hash is checked even for short approvals. Missing required or changed hashes
 fail before any provider send.
