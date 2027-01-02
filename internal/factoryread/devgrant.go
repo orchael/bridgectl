@@ -38,6 +38,17 @@ type DevBroker struct {
 	executor *Executor
 }
 
+// Policy returns an isolated copy only while the owner hold permits discovery.
+func (b *DevBroker) Policy(ctx context.Context, org, install, session string) (Policy, bool) {
+	d, ok := b.Discover(ctx, org, install, session)
+	if !ok {
+		return Policy{}, false
+	}
+	p := b.a.grant.Policy
+	p.Operations = d.Operations
+	return p, true
+}
+
 // BindDevStatus requires an existing protected, synchronous broker database.
 // Reopening a grant never resets a claim or a revocation.
 func BindDevStatus(db *bolt.DB, g DevGrant, hold DevHold) (*DevBroker, error) {
