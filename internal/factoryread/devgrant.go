@@ -82,6 +82,9 @@ func BindDevStatus(db *bolt.DB, g DevGrant, hold DevHold) (*DevBroker, error) {
 
 func (a *devAuthority) Current(ctx context.Context, s Scope, version uint64) bool {
 	p := a.grant.Policy
+	if end, ok := ctx.Deadline(); ok && !time.Now().Before(end) {
+		return false
+	}
 	return s == p.Scope && version == p.Version && ctx.Err() == nil &&
 		!time.Now().Before(p.From) && time.Now().Before(p.Until)
 }
@@ -112,6 +115,11 @@ func (a *devAuthority) unused() bool {
 
 func (a *devAuthority) withHold(ctx context.Context, effect func() error) error {
 	g := a.grant
+	ctx, cancel := context.WithDeadline(ctx, g.Policy.Until)
+	defer cancel()
+	if ctx.Err() != nil {
+		return ErrDenied
+	}
 	g.Policy.Operations = []Operation{g.Request.Operation}
 	return a.hold(ctx, g, effect)
 }

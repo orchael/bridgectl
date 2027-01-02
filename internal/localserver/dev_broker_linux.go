@@ -55,8 +55,21 @@ func ServeDevRead(ctx context.Context, conn *net.UnixConn, hold DevPeerHold) err
 	if err != nil || !bytes.Equal(body, append(encoded, '\n')) {
 		return factoryread.ErrDenied
 	}
+	now := time.Now()
+	if !q.Deadline.After(now) || q.Deadline.After(now.Add(8*time.Second)) {
+		return factoryread.ErrDenied
+	}
+	if q.Policy != nil && q.Policy.Until.Before(q.Deadline) {
+		q.Deadline = q.Policy.Until
+	}
+	ctx, stop := context.WithDeadline(ctx, q.Deadline)
+	defer stop()
+	end, _ := ctx.Deadline()
+	if ctx.Err() != nil || conn.SetDeadline(end) != nil {
+		return factoryread.ErrDenied
+	}
 	return hold(ctx, conn, *peer, func(b *factoryread.DevBroker) error {
-		if b == nil || ctx.Err() != nil {
+		if b == nil || ctx.Err() != nil || !time.Now().Before(end) {
 			return factoryread.ErrDenied
 		}
 		out, err := devReply(ctx, b, q)

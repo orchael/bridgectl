@@ -99,7 +99,9 @@ or supported platform means no capability. No broker is installed by this PR.
 
 Use one canonical JSON brokerRequest with a trailing newline per connection,
 write half-close and a brokerReply followed by EOF. Both messages are limited
-to 32 KiB. See internal/localserver/factory_linux.go for the field definitions.
+to 32 KiB. Send the absolute UTC Deadline on every request. The earliest
+control, broker and grant deadline bounds execution, including hold acquisition.
+See internal/localserver/factory_linux.go for the field definitions.
 `Discover` returns Allowed and the live Policy. `Current` revalidates that full
 policy and returns Allowed alone. Both calls time out after one second.
 `ExecuteDevStatus` takes Policy, Request and Plan, with an eight-second timeout

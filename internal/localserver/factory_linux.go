@@ -22,6 +22,7 @@ import (
 const factorySocket = "/run/bridgectl-factory/authority.sock"
 
 type brokerRequest struct {
+	Deadline                            time.Time
 	Method                              string
 	Organization, Installation, Session string
 	Policy                              *factoryread.Policy  `json:",omitempty"`
@@ -63,6 +64,7 @@ func brokerCall(ctx context.Context, req brokerRequest) (brokerReply, bool) {
 		return brokerReply{}, false
 	}
 	deadline, _ := ctx.Deadline()
+	req.Deadline = deadline.UTC()
 	if sock.SetDeadline(deadline) != nil || json.NewEncoder(sock).Encode(req) != nil || sock.CloseWrite() != nil {
 		return brokerReply{}, false
 	}

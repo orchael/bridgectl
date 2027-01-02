@@ -4,6 +4,8 @@ package localserver
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/orchael/bridgectl/internal/bridge"
 	"github.com/orchael/bridgectl/internal/factoryread"
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
 )
 
 func TestDevBrokerProtocolRejectsClaimAndSubstitution(t *testing.T) {
@@ -51,6 +54,46 @@ func TestDevBrokerProtocolRejectsClaimAndSubstitution(t *testing.T) {
 		t.Fatal("credential claim allowed")
 	}
 	q.Method = "ExecuteDevStatus"
+	t.Run("control deadline", func(t *testing.T) {
+		addr := &net.UnixAddr{Net: "unix", Name: filepath.Join(t.TempDir(), "s")}
+		ln, err := net.ListenUnix("unix", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		client, err := net.DialUnix("unix", nil, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = client.Close() }()
+		server, err := ln.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := q
+		req.Deadline = time.Now().UTC().Add(200 * time.Millisecond)
+		if err := json.NewEncoder(client).Encode(req); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		entered := false
+		err = ServeDevRead(ctx, server, func(c context.Context, _ *net.UnixConn, _ unix.Ucred, f func(*factoryread.DevBroker) error) error {
+			entered = true
+			if end, ok := c.Deadline(); !ok || !end.Equal(req.Deadline) {
+				t.Fatal("lost deadline")
+			}
+			<-c.Done()
+			return f(b)
+		})
+		if !entered || err == nil {
+			t.Fatal("late dispatch")
+		}
+		if _, ok := b.Discover(ctx, s.Organization, s.Installation, s.Session); !ok {
+			t.Fatal("grant consumed")
+		}
+	})
 	r.ID = "other"
 	if _, err := devReply(ctx, b, q); err == nil {
 		t.Fatal("substitution allowed")
