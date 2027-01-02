@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Match the launcher's private files regardless of the caller's umask.
+umask 077
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export HOME="$tmp/user home"
@@ -71,6 +73,13 @@ PYROOT
 fi
 [[ $BRIDGECTL_BRIDGE_URL == https://bridge.orchael.dev ]]
 [[ -z ${CODEX_HOME+x} && -z ${BRIDGECTL_ENROLL_KEY+x} ]]
+[[ -z ${CODEX_AUTH+x}${CLAUDE_CODE_OAUTH_TOKEN+x}${OPENAI_API_KEY+x}${BRIDGECTL_FACTORY_SOCKET+x} ]]
+for key in BRIDGECTL_VERIFIED_CODEX_APPROVALS BRIDGECTL_CLAUDE_EXACT_APPROVALS BRIDGECTL_FACTORY_READ_V1; do
+    if [[ -v $key ]]; then
+        [[ ${!key} == 1 ]]
+        printf '[%s]' "$key"
+    fi
+done
 [[ $BRIDGECTL_DEV_UNIX_ONLY == 1 ]]
 [[ -s $BRIDGECTL_STATE_DIR/bridge.yaml ]]
 printf '<%s>' "$0" "${BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS-unset}" "$@"
@@ -249,6 +258,20 @@ reject "$dest" server start --listen=127.0.0.1:9445 --direct
 reject "$dest" server start --direct --mode tls
 reject "$dest" server start --mode=mtls --direct
 reject "$dest" server start --mode secure --direct
+reject "$dest" server start --dev-factory-reads
+reject "$dest" server start --direct --direct=false --dev-verified-codex
+reject "$dest" server start --direct --dev-exact-claude --dev-exact-claude
+(
+    export CODEX_AUTH=sentinel OPENAI_API_KEY=sentinel CLAUDE_CODE_OAUTH_TOKEN=sentinel
+    export BRIDGECTL_FACTORY_SOCKET=sentinel BRIDGECTL_FACTORY_READ_V1=1
+    export BRIDGECTL_VERIFIED_CODEX_APPROVALS=1 BRIDGECTL_CLAUDE_EXACT_APPROVALS=1
+    plain="<$repo/bin/bridgectl><unset><server><start><--direct>"
+    [[ $("$dest" server start --direct) == "$plain" ]]
+    [[ $("$dest" server start --direct -- --dev-factory-reads) == "$plain<--><--dev-factory-reads>" ]]
+    [[ $("$dest" server start --direct --dev-factory-reads) == "[BRIDGECTL_FACTORY_READ_V1]$plain" ]]
+    export BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1
+    [[ $("$dest" server start --direct --dev-verified-codex --dev-exact-claude) == "[BRIDGECTL_VERIFIED_CODEX_APPROVALS][BRIDGECTL_CLAUDE_EXACT_APPROVALS]$plain" ]]
+)
 [[ $("$dest" server start --direct --mode local) == *"<server><start><--direct><--mode><local>" ]]
 [[ $("$dest" server stop --direct) == *"<server><stop><--direct>" ]]
 [[ $("$dest" session start --mode structured .) == *"<session><start><--mode><structured><.>" ]]

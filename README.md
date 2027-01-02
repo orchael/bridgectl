@@ -199,6 +199,14 @@ the account's `~/.nvm/versions/node`, the checkout's `node_modules/.bin`,
 and `/usr/local/bin:/usr/bin:/bin`. Use standard nvm or install the required
 Node version in a system location. Terminal and locale settings pass through, plus an explicit
 `BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS=1` on the daemon invocation.
+For a provisioned isolated fixture, append individual switches to
+`./scripts/bridgectl-dev server start --direct --mode local --db-path "$PWD/.dev/launcher/state/fixture.db"`.
+Use `--dev-verified-codex` for verified peer review and manual observation,
+`--dev-exact-claude` for the exact Bash review hook and
+`--dev-factory-reads` only with the independent [host broker](docs/approval-detail-v1.md).
+All three default off. Verified mode supersedes the experimental switch.
+These switches neither grant operations nor change provider permissions.
+Never use project metadata or provider credentials to activate them.
 Use trusted arguments. Explicit CLI flags such as a remote target or alternate
 login URL retain their normal meaning.
 

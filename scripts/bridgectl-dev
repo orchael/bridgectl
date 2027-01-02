@@ -192,10 +192,28 @@ def main():
                BRIDGECTL_TEST_DIR=str(PROFILE), BRIDGECTL_STATE_DIR=str(STATE),
                BRIDGECTL_DEV_UNIX_ONLY="1",
                BRIDGECTL_BRIDGE_URL="https://bridge.orchael.dev")
+    # Only explicit foreground daemon starts may opt in. Never forward a
+    # caller's service flags, credentials, broker address or policy.
+    switches = {
+        "--dev-verified-codex": "BRIDGECTL_VERIFIED_CODEX_APPROVALS",
+        "--dev-exact-claude": "BRIDGECTL_CLAUDE_EXACT_APPROVALS",
+        "--dev-factory-reads": "BRIDGECTL_FACTORY_READ_V1",
+    }
+    forwarded = sys.argv[1:]
+    if args[:2] == ["server", "start"]:
+        for flag, key in switches.items():
+            if flag in args:
+                require("--direct" in args and args.count(flag) == 1,
+                        "DEV review switches require a direct server start")
+                forwarded.remove(flag)
+                env[key] = "1"
+        if any(key in env for key in switches.values()):
+            require(not any(arg.startswith("--direct=") for arg in args),
+                    "ambiguous direct server start")
     opt = "BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS"
-    if os.environ.get(opt) == "1":
+    if os.environ.get(opt) == "1" and switches["--dev-verified-codex"] not in env:
         env[opt] = "1"
-    os.execve(binary, [str(binary), *sys.argv[1:]], env)
+    os.execve(binary, [str(binary), *forwarded], env)
 
 
 if __name__ == "__main__":
