@@ -99,7 +99,7 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 			c.mu.Unlock()
 			continue
 		}
-		if c.foreignRequestLocked(env) {
+		if c.foreignRequestLocked(env) || c.replayedRequestLocked(env) {
 			c.mu.Unlock()
 			continue
 		}
@@ -113,8 +113,10 @@ func (c *ResponseClient) directRead(ctx context.Context, updates chan bridge.Int
 			c.mu.Unlock()
 			continue
 		}
-		c.directPendingLocked(env)
-		if env.Method == methodItemCommandExecApproval && (len(data) > 26*1024 || !bridge.ValidReviewJSON(data) || !validLocalEnvelope(data)) {
+		if c.directPendingLocked(env) {
+			interaction, emit = statusToInteraction(&c.state, c.state.status), true
+		}
+		if env.Method == methodItemCommandExecApproval && (len(data) > maxReviewParams+2048 || !bridge.ValidReviewJSON(data) || !validLocalEnvelope(data)) {
 			c.localReview = nil
 		}
 		if emit {
@@ -211,16 +213,16 @@ func (c *ResponseClient) foreignRequestLocked(env envelope) bool {
 	return json.Unmarshal(env.Params, &identity) == nil && identity.ThreadID != "" && identity.ThreadID != c.state.threadID && bridge.ValidReviewJSON(env.Params)
 }
 
-func (c *ResponseClient) directPendingLocked(env envelope) {
+func (c *ResponseClient) directPendingLocked(env envelope) bool {
 	if c.foreignRequestLocked(env) {
-		return
+		return false
 	}
 	if len(env.ID) > 0 && env.Method != "" {
 		// New requests never inherit an earlier submission, even for a tool
 		// without a response adapter. Outstanding receipts are independent.
 		if _, answered := c.answered[c.conn][string(env.ID)]; answered {
 			c.localReview = nil
-			return
+			return false
 		}
 		c.clearDirectRequestLocked()
 	}
@@ -245,19 +247,55 @@ func (c *ResponseClient) directPendingLocked(env envelope) {
 			c.captureLocalReviewLocked(env, p)
 		}
 	}
-	if env.Method == "serverRequest/resolved" {
+	return c.retirePendingLocked(env)
+}
+
+// Ignore a replay before it can overwrite the observer's newer pending ID.
+func (c *ResponseClient) replayedRequestLocked(env envelope) bool {
+	if env.Method == "" || len(env.ID) == 0 {
+		return false
+	}
+	_, seen := c.answered[c.conn][string(env.ID)]
+	return seen
+}
+
+// The provider can resolve A after B has already been exposed. A's receipt
+// survives replacement, but only the current callback may clear the projection.
+// A failed tool is an outcome, never an approval or resolution.
+func (c *ResponseClient) retirePendingLocked(env envelope) bool {
+	switch env.Method {
+	case "serverRequest/resolved":
 		var p struct {
 			ThreadID  string          `json:"threadId"`
 			RequestID json.RawMessage `json:"requestId"`
 		}
-		if json.Unmarshal(env.Params, &p) != nil || p.ThreadID != c.state.threadID || len(p.RequestID) == 0 {
-			return
+		if len(env.ID) != 0 || !bridge.ValidReviewJSON(env.Params) || json.Unmarshal(env.Params, &p) != nil || p.ThreadID == "" || p.ThreadID != c.state.threadID || nullOrAbsent(p.RequestID) {
+			return false
 		}
 		c.resolveReceiptLocked(string(p.RequestID))
-		if string(p.RequestID) == string(c.requestID) {
-			c.clearDirectRequestLocked()
+		if string(p.RequestID) != string(c.requestID) {
+			return false
 		}
+	case "turn/completed":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"turn"`
+		}
+		if c.pendingDetail == nil || !bridge.ValidReviewJSON(env.Params) || json.Unmarshal(env.Params, &p) != nil || p.ThreadID != c.state.threadID || p.Turn.ID == "" || p.Turn.ID != c.pendingDetail.TurnID || (p.Turn.Status != "completed" && p.Turn.Status != "interrupted" && p.Turn.Status != "failed") {
+			return false
+		}
+	default:
+		return false
 	}
+	matched := c.state.pending != nil && c.pendingDetail != nil && c.state.pending.ID == c.pendingDetail.ID
+	if matched {
+		c.state.pending = nil
+	}
+	c.clearDirectRequestLocked()
+	return matched
 }
 
 func (c *ResponseClient) clearDirectRequestLocked() {

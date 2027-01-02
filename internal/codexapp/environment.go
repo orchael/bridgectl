@@ -142,7 +142,7 @@ type deferredReview struct {
 }
 
 func (c *ResponseClient) deferReviewLocked(env envelope, p commandApprovalParams) {
-	if c.conn == nil || c.closed || c.submitted || c.state.pending == nil || p.ThreadID != c.state.threadID || len(env.ID) > 256 || len(env.Params) > 24*1024 {
+	if c.conn == nil || c.closed || c.submitted || c.state.pending == nil || p.ThreadID != c.state.threadID || len(env.ID) > 256 || len(env.Params) > maxReviewParams {
 		return
 	}
 	var expected ownerTurn
