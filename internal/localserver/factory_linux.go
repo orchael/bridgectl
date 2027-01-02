@@ -31,11 +31,15 @@ type brokerRequest struct {
 type brokerReply struct {
 	Allowed bool
 	Policy  *factoryread.Policy `json:",omitempty"`
-	Token   string              `json:",omitempty"`
+	Result  *factoryread.Result `json:",omitempty"`
 }
 
 func brokerCall(ctx context.Context, req brokerRequest) (brokerReply, bool) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	timeout := time.Second
+	if req.Method == "ExecuteDevStatus" {
+		timeout = 8 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", factorySocket)
@@ -83,6 +87,8 @@ type hostAuthority struct {
 	call   func(context.Context, brokerRequest) (brokerReply, bool)
 }
 
+var _ factoryread.DispatchAuthority = hostAuthority{}
+
 func (a hostAuthority) live(s factoryread.Scope) bool {
 	info, err := a.sup.Get(s.Session)
 	if err != nil || info.Recovered || info.ProjectID != s.Project || info.Provider != s.Provider || info.RepoPath != s.CWD ||
@@ -113,15 +119,22 @@ func (a hostAuthority) Current(ctx context.Context, s factoryread.Scope, v uint6
 	if s != a.policy.Scope || v != a.policy.Version || !a.live(s) {
 		return false
 	}
-	_, ok := a.call(ctx, brokerRequest{Method: "Current", Organization: s.Organization, Installation: s.Installation, Session: s.Session, Policy: &a.policy})
-	return ok && a.live(s)
+	out, ok := a.call(ctx, brokerRequest{Method: "Current", Organization: s.Organization, Installation: s.Installation, Session: s.Session, Policy: &a.policy})
+	return ok && out.Result == nil && out.Policy == nil && a.live(s)
 }
-func (a hostAuthority) Claim(ctx context.Context, s factoryread.Scope, r factoryread.Request, p factoryread.Plan) (string, bool) {
-	if s != a.policy.Scope || !a.live(s) {
-		return "", false
+func (hostAuthority) Claim(context.Context, factoryread.Scope, factoryread.Request, factoryread.Plan) (string, bool) {
+	return "", false
+}
+
+func (a hostAuthority) Dispatch(ctx context.Context, s factoryread.Scope, r factoryread.Request, p factoryread.Plan) (factoryread.Result, error) {
+	if s != a.policy.Scope || r.Operation != (factoryread.Operation{Kind: "dev_status"}) || !a.live(s) {
+		return factoryread.Result{}, factoryread.ErrDenied
 	}
-	out, ok := a.call(ctx, brokerRequest{Method: "Claim", Organization: s.Organization, Installation: s.Installation, Session: s.Session, Policy: &a.policy, Request: &r, Plan: &p})
-	return out.Token, ok && (r.Operation.Kind != "dev_status" || out.Token == "")
+	out, ok := a.call(ctx, brokerRequest{Method: "ExecuteDevStatus", Organization: s.Organization, Installation: s.Installation, Session: s.Session, Policy: &a.policy, Request: &r, Plan: &p})
+	if !ok || out.Result == nil || out.Policy != nil || !a.live(s) {
+		return factoryread.Result{}, factoryread.ErrDenied
+	}
+	return *out.Result, nil
 }
 
 func factoryResolver(sup *bridge.Supervisor) factoryread.Resolver {
@@ -133,7 +146,8 @@ func factoryResolver(sup *bridge.Supervisor) factoryread.Resolver {
 	}
 	return func(ctx context.Context, org, install, session string) *factoryread.Executor {
 		reply, ok := brokerCall(ctx, brokerRequest{Method: "Discover", Organization: org, Installation: install, Session: session})
-		if !ok || reply.Policy == nil || reply.Token != "" {
+		if !ok || reply.Policy == nil || reply.Result != nil || len(reply.Policy.Operations) != 1 ||
+			reply.Policy.Operations[0] != (factoryread.Operation{Kind: "dev_status"}) || reply.Policy.Until.Sub(reply.Policy.From) > 5*time.Minute {
 			return nil
 		}
 		s := reply.Policy.Scope

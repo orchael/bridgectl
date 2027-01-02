@@ -12,6 +12,41 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+type dispatchOnly struct {
+	*testAuthority
+	reply Result
+	err   error
+}
+
+func (a dispatchOnly) Dispatch(context.Context, Scope, Request, Plan) (Result, error) {
+	return a.reply, a.err
+}
+
+func TestNoLocalFallbackOnBrokerFailure(t *testing.T) {
+	e, r, a := fixture(t, Operation{Kind: "dev_status"})
+	e.transport = testTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("daemon attempted HTTP")
+		return nil, ErrDenied
+	})
+	plan, _ := Compile(r.Operation)
+	good := Result{Plan: plan, Status: 204}
+	for _, tc := range []dispatchOnly{
+		{a, good, ErrDenied},
+		{a, Result{Status: 204}, nil},
+		{a, Result{Plan: plan, Status: 204, SHA: "unexpected"}, nil},
+		{a, Result{Plan: plan, Status: 302}, nil},
+	} {
+		e.authority = tc
+		if _, err := e.Run(context.Background(), "org", "desktop", r); err == nil {
+			t.Fatal("accepted invalid reply")
+		}
+	}
+	e.authority = dispatchOnly{a, good, nil}
+	if got, err := e.Run(context.Background(), "org", "desktop", r); err != nil || got.Status != 204 || a.used.Load() {
+		t.Fatal("unexpected dispatch or claim")
+	}
+}
+
 func TestDevGrantRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "grants")
 	open := func() *bolt.DB {

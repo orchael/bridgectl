@@ -47,6 +47,12 @@ type Authority interface {
 	Claim(context.Context, Scope, Request, Plan) (token string, ok bool)
 }
 
+// DispatchAuthority holds revocation authority in a separate broker. A
+// rejected or uncertain RPC must never fall back to local HTTP or Claim.
+type DispatchAuthority interface {
+	Dispatch(context.Context, Scope, Request, Plan) (Result, error)
+}
+
 type Executor struct {
 	mu        sync.Mutex
 	policy    Policy
@@ -123,6 +129,17 @@ func (e *Executor) Run(ctx context.Context, org, install string, r Request) (Res
 	defer stop()
 	if !e.active(ctx, org, install, r.Session) {
 		return Result{}, ErrDenied
+	}
+	if remote, ok := e.authority.(DispatchAuthority); ok {
+		if plan.Operation != (Operation{Kind: "dev_status"}) {
+			return Result{}, ErrDenied
+		}
+		result, err := remote.Dispatch(ctx, scope, r, plan)
+		if err != nil || ctx.Err() != nil || result.Plan != plan || result.Status < 100 ||
+			result.Status > 599 || result.Status/100 == 3 || result.SHA != "" || result.Pulls != nil {
+			return Result{}, ErrDenied
+		}
+		return result, nil
 	}
 	token, ok := e.authority.Claim(ctx, scope, r, plan)
 	if !ok || !e.active(ctx, org, install, r.Session) || ctx.Err() != nil {
